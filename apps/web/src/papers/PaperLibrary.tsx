@@ -2,6 +2,7 @@ import { usePaperColumns } from "./PaperColumns";
 import { setPaperDragImage } from "./paper-drag-image";
 import type { TableColumn } from "./columns";
 import { PaperTagFilterButton } from "./PaperTagFilter";
+import { PaperTagManager, usePaperTagCatalog } from "./PaperTagManager";
 import { Badge } from "@neoread/ui/components/badge";
 import {
   Fragment,
@@ -266,7 +267,12 @@ export function PaperLibrary({
       window.removeEventListener("neoread:journal-rank-config", load);
     };
   }, []);
-  const tags = paperTags(documents);
+  const catalog = usePaperTagCatalog(ui.managingTags);
+  const tags = useMemo(() => {
+    const names = catalog.entries.filter((entry) => entry.saved).map((entry) => entry.name);
+    for (const doc of trash) if (doc.library === "papers") names.push(...doc.tags);
+    return paperTags(documents, names);
+  }, [documents, trash, catalog.entries]);
   const layout = prefs.layout ?? "table";
   const table = layout === "table" && view !== "duplicates";
   const graph = layout === "graph" && view !== "duplicates";
@@ -537,6 +543,7 @@ export function PaperLibrary({
     return result;
   };
   const actions: PaperMenuActions = {
+    tags,
     export: (doc) => setExportDocuments([doc]),
     open: openDocument,
     addAttachment: (doc, kind) => {
@@ -1311,6 +1318,12 @@ export function PaperLibrary({
           }}
         />
       )}
+      {ui.managingTags && (
+        <PaperTagManager
+          {...catalog}
+          onClose={() => usePaperUI.setState({ managingTags: false })}
+        />
+      )}
       {tagging && (
         <CategoryDialog
           kind="tag"
@@ -1322,16 +1335,17 @@ export function PaperLibrary({
           )}
           onClose={() => setTagging(null)}
           onSave={async (name) => {
-            const tag = name.trim().replace(/^#/, "");
+            const typed = name.trim();
+            const cleaned = typed.replace(/^#/, "").trim();
+            const tag = tags.find((item) => item.toLowerCase() === typed.toLowerCase())
+              ?? tags.find((item) => item.toLowerCase() === cleaned.toLowerCase())
+              ?? cleaned;
             if (!tag || [...tag].length > 40) {
               toast.error("标签须为 1–40 个字符");
               return false;
             }
-            await addTag(
-              documents.filter((d) => tagging.includes(d.id)),
-              tag,
-            );
-            return true;
+            const targets = documents.filter((d) => tagging.includes(d.id) && !hasTag(d, tag));
+            return (await addTag(targets, tag)) === targets.length;
           }}
         />
       )}

@@ -1,0 +1,23 @@
+.paper-tag-manager {
+  max-height: min(80dvh, 38rem);
+  overflow-y: auto;
+}
+
+.paper-tag-manager-list {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.paper-tag-manager-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.375rem 0.125rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.paper-tag-manager-list li:last-child {
+  border-bottom: 0;
+}

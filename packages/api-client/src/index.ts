@@ -202,6 +202,8 @@ function annotationRequest<T>(path: string, init: RequestInit): Promise<T> {
 export type ZoteroScan = components["schemas"]["ZoteroScan"];
 export type ZoteroImportResult = components["schemas"]["ZoteroImportResult"];
 export type PaperAttachment = components["schemas"]["PaperAttachment"];
+export type PaperTagCatalog =
+  paths["/api/libraries/papers/tag-catalog"]["get"]["responses"][200]["content"]["application/json"];
 export type PaperRefreshProgress =
   components["schemas"]["PaperRefreshProgress"];
 export type ChapterTranslationStatus =
@@ -1044,10 +1046,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ from, to, paperPreferences }),
     }),
-  changeLibraryTag: (library: LibraryMode, from: string, to?: string) =>
+  paperTagCatalog: () =>
+    request<PaperTagCatalog>("/api/libraries/papers/tag-catalog"),
+  createPaperTag: (name: string) =>
+    request<void>("/api/libraries/papers/tag-catalog", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  changeLibraryTag: (library: LibraryMode, from: string, to?: string, expectedCount?: number) =>
     request<{ changed: number }>(`/api/libraries/${library}/tags`, {
       method: "POST",
-      body: JSON.stringify(to === undefined ? { from } : { from, to }),
+      body: JSON.stringify({ from, to, expectedCount }),
     }),
   backfillPaperTitles: () =>
     request<{ translated: number; failed: number }>(

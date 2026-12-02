@@ -260,6 +260,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/ai/config", s.putAIConfig)
 	mux.HandleFunc("POST /api/ai/test/{provider}", s.testConnection)
 	mux.HandleFunc("POST /api/libraries/{library}/tags", s.changeLibraryLabels("tags"))
+	mux.HandleFunc("GET /api/libraries/papers/tag-catalog", s.paperTagCatalog)
+	mux.HandleFunc("POST /api/libraries/papers/tag-catalog", s.createPaperTag)
 	mux.HandleFunc("POST /api/libraries/{library}/folders", s.changeLibraryLabels("folders"))
 	mux.HandleFunc("GET /api/preferences/{key}", s.preferences)
 	mux.HandleFunc("PUT /api/preferences/{key}", s.savePreferences)

@@ -120,7 +120,7 @@ export function removeTag(docs: Document[], name: string) {
       .filter((doc) => hasTag(doc, name))
       .map((doc) => [
         doc,
-        { tags: doc.tags.filter((tag) => !same(tag, name)) },
+        { tags: doc.tags.filter((tag) => !same(tag.trim(), name.trim())) },
       ]),
   );
 }

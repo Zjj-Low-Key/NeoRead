@@ -54,7 +54,6 @@ import {
   flattenCategories,
   hasTag,
   paperCategories,
-  paperTags,
   statusLabels,
   togglePinned,
 } from "./model";
@@ -83,6 +82,7 @@ const kits = {
 };
 
 export interface PaperMenuActions {
+  tags: string[];
   open: (doc: Document) => void;
   export: (doc: Document) => void;
   move: (doc: Document) => void;
@@ -114,7 +114,7 @@ export function PaperMenuItems({
     prefs,
     all.filter((d) => d.library === "papers"),
   );
-  const tags = paperTags(all.filter((d) => d.library === "papers"));
+  const { tags } = actions;
   const one = docs.length === 1 ? docs[0] : undefined;
   const starred = docs.every((d) => d.favorite);
   const status = docs.every((d) => d.readingStatus === docs[0].readingStatus)

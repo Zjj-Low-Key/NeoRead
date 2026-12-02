@@ -85,6 +85,14 @@ func validReadingStatus(status string) bool {
 	return status == "unread" || status == "reading" || status == "done"
 }
 func validCategory(c string) bool { return c == "book" || c == "article" || c == "paper" }
+func normalizeTagName(tag string) (string, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || utf8.RuneCountInString(tag) > 40 || strings.ContainsFunc(tag, unicode.IsControl) {
+		return "", errors.New("每个标签须为 1–40 个字符，不能包含控制字符")
+	}
+	return tag, nil
+}
+
 func normalizeTags(raw json.RawMessage) ([]string, error) {
 	var tags []string
 	if json.Unmarshal(raw, &tags) != nil || tags == nil || len(tags) > 30 {
@@ -93,9 +101,9 @@ func normalizeTags(raw json.RawMessage) ([]string, error) {
 	result := []string{}
 	seen := map[string]bool{}
 	for _, tag := range tags {
-		tag = strings.TrimSpace(tag)
-		if tag == "" || utf8.RuneCountInString(tag) > 40 || strings.ContainsFunc(tag, unicode.IsControl) {
-			return nil, errors.New("每个标签须为 1–40 个字符，不能包含控制字符")
+		tag, err := normalizeTagName(tag)
+		if err != nil {
+			return nil, err
 		}
 		key := strings.ToLower(tag)
 		if !seen[key] {

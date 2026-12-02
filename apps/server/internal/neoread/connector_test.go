@@ -174,6 +174,9 @@ func TestConnectorLabelsIncludeSavedEmptyCategoriesAndPaperTags(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("preferences: %d %s", w.Code, w.Body.String())
 	}
+	if w := request(t, s, "POST", paperTagPath, strings.NewReader(`{"name":"Later"}`)); w.Code != 204 {
+		t.Fatalf("create unused tag: %d %s", w.Code, w.Body.String())
+	}
 	var body bytes.Buffer
 	m := multipart.NewWriter(&body)
 	_ = m.WriteField("metadata", `{"title":"Tagged paper","url":"https://example.org/tagged"}`)
@@ -201,7 +204,7 @@ func TestConnectorLabelsIncludeSavedEmptyCategoriesAndPaperTags(t *testing.T) {
 	if got := strings.Join(labels.Folders, ","); got != "Empty,ML,ML/NLP,Reading" {
 		t.Fatalf("folders: %q", got)
 	}
-	if got := strings.Join(labels.Tags, ","); got != "Security,Web" {
+	if got := strings.Join(labels.Tags, ","); got != "Later,Security,Web" {
 		t.Fatalf("tags: %q", got)
 	}
 }

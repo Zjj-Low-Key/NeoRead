@@ -5231,6 +5231,12 @@
                               "properties":
                                 {
                                   "from": { "type": "string", "minLength": 1 },
+                                  "expectedCount":
+                                    {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "description": "For paper tag deletion, reject with 409 if the confirmed paper count has changed",
+                                    },
                                   "to":
                                     {
                                       "type": "string",
@@ -5273,6 +5279,72 @@
                                 { "$ref": "#/components/schemas/Error" },
                             },
                         },
+                    },
+                },
+            },
+        },
+      "/api/libraries/papers/tag-catalog":
+        {
+          "get":
+            {
+              "summary": "List saved and assigned paper tags, counting papers including the trash",
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Paper tag catalog",
+                      "content":
+                        {
+                          "application/json":
+                            {
+                              "schema":
+                                {
+                                  "type": "array",
+                                  "items":
+                                    {
+                                      "type": "object",
+                                      "properties":
+                                        {
+                                          "name": { "type": "string" },
+                                          "count": { "type": "integer", "minimum": 0 },
+                                          "saved": { "type": "boolean" },
+                                        },
+                                      "required": ["name", "count", "saved"],
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+          "post":
+            {
+              "summary": "Save a paper tag without assigning a document (case-insensitive and idempotent)",
+              "requestBody":
+                {
+                  "required": true,
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "type": "object",
+                              "properties":
+                                { "name": { "type": "string", "minLength": 1, "maxLength": 40 } },
+                              "required": ["name"],
+                            },
+                        },
+                    },
+                },
+              "responses":
+                {
+                  "204": { "description": "Paper tag saved" },
+                  "default":
+                    {
+                      "description": "Error",
+                      "content":
+                        { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } },
                     },
                 },
             },

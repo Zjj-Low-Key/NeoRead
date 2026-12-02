@@ -160,7 +160,7 @@ export function withinCategory(tag: string, name: string) {
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const hasTag = (doc: Pick<Document, "tags">, name: string) =>
-  doc.tags.some((tag) => sameName(tag, name));
+  doc.tags.some((tag) => sameName(tag.trim(), name.trim()));
 
 /** A smart category holds the papers that carry every one of its tags. */
 export const inSmartCategory = (
@@ -666,12 +666,16 @@ export function recentPapers(docs: Document[], pinned: string[], limit = 10) {
 
 export { paperYear };
 
-/** Every tag used by the papers, A–Z, keeping the first spelling seen. */
-export function paperTags(docs: Pick<Document, "tags">[]) {
+/** Catalog spellings take precedence; existing assignments need no migration. */
+export function paperTags(docs: Pick<Document, "tags">[], saved: string[] = []) {
   const seen = new Map<string, string>();
-  for (const doc of docs)
-    for (const tag of doc.tags)
-      if (!seen.has(tag.toLowerCase())) seen.set(tag.toLowerCase(), tag);
+  const add = (name: string) => {
+    const tag = name.trim();
+    const key = tag.toLowerCase();
+    if (tag && !seen.has(key)) seen.set(key, tag);
+  };
+  for (const name of saved) add(name);
+  for (const doc of docs) for (const tag of doc.tags) add(tag);
   return [...seen.values()].sort((a, b) => a.localeCompare(b, "zh"));
 }
 

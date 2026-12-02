@@ -231,14 +231,33 @@ func (s *Server) paperLabels() ([]string, []string, error) {
 	for _, name := range extraFolders {
 		addFolder(name)
 	}
+	rows, err := s.Store.DB.Query("SELECT name FROM paper_tag_names")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, nil, err
+		}
+		tags = append(tags, name)
+		seenTags[strings.ToLower(name)] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	// Canonical saved spellings take precedence over document variants.
 	sort.Strings(extraTags)
 	for _, name := range extraTags {
+		name = strings.TrimSpace(name)
 		key := strings.ToLower(name)
 		if name != "" && !seenTags[key] {
 			seenTags[key] = true
 			tags = append(tags, name)
 		}
 	}
+	sort.Strings(tags)
 	return folders, tags, nil
 }
 func (s *Server) connectorImport(w http.ResponseWriter, r *http.Request) {

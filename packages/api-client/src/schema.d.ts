@@ -4811,6 +4811,8 @@ export interface paths {
                 content: {
                     "application/json": {
                         from: string;
+                        /** @description For paper tag deletion, reject with 409 if the confirmed paper count has changed */
+                        expectedCount?: number;
                         to?: string;
                     };
                 };
@@ -4826,6 +4828,79 @@ export interface paths {
                             changed: number;
                         };
                     };
+                };
+                /** @description Error */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/libraries/papers/tag-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List saved and assigned paper tags, counting papers including the trash */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paper tag catalog */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            name: string;
+                            count: number;
+                            saved: boolean;
+                        }[];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Save a paper tag without assigning a document (case-insensitive and idempotent) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        name: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Paper tag saved */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Error */
                 default: {

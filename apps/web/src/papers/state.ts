@@ -4,6 +4,7 @@ import type { PaperView } from "./model";
 
 /** Session state shared by the paper sidebar, list and detail panel. */
 export const usePaperUI = create<{
+  managingTags: boolean;
   view: PaperView;
   query: string;
   tagFilter: Pick<TagBoard, "tags" | "match">;
@@ -32,6 +33,7 @@ export const usePaperUI = create<{
   togglePick: (id: string, range: boolean, visible: string[]) => void;
   setPicked: (ids: Iterable<string>) => void;
 }>((set) => ({
+  managingTags: false,
   view: "all",
   query: "",
   tagFilter: { tags: [], match: "all" },

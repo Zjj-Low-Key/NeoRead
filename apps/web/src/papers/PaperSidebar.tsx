@@ -766,6 +766,11 @@ export function PaperSidebar({
     <div className="paper-sidebar">
       <nav className="space-y-1" aria-label="论文库">
         {viewRow("all")}
+        <SidebarRow
+          icon={Tags}
+          label="标签管理"
+          onSelect={() => usePaperUI.setState({ managingTags: true })}
+        />
       </nav>
       {pinnedRows.length > 0 && (
         <section>

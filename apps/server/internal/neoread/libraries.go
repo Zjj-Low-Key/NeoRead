@@ -225,6 +225,8 @@ func validFontPreferences(v map[string]any) string {
 // errInvalidTag is a rename that would produce an invalid tag on some document.
 type errInvalidTag struct{ error }
 
+var errLabelCountChanged = errors.New("使用此标签的论文篇数已变化，请重新确认")
+
 var errFolderCollision = errors.New("目标位置已有同名分类")
 var errFolderPreferencesTooLarge = errors.New("偏好内容过大")
 
@@ -239,8 +241,9 @@ func tagSuffix(tag, name string) (string, bool) {
 	return "", false
 }
 
-func (s *Store) changeLabels(library, column, from, to string, paperPreferences json.RawMessage) (int, error) {
+func (s *Store) changeLabels(library, column, from, to string, paperPreferences json.RawMessage, expectedCount *int) (int, error) {
 	nested := column == "folders"
+	fromKey := strings.ToLower(from)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -268,7 +271,13 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 					return 0, errFolderCollision
 				}
 			}
-			if rest, ok := tagSuffix(tag, from); ok && (nested || rest == "") {
+			rest, match := "", false
+			if nested {
+				rest, match = tagSuffix(tag, from)
+			} else {
+				match = strings.ToLower(strings.TrimSpace(tag)) == fromKey
+			}
+			if match {
 				hit = true
 				if to == "" {
 					continue
@@ -281,18 +290,41 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 			continue
 		}
 		b, _ := json.Marshal(next)
-		normalized, e := normalizeTags(b)
-		if e != nil {
-			rows.Close()
-			return 0, errInvalidTag{e}
+		if to != "" {
+			normalized, e := normalizeTags(b)
+			if e != nil {
+				rows.Close()
+				return 0, errInvalidTag{e}
+			}
+			b, _ = json.Marshal(normalized)
 		}
-		b, _ = json.Marshal(normalized)
 		changes = append(changes, change{id, string(b)})
 	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
 	rows.Close()
+	if expectedCount != nil && *expectedCount != len(changes) {
+		return 0, errLabelCountChanged
+	}
 	for _, c := range changes {
 		if _, err = tx.Exec("UPDATE documents SET "+column+"=? WHERE id=?", c.tags, c.id); err != nil {
 			return 0, err
+		}
+	}
+	// Keep independently created names in the same transaction as memberships.
+	if library == "papers" && !nested {
+		deleted, err := tx.Exec("DELETE FROM paper_tag_names WHERE key=?", fromKey)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := deleted.RowsAffected(); err != nil {
+			return 0, err
+		} else if n > 0 && to != "" {
+			if _, err = tx.Exec("INSERT INTO paper_tag_names(key,name) VALUES(?,?) ON CONFLICT(key) DO NOTHING", strings.ToLower(to), to); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if paperPreferences != nil {
@@ -326,6 +358,7 @@ func (s *Server) changeLibraryLabel(w http.ResponseWriter, r *http.Request, colu
 	var v struct {
 		From             string          `json:"from"`
 		To               *string         `json:"to"`
+		ExpectedCount    *int            `json:"expectedCount"`
 		PaperPreferences json.RawMessage `json:"paperPreferences"`
 	}
 	if !decode(w, r, &v) {
@@ -353,8 +386,12 @@ func (s *Server) changeLibraryLabel(w http.ResponseWriter, r *http.Request, colu
 		fail(w, 400, "无效的论文分类移动")
 		return
 	}
-	count, err := s.Store.changeLabels(library, column, from, to, v.PaperPreferences)
-	if errors.Is(err, errFolderCollision) {
+	if v.ExpectedCount != nil && (*v.ExpectedCount < 0 || library != "papers" || column != "tags" || to != "") {
+		fail(w, 400, "无效的论文标签删除条件")
+		return
+	}
+	count, err := s.Store.changeLabels(library, column, from, to, v.PaperPreferences, v.ExpectedCount)
+	if errors.Is(err, errFolderCollision) || errors.Is(err, errLabelCountChanged) {
 		fail(w, 409, err.Error())
 		return
 	}

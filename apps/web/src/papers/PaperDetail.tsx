@@ -701,7 +701,7 @@ export function TagChips({
           key={tag}
           label={`#${tag}`}
           title={`查看带 #${tag} 的${doc.library === "books" ? "图书" : "论文"}`}
-          removeLabel={`删除标签 ${tag}`}
+          removeLabel={doc.library === "papers" ? `从此论文移除标签 ${tag}` : `删除标签 ${tag}`}
           onClick={() => (onSelect ? onSelect(tag) : setView(`tag:${tag}`))}
           onRemove={() => void removeTag([doc], tag)}
         />

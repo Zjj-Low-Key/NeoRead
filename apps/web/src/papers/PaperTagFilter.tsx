@@ -34,13 +34,13 @@ function PaperTagFilter({ documents, jobs }: Props) {
     smart: prefs.smartCategories,
     notDuplicates: prefs.notDuplicates,
   });
-  const selected = new Set(tagFilter.tags.map((tag) => tag.toLowerCase()));
+  const selected = new Set(tagFilter.tags.map((tag) => tag.trim().toLowerCase()));
   const options = paperTags([...scope, { tags: tagFilter.tags }]);
   const counted =
     tagFilter.match === "all" ? matchTagBoard(scope, tagFilter) : scope;
   const counts = new Map<string, number>();
   for (const doc of counted)
-    for (const tag of new Set(doc.tags.map((tag) => tag.toLowerCase())))
+    for (const tag of new Set(doc.tags.map((tag) => tag.trim().toLowerCase())))
       counts.set(tag, (counts.get(tag) || 0) + 1);
   return (
     <section className="paper-tag-filter" aria-label="标签筛选">

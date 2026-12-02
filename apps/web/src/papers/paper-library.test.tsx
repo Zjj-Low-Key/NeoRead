@@ -38,6 +38,8 @@ vi.mock("@neoread/api", () => ({
     restoreDocument: vi.fn(),
     libraryPreferences: vi.fn(async () => ({})),
     saveLibraryPreferences: vi.fn(async (value) => value),
+    paperTagCatalog: vi.fn(async () => []),
+    createPaperTag: vi.fn(async () => {}),
     changeLibraryTag: vi.fn(async () => ({ changed: 1 })),
     changeLibraryFolder: vi.fn(async () => ({ changed: 1 })),
     documentNote: vi.fn(async () => ({ body: "" })),
@@ -114,6 +116,7 @@ beforeEach(async () => {
   );
   vi.clearAllMocks();
   vi.mocked(api.paperAttachments).mockResolvedValue([]);
+  vi.mocked(api.paperTagCatalog).mockResolvedValue([]);
   jobs = new Map();
   useAttachments.setState({
     items: {},
@@ -135,6 +138,7 @@ beforeEach(async () => {
     },
   });
   usePaperUI.setState({
+    managingTags: false,
     view: "all",
     query: "",
     tagFilter: { tags: [], match: "all" },
@@ -688,6 +692,58 @@ it("edits authors as capsules", async () => {
   expect(api.update).toHaveBeenLastCalledWith("a", {
     metadata: { creators: [{ family: "Shazeer", given: "Noam" }] },
   });
+});
+
+it("creates a catalog tag in an empty paper library and offers it on a later paper", async () => {
+  await act(async () => useReaderStore.setState({ documents: [] }));
+  await act(async () => navButton("标签管理").click());
+  const dialog = document.querySelector<HTMLElement>(".paper-tag-manager")!;
+  expect(dialog.textContent).toContain("暂无标签");
+  const input = dialog.querySelector<HTMLInputElement>('[aria-label="新标签名"]')!;
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("  NLP  ");
+  vi.mocked(api.paperTagCatalog).mockResolvedValue([{ name: "NLP", count: 0, saved: true }]);
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(api.createPaperTag).toHaveBeenCalledExactlyOnceWith("NLP");
+  expect(dialog.querySelector("li")?.textContent).toContain("#NLP0 篇");
+  await type(" nLp ");
+  expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+  expect(api.update).not.toHaveBeenCalled();
+
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!.click());
+  await act(async () => useReaderStore.setState({ documents: [docs[1]] }));
+  await act(async () => row("Graph Attention Networks").click());
+  await waitOutDoubleClick();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="添加标签"]')!.click());
+  const assign = document.querySelector<HTMLElement>('[role="dialog"]:not(.detail-sheet)')!;
+  const option = [...assign.querySelectorAll("button")].find((b) => b.textContent === "#NLP")!;
+  await act(async () => option.click());
+  await act(async () => assign.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith("b", { tags: ["NLP"] });
+});
+
+it("confirms the library-wide tag count before removing a tag outside the current view", async () => {
+  vi.mocked(api.paperTagCatalog).mockResolvedValue([{ name: "ML", count: 3, saved: false }]);
+  await act(async () => usePaperUI.getState().setQuery("no matches"));
+  await act(async () => navButton("标签管理").click());
+  const requestDelete = () => act(async () =>
+    document.querySelector<HTMLButtonElement>('[aria-label="删除论文库标签 ML"]')!.click(),
+  );
+  const confirmButton = (text: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent === text)!;
+  await requestDelete();
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("3 篇论文");
+  await act(async () => confirmButton("取消").click());
+  expect(api.changeLibraryTag).not.toHaveBeenCalled();
+  await requestDelete();
+  vi.mocked(api.paperTagCatalog).mockResolvedValue([]);
+  await act(async () => confirmButton("删除标签").click());
+  expect(api.changeLibraryTag).toHaveBeenCalledExactlyOnceWith("papers", "ML", undefined, 3);
+  expect(document.querySelector(".paper-tag-manager")?.textContent).toContain("暂无标签");
+  expect(api.update).not.toHaveBeenCalled();
 });
 
 it("offers existing tags when adding one from the detail panel", async () => {
