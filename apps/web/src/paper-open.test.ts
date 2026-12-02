@@ -33,6 +33,8 @@ beforeEach(() => {
   useReaderStore.getState().open(null);
   useReaderStore.setState({
     documents: [doc],
+    tabIds: [],
+    visitedTabs: [],
     linkTarget: null,
     libraryPreferences: { mode: "books" },
   });
@@ -66,6 +68,23 @@ it.each(["running", "paused", "failed", "complete"] as const)(
     expect(useReaderStore.getState().active).toEqual(doc);
   },
 );
+it("switches straight back to a mounted paper without duplicating tabs or waiting on processing", async () => {
+  const second = paper({ id: "second", title: "Second paper" });
+  useReaderStore.setState({ documents: [doc, second] });
+  vi.mocked(api.processing).mockResolvedValue(
+    [doc, second].map((d) => job({ documentId: d.id, phase: "ready" })),
+  );
+  await openLibraryDocument(doc);
+  await openLibraryDocument(second);
+  vi.mocked(api.processing).mockRejectedValue(new Error("offline"));
+  await openLibraryDocument(doc);
+  expect(useReaderStore.getState().active?.id).toBe(doc.id);
+  expect(useReaderStore.getState().tabIds).toEqual([doc.id, second.id]);
+  expect(api.processing).toHaveBeenCalledTimes(2);
+  await expect(openLinkTarget({ id: doc.id, page: 1 })).rejects.toThrow(
+    "offline",
+  );
+});
 it("allows retry after parsing completes", async () => {
   vi.mocked(api.processing)
     .mockResolvedValueOnce([job()])

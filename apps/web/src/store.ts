@@ -247,12 +247,15 @@ export const useReaderStore = create<{
       return {
         ...sessionPatch(
           state.theme,
-          active ? [...new Set([...state.tabIds, active.id])] : state.tabIds,
+          active && !state.tabIds.includes(active.id)
+            ? [...state.tabIds, active.id]
+            : state.tabIds,
           active,
         ),
-        visitedTabs: active
-          ? [...new Set([...state.visitedTabs, active.id])]
-          : state.visitedTabs,
+        visitedTabs:
+          active && !state.visitedTabs.includes(active.id)
+            ? [...state.visitedTabs, active.id]
+            : state.visitedTabs,
         sessionReady: true,
       };
     });
@@ -345,13 +348,17 @@ export async function refreshTrash() {
   const trash = await api.trash(libraryMode(state.libraryPreferences));
   if (revision === trashRevision) useReaderStore.getState().setTrash(trash);
 }
-/** Check the persisted parsing stage before entering a paper reader. */
+/** Validate new paper readers and link targets; a mounted tab can switch immediately. */
 export async function openLibraryDocument(
   doc: Document,
   target?: NeoReadLinkTarget,
 ) {
   const revision = ++openRevision;
-  if (doc.library === "papers") {
+  const { theme, visitedTabs } = useReaderStore.getState();
+  if (
+    doc.library === "papers" &&
+    (target || !tabsEnabled(theme) || !visitedTabs.includes(doc.id))
+  ) {
     const jobs = await api.processing();
     if (revision !== openRevision) return false;
     const job = jobs.find((job) => job.documentId === doc.id);

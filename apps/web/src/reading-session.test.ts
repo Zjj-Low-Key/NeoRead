@@ -18,7 +18,7 @@ beforeEach(() =>
     visitedTabs: [],
     closedTabGroups: [],
     sessionReady: false,
-    theme: { ...defaultTheme, documentTabs: true },
+    theme: defaultTheme,
   }),
 );
 it("opens multiple documents once and retains tabs when returning to the library", () => {

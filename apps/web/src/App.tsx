@@ -492,12 +492,16 @@ export function App() {
     filter === "all" ? "" : query,
     filters,
   );
-  const searchResults = filterDocuments(
-    documents,
-    "all",
-    commandQuery,
-    initialFilters,
-  );
+  const searchResults = command
+    ? filterDocuments(
+        active && active.library !== mode
+          ? allDocuments.filter((doc) => doc.library === active.library)
+          : documents,
+        "all",
+        commandQuery,
+        initialFilters,
+      )
+    : [];
   const settingsResults = useMemo(
     () => searchSettingsDestinations(commandQuery),
     [commandQuery],
@@ -576,7 +580,7 @@ export function App() {
           onSelect={openDocument}
           onLibrary={showLibrary}
           onNew={() => {
-            showLibrary();
+            setCommandQuery("");
             setCommand(true);
           }}
         />

@@ -81,7 +81,7 @@ beforeEach(async () => {
     active: null,
     closedTabGroups: [],
     sessionReady: true,
-    theme: { ...defaultTheme, documentTabs: true, reducedMotion: true },
+    theme: { ...defaultTheme, reducedMotion: true },
     libraryPreferences: { mode: "papers" },
   });
   useReaderStore.getState().openMany(docs);
