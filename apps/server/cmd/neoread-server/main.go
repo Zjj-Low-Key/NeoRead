@@ -29,6 +29,7 @@ var buildCommit = "unknown"
 
 func main() {
 	data := flag.String("data", ".neoread", "local library directory")
+	sharedLibrary := flag.String("shared-library", "", "use the official app's loopback API; --data is the workspace profile, never the library")
 	port := flag.String("port", "17840", "loopback port, 0 for automatic")
 	web := flag.String("web", "", "built web directory")
 	connector := flag.Bool("connector", true, "enable NeoRead Connector listener")
@@ -110,6 +111,30 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	token := os.Getenv("NEOREAD_TOKEN")
+	if token == "" {
+		b := make([]byte, 32)
+		if _, err = rand.Read(b); err != nil {
+			log.Fatal(err)
+		}
+		token = hex.EncodeToString(b)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:"+*port)
+	if err != nil {
+		log.Fatal(err)
+	}
+	runContext, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	if *sharedLibrary != "" {
+		ready, cancel := context.WithTimeout(runContext, 15*time.Second)
+		workspace, err := neoread.NewSharedWorkspace(ready, *sharedLibrary, root, *web, token)
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+		serveLocal(runContext, cancelRun, listener, workspace, token, *shutdownOnStdin)
+		return
+	}
 	if *logs == "" {
 		*logs = filepath.Join(root, "logs")
 	}
@@ -131,18 +156,6 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.DB.Close()
-	token := os.Getenv("NEOREAD_TOKEN")
-	if token == "" {
-		b := make([]byte, 32)
-		if _, err = rand.Read(b); err != nil {
-			log.Fatal(err)
-		}
-		token = hex.EncodeToString(b)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:"+*port)
-	if err != nil {
-		log.Fatal(err)
-	}
 	recorder.Secrets = append(recorder.Secrets, token)
 	server := neoread.NewServer(store, token, *web)
 	server.SetDiagnostics(recorder)
@@ -150,8 +163,6 @@ func main() {
 	if err := server.PrepareStartupSettings(); err != nil {
 		log.Fatal(err)
 	}
-	runContext, cancelRun := context.WithCancel(context.Background())
-	defer cancelRun()
 	context.AfterFunc(runContext, runtimeenv.Default.Stop)
 	stopProcessing := server.StartProcessingAsync(runContext)
 	defer func() { cancelRun(); runtimeenv.Default.Stop(); stopProcessing() }()
@@ -180,18 +191,22 @@ func main() {
 			defer connectorHTTP.Shutdown(context.Background())
 		}
 	}
-	httpServer := &http.Server{BaseContext: func(net.Listener) context.Context { return runContext }, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	removeDiscovery, discoveryErr := neoread.WriteDiscovery(root, neoread.Discovery{URL: "http://" + listener.Addr().String(), Token: token, PID: os.Getpid(), Version: neoreadVersion})
 	if discoveryErr != nil {
 		log.Printf("command line discovery unavailable: %v", discoveryErr)
 	} else {
 		defer removeDiscovery()
 	}
+	serveLocal(runContext, cancelRun, listener, server.Handler(), token, *shutdownOnStdin)
+}
+
+func serveLocal(runContext context.Context, cancelRun context.CancelFunc, listener net.Listener, handler http.Handler, token string, shutdownOnStdin bool) {
+	httpServer := &http.Server{BaseContext: func(net.Listener) context.Context { return runContext }, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ready, _ := json.Marshal(map[string]string{"url": "http://" + listener.Addr().String(), "token": token})
 	fmt.Println(string(ready))
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	if *shutdownOnStdin {
+	if shutdownOnStdin {
 		go func() {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			stop <- os.Interrupt
@@ -205,7 +220,7 @@ func main() {
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
 	}()
-	if err = httpServer.Serve(listener); err != http.ErrServerClosed {
+	if err := httpServer.Serve(listener); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }

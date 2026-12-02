@@ -26,7 +26,9 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 
 `feature/reading-workspace` 基于公开源码，不是 Pro 安装包。新书库默认使用灰绿色界面和 `#E3E9DE` 的 PDF 纸色（包括扫描页）；在「显示」或阅读器外观中可切回原色。点论文标签栏的 **+** 可在不关闭当前论文的情况下打开下一篇；在论文库的 **标签管理** 可以预建标签或从所有论文统一移除标签。
 
-首次从源码运行：按下方[开发步骤](#开发与结构)安装依赖，执行 `pnpm desktop`。macOS 构建完成后，可直接双击仓库中的 `启动阅读工作台.command`；它使用独立的开发文库，不覆盖「应用程序」里的 NeoRead。要更新本分支，给本地仓库添加一次 `upstream`（`git remote add upstream https://github.com/cynicalight/NeoRead.git`），然后：
+macOS：安装官方 NeoRead 后，按[开发步骤](#开发与结构)安装依赖并执行 `pnpm build`，再双击仓库内的 `启动阅读工作台.command`。它会在需要时后台打开 `/Applications/NeoRead.app`。两个窗口通过官方本机接口访问同一份文库；在任一端导入，另一端会自动刷新。可以关闭官方窗口，但使用工作台时请不要退出官方进程。退出后重新打开原版即可重连；如果在原版设置中搬了文库，请重启工作台。
+
+工作台不直接打开官方 SQLite，不复制 PDF，不覆盖原版。护眼色、标签页会话、尚未使用的自建标签保存在工作台自己的配置中；论文上实际使用的标签属于共享文库。普通 `pnpm desktop` 仍使用独立开发文库。要更新本分支，给本地仓库添加一次 `upstream`（`git remote add upstream https://github.com/cynicalight/NeoRead.git`），然后：
 
 ```sh
 git switch feature/reading-workspace

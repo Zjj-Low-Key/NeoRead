@@ -211,10 +211,10 @@ async function startServer() {
       diagnostics!.directory,
       "--session",
       diagnostics!.logs.sessionId,
-      "--data",
-      activeLibrary!,
+      ...(isolation.sharedOfficial
+        ? ["--data", app.getPath("userData"), "--shared-library", activeLibrary!]
+        : ["--data", activeLibrary!, "--desktop-runtime"]),
       "--shutdown-on-stdin",
-      "--desktop-runtime",
       "--web",
       web,
       "--cite-plugins",
@@ -267,7 +267,9 @@ async function startServer() {
         exitCode: code,
       });
       clearTimeout(timer);
-      reject(new Error(`本地服务已退出 (${code})`));
+      reject(new Error(isolation.sharedOfficial
+        ? "无法连接官方文库。请打开 NeoRead 并确认其中能看到论文，再启动阅读工作台。"
+        : `本地服务已退出 (${code})`));
       // Startup failures are handled by the outer startup catch. Once ready,
       // the service remains essential even with no main window on macOS.
       if (started && !quitting) {
@@ -560,8 +562,11 @@ app
       diagnostics?.record("startup.proxy_failed", error),
     );
     try {
-      activeLibrary = await libraryDirectory(app.getPath("userData"));
+      activeLibrary = await libraryDirectory(isolation.sharedOfficial
+        ? join(app.getPath("appData"), "NeoRead")
+        : app.getPath("userData"));
     } catch (error) {
+      if (isolation.sharedOfficial) throw error; // Never fall back to an empty library.
       libraryWarning = (error as Error).message;
       diagnostics.logs.record("desktop", {
         level: "warn",
@@ -580,7 +585,7 @@ app
       : await startServer();
     if (quitting) return;
     startupStage("startup.server_ready");
-    if (!recoveryServer) {
+    if (!recoveryServer && !isolation.sharedOfficial) {
       const sendRuntime = async (
         stage: string,
         value: Record<string, string | null>,
@@ -674,7 +679,7 @@ app
         height: 940,
         minWidth: 1000,
         minHeight: 660,
-        title: "NeoRead",
+        title: isolation.sharedOfficial ? "NeoRead 阅读工作台" : "NeoRead",
         ...(process.platform === "darwin"
           ? {
               titleBarStyle: "hidden" as const,
@@ -880,7 +885,7 @@ app
       );
       const createdWindow = window;
       await createdWindow.loadURL(
-        `${url}/${recoveryServer ? "?libraryRecovery=1" : ""}#token=${serverToken}`,
+        `${url}/${recoveryServer ? "?libraryRecovery=1" : isolation.sharedOfficial ? "?sharedLibrary=1" : ""}#token=${serverToken}`,
       );
       const feedback = startupWindow;
       await feedback?.waitForMinimumDisplay();
@@ -1003,6 +1008,7 @@ app
     });
     ipcMain.handle("neoread:import-library", async (event) => {
       settingsSender(event);
+      if (isolation.sharedOfficial) throw new Error("共享文库请在官方 NeoRead 中切换，然后重启阅读工作台。");
       if (choosingLibrary || closing || restartRequested) return false;
       choosingLibrary = true;
       try {
@@ -1040,6 +1046,7 @@ app
     // Recovery only: a saved location that is gone for good must not block startup.
     ipcMain.handle("neoread:reset-library", async (event) => {
       settingsSender(event);
+      if (isolation.sharedOfficial) throw new Error("共享文库请在官方 NeoRead 中设置。");
       if (!libraryWarning || choosingLibrary || closing || restartRequested)
         return false;
       choosingLibrary = true;
@@ -1074,6 +1081,7 @@ app
     });
     ipcMain.handle("neoread:move-library", async (event) => {
       settingsSender(event);
+      if (isolation.sharedOfficial) throw new Error("请在官方 NeoRead 中迁移文库，然后重启阅读工作台。");
       if (libraryWarning || choosingLibrary || closing || restartRequested)
         return false;
       choosingLibrary = true;
@@ -1519,7 +1527,7 @@ app
     await mainWindowOpening;
     mainWindowOpening = undefined;
     if (quitRequested || quitting) return;
-    if (!recoveryServer)
+    if (!recoveryServer && !isolation.sharedOfficial)
       citationService = startCitationService({
         url,
         token: serverToken,
@@ -1552,7 +1560,7 @@ app
         error instanceof ReaderMigrationError
           ? "Reader 数据迁移未完成"
           : "无法打开 NeoRead",
-        (error instanceof ReaderMigrationError ? `${error.message}\n\n` : "") +
+        (error instanceof ReaderMigrationError || isolation.sharedOfficial ? `${error.message}\n\n` : "") +
           "可导出启动日志供开发者排查，然后退出重试。",
       );
     else dialog.showErrorBox("无法打开 NeoRead", String(error));

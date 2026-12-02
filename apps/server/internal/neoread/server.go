@@ -344,34 +344,8 @@ func (s *Server) Handler() http.Handler {
 	if s.Web != "" {
 		mux.Handle("/", webAssets(s.Web))
 	}
-	return s.diagnosticHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if host != "127.0.0.1" && host != "localhost" {
-			fail(w, 403, "invalid host")
-			return
-		}
-		if origin := r.Header.Get("Origin"); origin != "" {
-			u, e := url.Parse(origin)
-			if e != nil || u.Scheme != "http" || (u.Host != r.Host && u.Host != "127.0.0.1:5173") {
-				fail(w, 403, "invalid origin")
-				return
-			}
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'")
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
-			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(s.Token)) != 1 {
-				fail(w, 401, "请使用启动时提供的 NeoRead 地址")
-				return
-			}
-		}
-		// Recovery may update queued jobs. Keep mutations from racing recovery;
-		// local reads and independent environment delivery remain available.
+	return s.diagnosticHTTP(localRequests(s.Token, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Recovery may update queued jobs. Keep mutations from racing recovery.
 		if s.processingReady != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/") &&
 			r.URL.Path != "/api/settings" && r.URL.Path != "/api/health" &&
 			r.URL.Path != "/api/diagnostics/events" && !strings.HasPrefix(r.URL.Path, "/api/desktop-runtime/") {
@@ -382,7 +356,38 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
+}
+
+func localRequests(token string, allowVite bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if host != "127.0.0.1" && host != "localhost" {
+			fail(w, 403, "invalid host")
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, e := url.Parse(origin)
+			if e != nil || u.Scheme != "http" || (u.Host != r.Host && !(allowVite && u.Host == "127.0.0.1:5173")) {
+				fail(w, 403, "invalid origin")
+				return
+			}
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'")
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
+			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+				fail(w, 401, "请使用启动时提供的 NeoRead 地址")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // webAssets serves the built renderer. Chromium only runs an ES module or a
