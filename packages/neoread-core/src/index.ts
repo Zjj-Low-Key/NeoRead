@@ -1,3 +1,5 @@
+import { defaultAppearance, type Appearance, type PaletteMode } from "./appearance";
+export { preferredAppearance, type Appearance } from "./appearance";
 export { zoomCommand } from "./zoom-shortcut";
 export { documentTabCommand } from "./document-tab-shortcut";
 export { installPDFMathFontText } from "./pdf-math-fonts";
@@ -376,7 +378,6 @@ export interface ReaderAnnotationTarget {
   ids: string[];
   anchor: SelectionAnchor;
 }
-export type Appearance = "light" | "sepia" | "dark" | "system";
 /** Last user-chosen reading layout, shared by PDF and EPUB documents. */
 export interface ReaderLayout {
   /** Expanded sidebar widths as percentages of the full reading workspace. */
@@ -420,12 +421,12 @@ export interface ReaderTheme {
   documentContextTokens?: number;
   appearance?: Appearance;
   /** Following the system: the palette used while the system is light. */
-  systemLightMode?: "light" | "sepia";
+  systemLightMode?: Exclude<PaletteMode, "dark">;
   /** Following the system: graphite ("soft") or pure black ("high") PDFs while dark. */
   systemDarkContrast?: "high" | "soft";
   /** Custom #rrggbb accents, keyed by the resolved appearance. */
-  brandColors?: Partial<Record<"light" | "sepia" | "dark" | "black", string>>;
-  mode: "light" | "sepia" | "dark";
+  brandColors?: Partial<Record<PaletteMode | "black", string>>;
+  mode: PaletteMode;
   fontSize: number;
   /** "sans-serif", "serif" or an installed font family name. */
   fontFamily: string;
@@ -487,11 +488,11 @@ export function validBrandColor(value: unknown): value is string {
   );
 }
 
-/** Keep only the four bounded color values when forwarding settings to another process. */
+/** Keep only bounded per-palette color values when forwarding settings. */
 export function safeBrandColors(value: unknown): ReaderTheme["brandColors"] {
   if (!value || typeof value !== "object") return undefined;
   const colors: NonNullable<ReaderTheme["brandColors"]> = {};
-  for (const mode of ["light", "sepia", "dark", "black"] as const) {
+  for (const mode of ["light", "sage", "sepia", "dark", "black"] as const) {
     const color = (value as Record<string, unknown>)[mode];
     if (validBrandColor(color)) colors[mode] = color;
   }
@@ -512,8 +513,8 @@ export const defaultTheme: ReaderTheme = {
   pdfDarkContrast: "soft",
   autoGenerateOverview: false,
   documentContextTokens: 0,
-  appearance: "system",
-  mode: "light",
+  appearance: defaultAppearance,
+  mode: defaultAppearance,
   fontSize: 1.15,
   fontFamily: "serif",
   fontWeight: "normal",

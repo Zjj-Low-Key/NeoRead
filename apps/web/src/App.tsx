@@ -27,7 +27,7 @@ import {
   LargePaperDialog,
   type LargePaper,
 } from "./LargePaperDialog";
-import type { Document, LibraryMode } from "@neoread/core";
+import { preferredAppearance, type Document, type LibraryMode } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
 import { TooltipProvider } from "@neoread/ui/components/tooltip";
 import {
@@ -196,7 +196,7 @@ export function App() {
         toast.error("快捷键设置读取失败，暂时使用默认快捷键。"),
       ),
       api.settings().then((value) => {
-        setTheme(value);
+        setTheme({ ...value, appearance: preferredAppearance(value) });
         setSettingsHydrated(true);
       }),
     ])
@@ -225,7 +225,7 @@ export function App() {
   }, [themeMode, themeContrast, brandColors]);
   useEffect(() => {
     void window.neoreadDesktop
-      ?.setAppearance(theme.appearance ?? "system", {
+      ?.setAppearance(preferredAppearance(theme), {
         pdfDarkContrast: theme.pdfDarkContrast,
         systemLightMode: theme.systemLightMode,
         systemDarkContrast: theme.systemDarkContrast,
@@ -235,6 +235,7 @@ export function App() {
     resolvedTheme.mode,
     resolvedTheme.pdfDarkContrast,
     theme.appearance,
+    theme.mode,
     theme.pdfDarkContrast,
     theme.systemLightMode,
     theme.systemDarkContrast,

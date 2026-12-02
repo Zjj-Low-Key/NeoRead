@@ -28,7 +28,7 @@ function Choices<T extends string>({
     >
       <TabsList className="w-full" aria-label={label}>
         {options.map(([option, text]) => (
-          <TabsTrigger key={option} value={option}>
+          <TabsTrigger key={option} value={option} className="px-1 text-xs">
             {text}
           </TabsTrigger>
         ))}
@@ -37,7 +37,7 @@ function Choices<T extends string>({
   );
 }
 
-/** The five appearances; following the system asks which light and dark palettes to use. */
+/** Following the system lets users choose the light and dark palettes independently. */
 export function AppearancePicker({
   theme,
   setTheme,
@@ -53,7 +53,7 @@ export function AppearancePicker({
       <div
         className={
           layout === "settings"
-            ? "grid grid-cols-2 items-center gap-3"
+            ? "grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3"
             : undefined
         }
       >
@@ -82,6 +82,7 @@ export function AppearancePicker({
               value={theme.systemLightMode ?? "light"}
               options={[
                 ["light", "浅色"],
+                ["sage", "护眼绿"],
                 ["sepia", "纸张"],
               ]}
               onChange={(systemLightMode) => setTheme({ systemLightMode })}

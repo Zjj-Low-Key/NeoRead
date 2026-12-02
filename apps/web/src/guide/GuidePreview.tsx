@@ -5,7 +5,7 @@ import { GuideDialog, ReleaseNotesDialog } from "./GuideDialog";
 import { releaseNotes } from "./releases";
 import { guideTopics } from "./topics";
 
-const themes = ["light", "sepia", "dark"] as const;
+const themes = ["light", "sage", "sepia", "dark"] as const;
 
 /**
  * Development preview of the guide and release notes. The guided tour needs

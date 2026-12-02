@@ -3,6 +3,8 @@ import { saveExportFile } from "./export-file";
 import { confirmReaderMigration } from "./migration-confirmation";
 import { startupAppearanceArgument } from "../startup-appearance";
 import { saveStartupAppearance } from "./startup-appearance-cache";
+import { isAppearance } from "../../../packages/neoread-core/src/appearance";
+import { nativePalette, nativeThemeSource, nativeWindowTone } from "./native-palette";
 import {
   app,
   autoUpdater,
@@ -300,26 +302,6 @@ async function startServer() {
       }
     });
   });
-}
-/** Window background before the renderer paints, matching the theme. */
-function windowBackground(appearance: unknown, palettes: unknown) {
-  const option = (key: string) =>
-    typeof palettes === "object" && palettes !== null && key in palettes
-      ? (palettes as Record<string, unknown>)[key]
-      : undefined;
-  const system = appearance !== "light" && appearance !== "sepia";
-  const dark =
-    appearance === "dark" || (system && nativeTheme.shouldUseDarkColors);
-  if (!dark)
-    return appearance === "sepia" ||
-      (system && option("systemLightMode") === "sepia")
-      ? "#eeede7"
-      : "#ffffff";
-  // Pure black keeps the neutral dark window; graphite is the default.
-  const contrast = option(
-    appearance === "dark" ? "pdfDarkContrast" : "systemDarkContrast",
-  );
-  return contrast === "high" ? "#171717" : "#211e21";
 }
 // Long papers wait for the reader's choice. The renderer refers to them by
 // one-time IDs, never by path.
@@ -679,20 +661,10 @@ app
           });
       if (quitRequested || quitting) return;
       diagnostics!.setSettings(preferences);
-      const appearance =
-        typeof preferences === "object" &&
-        preferences !== null &&
-        "appearance" in preferences
-          ? preferences.appearance
-          : undefined;
-      nativeTheme.themeSource =
-        appearance === "light" || appearance === "dark"
-          ? appearance
-          : appearance === "sepia"
-            ? "light"
-            : "system";
+      const palette = nativePalette(preferences);
+      nativeTheme.themeSource = nativeThemeSource(palette);
       startupStage("startup.preferences_ready");
-      void saveStartupAppearance(app.getPath("userData"), appearance).catch(
+      void saveStartupAppearance(app.getPath("userData"), palette).catch(
         (error) =>
           diagnostics?.record("startup.appearance_cache_failed", error),
       );
@@ -709,7 +681,7 @@ app
               trafficLightPosition: { x: 20, y: 20 },
             }
           : { autoHideMenuBar: true }),
-        backgroundColor: windowBackground(appearance, preferences),
+        backgroundColor: nativeWindowTone(palette, nativeTheme.shouldUseDarkColors).background,
         webPreferences: {
           preload: join(__dirname, "preload.cjs"),
           additionalArguments: [startupAppearanceArgument(preferences)],
@@ -1183,17 +1155,11 @@ app
           event.senderFrame !== window.webContents.mainFrame
         )
           throw new Error("Invalid sender");
-        if (
-          appearance !== "light" &&
-          appearance !== "sepia" &&
-          appearance !== "dark" &&
-          appearance !== "system"
-        )
-          throw new Error("Invalid appearance");
-        // Paper is a light theme for native chrome with its own background.
-        nativeTheme.themeSource = appearance === "sepia" ? "light" : appearance;
-        window.setBackgroundColor(windowBackground(appearance, palettes));
-        void saveStartupAppearance(app.getPath("userData"), appearance).catch(
+        if (!isAppearance(appearance)) throw new Error("Invalid appearance");
+        const palette = nativePalette(palettes, appearance);
+        nativeTheme.themeSource = nativeThemeSource(palette);
+        window.setBackgroundColor(nativeWindowTone(palette, nativeTheme.shouldUseDarkColors).background);
+        void saveStartupAppearance(app.getPath("userData"), palette).catch(
           (error) =>
             diagnostics?.record("startup.appearance_cache_failed", error),
         );

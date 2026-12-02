@@ -2159,6 +2159,7 @@ const zoomY = A.y + 146;
 const zoomThumb = { x: sliderX + sliderW * 0.4, y: zoomY };
 const inks: Ink[] = [
   lightInk,
+  { paper: "#E3E9DE", text: "#263128", bar: "#d5dbd2" },
   { paper: "#f4ecd8", text: "#5b4636", bar: "#d9c9a8" },
   { paper: "#2f2c2f", text: "#dcd7d2", bar: "#5a555a" },
   { paper: "#000000", text: "#ffffff", bar: "#52525b" },
@@ -2170,10 +2171,10 @@ const appearanceScript = script({ x: 300, y: 300 })
   .move(appearanceButton, 800)
   .click("open")
   .wait(400)
-  .move(tabRects(themeTabs, 5)[2], 600)
+  .move(tabRects(themeTabs, 6)[3], 600)
   .click("graphite")
   .wait(1600)
-  .move(tabRects(themeTabs, 5)[3], 500)
+  .move(tabRects(themeTabs, 6)[4], 500)
   .click("black")
   .wait(1500)
   .move(zoomThumb, 600)
@@ -2193,9 +2194,9 @@ const appearance = scene({
       active: f.after("open"),
     });
     card(f, content);
-    const theme = f.after("black") ? 3 : f.after("graphite") ? 2 : 0;
-    const previous = theme === 3 ? 2 : 0;
-    const change = theme === 3 ? "black" : "graphite";
+    const theme = f.after("black") ? 4 : f.after("graphite") ? 3 : 1;
+    const previous = theme === 4 ? 3 : 1;
+    const change = theme === 4 ? "black" : "graphite";
     const zoom =
       1 +
       0.25 *
@@ -2211,16 +2212,16 @@ const appearance = scene({
     p.ctx.translate(themePane.x + 56, themePane.y + 14);
     p.ctx.scale(zoom, zoom);
     const sheet = { x: 0, y: 0, w: 260, h: 320 };
-    if (theme) {
+    if (theme !== 1) {
       pdfPage(f, sheet, inks[previous]);
       p.alpha(f.progress(change, 350), () => pdfPage(f, sheet, inks[theme]));
-    } else pdfPage(f, sheet, inks[0]);
+    } else pdfPage(f, sheet, inks[theme]);
     p.ctx.restore();
     if (!f.after("open")) return;
     p.alpha(f.progress("open", 180), () => {
       p.box(A, { fill: c.popover, radius: 10, shadow: 18, stroke: c.border });
       p.text("阅读外观", A.x + 16, A.y + 20, { size: 12.5, weight: 600 });
-      tabs(f, themeTabs, ["浅色", "纸张", "石墨", "纯黑", "跟随系统"], theme);
+      tabs(f, themeTabs, ["浅色", "护眼绿", "纸张", "石墨", "纯黑", "跟随系统"], theme);
       const rows: [string, string, number, number][] = [
         ["Agent 字号", "14", A.y + 96, 0.5],
         [

@@ -177,7 +177,7 @@ func (s *Server) diagnosticSettings() map[string]any {
 		if item.key == "neoread" {
 			if colors, ok := value["brandColors"].(map[string]any); ok {
 				brandColors := map[string]string{}
-				for _, mode := range []string{"light", "sepia", "dark", "black"} {
+				for _, mode := range []string{"light", "sage", "sepia", "dark", "black"} {
 					if color, ok := colors[mode].(string); ok && colorPattern.MatchString(color) {
 						brandColors[mode] = color
 					}

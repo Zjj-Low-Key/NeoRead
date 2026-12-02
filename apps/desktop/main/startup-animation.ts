@@ -83,10 +83,16 @@ main { display: grid; justify-items: center; margin-top: -4vh }
 .bead { width: 16px; height: 2px; border-radius: 1px; background: #c2643f; transform: translateX(-100%); will-change: transform }
 .caption { margin: 12px 0 0; color: var(--muted) }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
-:root[data-startup-theme="light"] { color-scheme: light; --bg: #ffffff; --ink: #1f1e1d; --muted: #8a8580; --line: rgba(31, 30, 29, .08) }
-:root[data-startup-theme="dark"] { color-scheme: dark; --bg: #211e21; --ink: #f7f6f2; --muted: #8f8a86; --line: rgba(247, 246, 242, .1) }
-:root[data-startup-theme="light"] .mark .light, :root[data-startup-theme="dark"] .mark .dark { display: block }
-:root[data-startup-theme="light"] .mark .dark, :root[data-startup-theme="dark"] .mark .light { display: none }
+:root[data-startup-theme] { color-scheme: light; --bg: #ffffff; --ink: #1f1e1d; --muted: #8a8580; --line: rgba(31, 30, 29, .08) }
+:root[data-startup-theme="sage"] { --bg: #F2F2F2; --ink: #263128; --muted: #606b61 }
+:root[data-startup-theme="sage"] .bead { background: #526653 }
+:root[data-startup-theme="sepia"] { --bg: #eeede7 }
+:root[data-startup-theme="dark"], :root[data-startup-theme="black"] { color-scheme: dark; --bg: #211e21; --ink: #f7f6f2; --muted: #8f8a86; --line: rgba(247, 246, 242, .1) }
+:root[data-startup-theme="black"] { --bg: #171717 }
+:root[data-startup-theme] .mark .light { display: block }
+:root[data-startup-theme] .mark .dark { display: none }
+:root:is([data-startup-theme="dark"], [data-startup-theme="black"]) .mark .dark { display: block }
+:root:is([data-startup-theme="dark"], [data-startup-theme="black"]) .mark .light { display: none }
 </style></head><body><main>
 <div class="lockup" aria-hidden="true"><span class="mark">${logo(assets.logoLightDataURL, "light")}${logo(assets.logoDarkDataURL, "dark")}</span><span class="word">NeoRead<span class="wipe"></span></span></div>
 <div class="track" aria-hidden="true"><div class="bead"></div></div>

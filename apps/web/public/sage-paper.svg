@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <filter id="paper" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <!-- Each channel votes for paper based on its brightness relative to the other two.
+         Dark or strongly colored pixels lose at least one vote; neutral scan whites
+         converge smoothly to full coverage. Matrix outputs are clamped to [0,1]. -->
+    <feColorMatrix type="matrix" values="12 -4 -4 0 -2.8  -4 12 -4 0 -2.8  -4 -4 12 0 -2.8  0 0 0 1 0"/>
+    <feColorMatrix type="matrix" result="paperMask" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 1 1 0 -2"/>
+    <feFlood flood-color="#E3E9DE"/>
+    <feComposite in2="paperMask" operator="in"/>
+    <!-- Multiply through the mask, not across the page: retain paper texture and ink. -->
+    <feBlend mode="multiply" in2="SourceGraphic"/>
+  </filter>
+</svg>

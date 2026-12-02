@@ -31,7 +31,7 @@ import { createStartupWindow } from "./startup-window";
 afterEach(() => vi.useRealTimers());
 it("keeps the first ready frame visible for at least 500ms, but never delays cancellation", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const startup = createStartupWindow(vi.fn(), "dark");
+  const startup = createStartupWindow(vi.fn(), { appearance: "dark" });
   await startup.load();
   let finished = false;
   const wait = startup.waitForMinimumDisplay().then(() => {
@@ -52,20 +52,27 @@ it("keeps the first ready frame visible for at least 500ms, but never delays can
   expect(vi.getTimerCount()).toBe(0);
 });
 it("uses the saved appearance rather than the opposite OS theme", async () => {
-  const light = createStartupWindow(vi.fn(), "light");
+  const light = createStartupWindow(vi.fn(), { appearance: "light" });
   await light.load();
   expect(state.options.backgroundColor).toBe("#ffffff");
   expect(decodeURIComponent(state.window.loadURL.mock.calls[0][0])).toContain(
     'data-startup-theme="light"',
   );
   light.dispose();
-  const dark = createStartupWindow(vi.fn(), "dark");
+  const dark = createStartupWindow(vi.fn(), { appearance: "dark" });
   await dark.load();
   expect(state.options.backgroundColor).toBe("#211e21");
   expect(decodeURIComponent(state.window.loadURL.mock.calls[0][0])).toContain(
     'data-startup-theme="dark"',
   );
   dark.dispose();
+  const sage = createStartupWindow(vi.fn(), { appearance: "sage" });
+  await sage.load();
+  expect(state.options.backgroundColor).toBe("#F2F2F2");
+  expect(decodeURIComponent(state.window.loadURL.mock.calls[0][0])).toContain(
+    'data-startup-theme="sage"',
+  );
+  sage.dispose();
 });
 it("does not treat load completion as the first ready frame and loads only once", async () => {
   const startup = createStartupWindow(vi.fn());

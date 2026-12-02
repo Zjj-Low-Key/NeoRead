@@ -318,6 +318,11 @@
   background: #f7f6f2;
   color: #1f1e1d;
 }
+@media screen {
+  :is(.pdf-reading, .epub-reading)[data-theme="sage"] .translation-document {
+    background: var(--sage-paper);
+  }
+}
 ::highlight(neoread-translation-marks) {
   background: #e6b94c66;
   color: inherit;

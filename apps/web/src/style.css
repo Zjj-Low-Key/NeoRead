@@ -30,6 +30,33 @@
   --ring: oklch(0.708 0 0);
   --radius: 0.6rem;
 }
+/* Sage paper is distinct from the neutral gray desk and quiet chrome. */
+@media screen {
+  :root[data-theme="sage"] {
+    --sage-paper: #E3E9DE;
+    --sage-stage: #F2F2F2;
+    --background: #f5f6f3;
+    --foreground: #263128;
+    --card: #f7f8f5;
+    --card-foreground: var(--foreground);
+    --popover: var(--card);
+    --popover-foreground: var(--foreground);
+    --brand: #526653;
+    --primary-foreground: #ffffff;
+    --secondary: #e9ece6;
+    --secondary-foreground: var(--foreground);
+    --muted: var(--secondary);
+    --muted-foreground: #606b61;
+    --accent: #dfe5db;
+    --accent-foreground: var(--foreground);
+    --border: #d5dbd2;
+    --input: #cbd3c8;
+    --ring: var(--brand);
+  }
+  :root[data-theme="sage"] .app {
+    background: var(--sage-stage);
+  }
+}
 /* Graphite: a warm charcoal paper. Shell #211e21, surface #2f2c2f,
    wear #777477. */
 .dark {
@@ -1093,6 +1120,25 @@ kbd {
 }
 .neoread-stage[data-theme="sepia"] {
   background: #eeede7;
+}
+@media screen {
+  .neoread-stage[data-theme="sage"] {
+    background: var(--sage-stage);
+  }
+  .pdf-container[data-theme="sage"] .pdfViewer .page {
+    background-color: var(--sage-paper);
+  }
+  /* Only the visible PDF.js base/detail canvases. No change to their pixels,
+     annotation siblings, exported figures, print renderers or original files. */
+  .pdf-container[data-theme="sage"] .canvasWrapper > canvas {
+    filter: url("/sage-paper.svg#paper");
+  }
+}
+@media print {
+  .neoread-stage[data-theme="sage"] .epub-web-reader {
+    background: white !important;
+    color: black !important;
+  }
 }
 .neoread-host {
   position: absolute;

@@ -146,6 +146,16 @@ it("refreshes once on palette changes without discarding completed canvases", as
   expect(fixture.refresh).toHaveBeenLastCalledWith(false, { pageColors: null });
 });
 
+it("restores untinted source canvases from dark and reuses them between sage and white", async () => {
+  adapter.preferTheme({ ...defaultTheme, mode: "dark" });
+  await adapter.open(doc);
+  fixture.refresh.mockClear();
+  await adapter.setTheme({ ...defaultTheme, mode: "sage" });
+  expect(fixture.refresh).toHaveBeenCalledExactlyOnceWith(false, { pageColors: null });
+  await adapter.setTheme({ ...defaultTheme, mode: "light" });
+  expect(fixture.refresh).toHaveBeenCalledTimes(1);
+});
+
 it("reports only the first failed render with bounded metadata", async () => {
   adapter.preferTheme({ ...defaultTheme, mode: "dark" });
   await adapter.open(doc);

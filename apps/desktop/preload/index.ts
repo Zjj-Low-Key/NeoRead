@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { startupAppearanceFromArguments } from "../startup-appearance";
+import type { Appearance, ReaderTheme } from "../../../packages/neoread-core/src/index";
 import type { CiteEvent } from "../../../packages/api-client/src/cite-events";
 import type { ProxySettings } from "../../../packages/neoread-core/src/proxy-settings";
 import type { UpdateProgress } from "../../../packages/neoread-core/src/update-progress";
@@ -75,12 +76,8 @@ contextBridge.exposeInMainWorld("neoreadDesktop", {
     return () => ipcRenderer.removeListener("neoread:flush", listener);
   },
   setAppearance: (
-    appearance: "light" | "sepia" | "dark" | "system",
-    palettes: {
-      pdfDarkContrast?: "high" | "soft";
-      systemLightMode?: "light" | "sepia";
-      systemDarkContrast?: "high" | "soft";
-    },
+    appearance: Appearance,
+    palettes: Pick<ReaderTheme, "pdfDarkContrast" | "systemLightMode" | "systemDarkContrast">,
   ) => ipcRenderer.invoke("neoread:appearance", appearance, palettes),
   setDocumentTabActive: (active: boolean) =>
     ipcRenderer.invoke("neoread:document-tab-active", active),

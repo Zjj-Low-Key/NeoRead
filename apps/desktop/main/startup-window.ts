@@ -1,7 +1,7 @@
 import { BrowserWindow, nativeTheme } from "electron";
 import { createHash } from "node:crypto";
 import { createStartupHTML, startupAnimationScript } from "./startup-animation";
-import type { StartupAppearance } from "./startup-appearance-cache";
+import { nativePalette, nativeThemeSource, nativeWindowTone, type NativePalette } from "./native-palette";
 
 declare const NEOREAD_STARTUP_ASSETS: Parameters<typeof createStartupHTML>[0];
 
@@ -22,19 +22,17 @@ const firstContentPaint = `new Promise(resolve => {
 // Independent of Go, user data and the application bundle. No preload or IPC.
 export function createStartupWindow(
   onClose: () => void,
-  appearance: StartupAppearance = "system",
+  palette: NativePalette = nativePalette(null),
 ) {
-  const dark =
-    appearance === "dark" ||
-    (appearance === "system" && nativeTheme.shouldUseDarkColors);
-  nativeTheme.themeSource = appearance === "sepia" ? "light" : appearance;
+  nativeTheme.themeSource = nativeThemeSource(palette);
+  const { tone, background } = nativeWindowTone(palette, nativeTheme.shouldUseDarkColors);
   const loading = new BrowserWindow({
     width: 1440,
     height: 940,
     minWidth: 1000,
     minHeight: 660,
     title: "NeoRead",
-    backgroundColor: dark ? "#211e21" : "#ffffff",
+    backgroundColor: background,
     skipTaskbar: false,
     ...(process.platform === "darwin"
       ? {
@@ -78,7 +76,7 @@ export function createStartupWindow(
             `data:text/html;charset=utf-8,${encodeURIComponent(
               startupHTML.replace(
                 '<html lang="zh-CN">',
-                `<html lang="zh-CN" data-startup-theme="${dark ? "dark" : "light"}">`,
+                `<html lang="zh-CN" data-startup-theme="${tone}">`,
               ),
             )}`,
           ),

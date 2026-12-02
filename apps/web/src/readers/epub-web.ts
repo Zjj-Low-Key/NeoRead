@@ -1186,6 +1186,7 @@ export class EPUBReaderAdapter implements ReaderAdapter {
   private applyTheme() {
     const palette = {
       light: ["#ffffff", "#27272a"],
+      sage: ["#E3E9DE", "#263128"],
       sepia: ["#f7f6f2", "#1f1e1d"],
       // Graphite, or the neutral dark page for pure black.
       dark:

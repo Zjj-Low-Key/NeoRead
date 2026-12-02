@@ -574,6 +574,18 @@ it("applies reader theme and ignores stale paginated preferences", async () => {
   expect(host.classList.contains("epub-web-reader")).toBe(true);
 });
 
+it("restores the original reading surface when leaving sage paper", async () => {
+  await open();
+  for (const [mode, color] of [
+    ["sage", "rgb(227, 233, 222)"],
+    ["dark", "rgb(47, 44, 47)"],
+    ["light", "rgb(255, 255, 255)"],
+  ] as const) {
+    await reader.setTheme({ ...defaultTheme, mode });
+    expect(host.style.backgroundColor).toBe(color);
+  }
+});
+
 it.each(["font", "width"])(
   "preserves the visible character inside a long paragraph after %s reflow",
   async (change) => {

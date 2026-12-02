@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import {
   PDFDocument,
@@ -20,7 +21,35 @@ import { pdfObjectColors, type PDFObjectColors } from "./pdf-dark-mode";
 const require = createRequire(
   new URL("../../../processor/package.json", import.meta.url),
 );
-const { createCanvas } = require("@napi-rs/canvas");
+const { createCanvas, loadImage } = require("@napi-rs/canvas");
+
+it("tints white vector paper and near-white scan pixels without recoloring ink or heat maps", async () => {
+  const scan = createCanvas(32, 8);
+  const scanContext = scan.getContext("2d");
+  for (const [index, color] of ["#eee", "#181818", "#fce5bc", "#245ac8"].entries()) {
+    scanContext.fillStyle = color;
+    scanContext.fillRect(index * 8, 0, 8, 8);
+  }
+  // Rasterize the shipping filter over both an opaque PDF-like fill and an embedded scan.
+  const asset = await readFile(new URL("../../public/sage-paper.svg", import.meta.url), "utf8");
+  const fixture = asset
+    .replace("<svg ", '<svg width="40" height="8" xmlns:xlink="http://www.w3.org/1999/xlink" ')
+    .replace("</svg>", `<g filter="url(#paper)">
+      <rect width="40" height="8" fill="white"/>
+      <image x="8" width="32" height="8" xlink:href="${scan.toDataURL()}"/>
+    </g></svg>`);
+  const ctx = createCanvas(40, 8).getContext("2d");
+  ctx.drawImage(await loadImage(Buffer.from(fixture)), 0, 0);
+  const pixel = (x: number) => Array.from(ctx.getImageData(x, 4, 1, 1).data) as number[];
+  expect(pixel(4)).toEqual([227, 233, 222, 255]);
+  const [r, g, b] = pixel(12);
+  expect(g).toBeGreaterThan(r);
+  expect(r).toBeGreaterThan(b);
+  expect(g).toBeLessThan(238);
+  expect(pixel(20)).toEqual([24, 24, 24, 255]);
+  expect(pixel(28)).toEqual([252, 229, 188, 255]);
+  expect(pixel(36)).toEqual([36, 90, 200, 255]);
+});
 
 async function fixture(colors: PDFObjectColors | null) {
   const doc = await PDFDocument.create();

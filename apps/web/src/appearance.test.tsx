@@ -45,14 +45,31 @@ it("applies the saved desktop appearance before React mounts, even when the OS d
   expect(document.documentElement.dataset.theme).toBe("sepia");
   expect(document.documentElement.dataset.darkContrast).toBeUndefined();
 });
+it("starts new readers on sage and restores explicit or legacy choices on a dark OS", () => {
+  const root = document.documentElement;
+  for (const [saved, expected] of [
+    [{}, "sage"],
+    [{ mode: "dark" }, "dark"],
+    [{ appearance: "light" }, "light"],
+    [{ appearance: "light", mode: "sepia" }, "sepia"],
+    [{ appearance: "sage", mode: "dark" }, "sage"],
+  ] as const) {
+    initialDesktopTheme(saved, true);
+    expect(root.dataset.theme).toBe(expected);
+    expect(root.classList.contains("dark")).toBe(expected === "dark");
+    expect(root.style.colorScheme).toBe(expected === "dark" ? "dark" : "light");
+  }
+});
 it("applies and clears the custom accent for each resolved palette", () => {
   const theme: ReaderTheme = {
     ...defaultTheme,
+    appearance: "system",
     systemLightMode: "sepia",
     systemDarkContrast: "high",
     brandColors: {
       light: "#757575",
       sepia: "#757575",
+      sage: "#47654e",
       dark: "#fefefe",
       black: "#001122",
     },
@@ -60,6 +77,7 @@ it("applies and clears the custom accent for each resolved palette", () => {
   const style = document.documentElement.style;
   for (const [resolved, expectedColor, expectedForeground] of [
     [resolveTheme({ ...theme, appearance: "light" }, true), "#757575", "#ffffff"],
+    [resolveTheme({ ...theme, appearance: "sage" }, true), "#47654e", "#ffffff"],
     [resolveTheme(theme, false), "#757575", "#000000"],
     [
       resolveTheme({ ...theme, systemDarkContrast: "soft" }, true),
@@ -130,9 +148,10 @@ it("uses the chosen palettes while following the system", () => {
   });
   expect(resolveTheme({ ...defaultTheme }, true).pdfDarkContrast).toBe("soft");
 });
-it("maps the five appearance choices to settings and back", () => {
+it("maps appearance choices to settings and back", () => {
   for (const choice of [
     "light",
+    "sage",
     "sepia",
     "graphite",
     "black",
@@ -166,7 +185,7 @@ it("follows live system changes and unsubscribes on unmount", () => {
   function Theme({ theme }: { theme: ReaderTheme }) {
     return <span>{useResolvedTheme(theme).mode}</span>;
   }
-  act(() => root!.render(<Theme theme={defaultTheme} />));
+  act(() => root!.render(<Theme theme={{ ...defaultTheme, appearance: "system" }} />));
   expect(host.textContent).toBe("light");
   act(() => {
     matches = true;

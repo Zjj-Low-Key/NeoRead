@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { defaultTheme, validBrandColor, type ReaderTheme } from "@neoread/core";
+import { defaultTheme, preferredAppearance, validBrandColor, type ReaderTheme } from "@neoread/core";
 const query = "(prefers-color-scheme: dark)";
 
 type BrandMode = keyof NonNullable<ReaderTheme["brandColors"]>;
@@ -8,6 +8,7 @@ type ThemePalette = Pick<ReaderTheme, "mode" | "pdfDarkContrast" | "brandColors"
 // Native color inputs need sRGB hex; the grays match the CSS OKLCH defaults.
 const defaultBrandColors: Record<BrandMode, string> = {
   light: "#1e1e1e",
+  sage: "#526653",
   sepia: "#c2643e",
   dark: "#e4dfda",
   black: "#e4e4e4",
@@ -69,7 +70,7 @@ export function initialDesktopTheme(
   appearance: Partial<ReaderTheme>,
   systemDark: boolean,
 ) {
-  const theme = { ...defaultTheme, ...appearance };
+  const theme = { ...defaultTheme, ...appearance, appearance: preferredAppearance(appearance) };
   applyDocumentTheme(resolveTheme(theme, systemDark));
   return theme;
 }
@@ -82,7 +83,7 @@ export function resolveTheme(
   theme: ReaderTheme,
   systemDark: boolean,
 ): ReaderTheme {
-  const appearance = theme.appearance ?? "system";
+  const appearance = preferredAppearance(theme);
   if (appearance === "system")
     return systemDark
       ? {
@@ -91,32 +92,25 @@ export function resolveTheme(
           pdfDarkContrast: theme.systemDarkContrast ?? "soft",
         }
       : { ...theme, mode: theme.systemLightMode ?? "light" };
-  const mode =
-    appearance === "dark"
-      ? "dark"
-      : // Older settings kept paper as light appearance plus a sepia mode.
-        appearance === "sepia" || theme.mode === "sepia"
-        ? "sepia"
-        : "light";
-  return { ...theme, mode };
+  return { ...theme, mode: appearance };
 }
 
 /** Graphite and pure black are both the dark appearance, told apart by PDF contrast. */
 export type AppearanceChoice =
-  "light" | "sepia" | "graphite" | "black" | "system";
+  "light" | "sage" | "sepia" | "graphite" | "black" | "system";
 export const appearanceChoices: [AppearanceChoice, string][] = [
   ["light", "浅色"],
+  ["sage", "护眼绿"],
   ["sepia", "纸张"],
   ["graphite", "石墨"],
   ["black", "纯黑"],
   ["system", "跟随系统"],
 ];
 export function appearanceChoice(theme: ReaderTheme): AppearanceChoice {
-  const appearance = theme.appearance ?? "system";
-  if (appearance === "system") return "system";
+  const appearance = preferredAppearance(theme);
   if (appearance === "dark")
     return theme.pdfDarkContrast === "high" ? "black" : "graphite";
-  return appearance === "sepia" || theme.mode === "sepia" ? "sepia" : "light";
+  return appearance;
 }
 export function chooseAppearance(
   choice: AppearanceChoice,

@@ -1,11 +1,12 @@
 import { safeBrandColors, type ReaderTheme } from "../../packages/neoread-core/src/index";
+import { appearances } from "../../packages/neoread-core/src/appearance";
 
 const prefix = "--neoread-startup-appearance=";
-const choices = {
-  appearance: ["system", "light", "sepia", "dark"],
-  mode: ["light", "sepia", "dark"],
+const choices: Record<string, readonly string[]> = {
+  appearance: appearances,
+  mode: ["light", "sage", "sepia", "dark"],
   pdfDarkContrast: ["high", "soft"],
-  systemLightMode: ["light", "sepia"],
+  systemLightMode: ["light", "sage", "sepia"],
   systemDarkContrast: ["high", "soft"],
 };
 
