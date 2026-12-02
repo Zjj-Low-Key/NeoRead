@@ -30,14 +30,23 @@ it("tints white vector paper and near-white scan pixels without recoloring ink o
     scanContext.fillStyle = color;
     scanContext.fillRect(index * 8, 0, 8, 8);
   }
-  // Rasterize the shipping filter over both an opaque PDF-like fill and an embedded scan.
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([40, 8]);
+  page.drawRectangle({ width: 40, height: 8, color: rgb(1, 1, 1) });
+  page.drawImage(await doc.embedPng(scan.toBuffer("image/png")), {
+    x: 8, y: 0, width: 32, height: 8,
+  });
+  const rgba = await render(await doc.save(), 1);
+  // The filter is per-pixel. Pass the actual PDF.js scan/paint samples as
+  // swatches because the headless SVG decoder ignores inline <image> data.
+  const swatches = [4, 12, 20, 28, 36].map((x) => {
+    const i = (4 * 40 + x) * 4;
+    return `<rect x="${x - 4}" width="8" height="8" fill="rgb(${rgba[i]},${rgba[i + 1]},${rgba[i + 2]})"/>`;
+  });
   const asset = await readFile(new URL("../../public/sage-paper.svg", import.meta.url), "utf8");
   const fixture = asset
-    .replace("<svg ", '<svg width="40" height="8" xmlns:xlink="http://www.w3.org/1999/xlink" ')
-    .replace("</svg>", `<g filter="url(#paper)">
-      <rect width="40" height="8" fill="white"/>
-      <image x="8" width="32" height="8" xlink:href="${scan.toDataURL()}"/>
-    </g></svg>`);
+    .replace("<svg ", '<svg width="40" height="8" ')
+    .replace("</svg>", `<g filter="url(#paper)">${swatches.join("")}</g></svg>`);
   const ctx = createCanvas(40, 8).getContext("2d");
   ctx.drawImage(await loadImage(Buffer.from(fixture)), 0, 0);
   const pixel = (x: number) => Array.from(ctx.getImageData(x, 4, 1, 1).data) as number[];
