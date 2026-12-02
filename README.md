@@ -22,6 +22,21 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 
 可从[官网](https://neoread.app/)了解项目。新的 [GitHub 正式版](https://github.com/cynicalight/NeoRead/releases/latest)镜像官方签名的 **NeoRead Pro** 安装包（Apple Silicon Mac 的 DMG / 应用内更新 ZIP 与 Windows x64 的 EXE，暂不提供 Intel Mac 或 Linux 安装包）。这些安装包并非由本仓库构建；本仓库保留公开源码，可直接从源码运行。旧开源版的升级条件见[安装包与发版说明](docs/releasing.md)。
 
+### 阅读工作台（本 fork）
+
+`feature/reading-workspace` 基于公开源码，不是 Pro 安装包。新书库默认使用灰绿色界面和 `#E3E9DE` 的 PDF 纸色（包括扫描页）；在「显示」或阅读器外观中可切回原色。点论文标签栏的 **+** 可在不关闭当前论文的情况下打开下一篇；在论文库的 **标签管理** 可以预建标签或从所有论文统一移除标签。
+
+首次从源码运行：按下方[开发步骤](#开发与结构)安装依赖，执行 `pnpm desktop`。macOS 构建完成后，可直接双击仓库中的 `启动阅读工作台.command`；它使用独立的开发文库，不覆盖「应用程序」里的 NeoRead。要更新本分支，给本地仓库添加一次 `upstream`（`git remote add upstream https://github.com/cynicalight/NeoRead.git`），然后：
+
+```sh
+git switch feature/reading-workspace
+git fetch upstream main
+git merge upstream/main
+pnpm install --frozen-lockfile && pnpm build
+```
+
+遇到合并冲突先解决并验证，再推送自己的分支。此流程跟进公开源码提交，不能合并仅随 Pro 安装包发布的改动。
+
 ## 专注阅读本身
 
 两种格式各自保留最契合其排版的阅读方式，不把 EPUB 简化成 PDF 页码，也不破坏 PDF 的原始版面：

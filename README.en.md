@@ -25,6 +25,8 @@ NeoRead focuses on books and academic papers, refining typography, navigation, a
 
 Learn more at [neoread.app](https://neoread.app/). New [stable GitHub releases](https://github.com/cynicalight/NeoRead/releases/latest) mirror official signed **NeoRead Pro** installers (Apple Silicon macOS DMG / in-app update ZIP and Windows x64 EXE; Intel Mac and Linux installers are not provided). Those binaries are not built from this repository; this repository hosts the public source code, which you can build and run directly. See the [packaging and release guide (Chinese)](docs/releasing.md) for upgrade rules from older open-source versions.
 
+**Reading Workspace fork (`feature/reading-workspace`).** New libraries use a muted green interface and `#E3E9DE` PDF paper, including scanned pages. Use **+** in the tab strip to find another paper without leaving the current one. Create or remove paper tags in the library's central tag manager. This fork tracks the public source, not the Pro binaries; see the [run and upstream merge instructions](README.md#阅读工作台本-fork).
+
 ## Built for Reading Itself
 
 Each format keeps the reading model that fits its typography — EPUB is never flattened into PDF page numbers, and PDF layouts stay intact:
