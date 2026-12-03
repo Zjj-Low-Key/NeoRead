@@ -14,6 +14,7 @@ import {
   setCommandLine,
   windowsEnvironment,
 } from "./command-line";
+import workspace from "../workspace-product.json";
 
 const app = "/Applications/NeoRead.app/Contents/Resources/bin/neoread";
 let directory = "";
@@ -59,6 +60,15 @@ describe.skipIf(process.platform === "win32")("macOS link", () => {
     const status = await macStatus(path, app);
     expect(status).toMatchObject({ installed: false });
     expect(status.conflict).toBeUndefined();
+    await macInstall(path, app);
+    expect(await readlink(path)).toBe(app);
+  });
+  it("repairs the CLI when the signed personal bundle is renamed", async () => {
+    const path = await link();
+    const previous = await bundle("NeoRead 阅读工作台.app", workspace.appId);
+    await macInstall(path, previous);
+    expect(await isNeoReadLink(previous)).toBe(true);
+    await rm(join(directory, "NeoRead 阅读工作台.app"), { recursive: true });
     await macInstall(path, app);
     expect(await readlink(path)).toBe(app);
   });

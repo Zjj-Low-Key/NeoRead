@@ -30,7 +30,8 @@ await build({
   platform: "node",
   format: "cjs",
   outfile: "dist/entry.cjs",
-  external: ["electron", "./main.cjs"],
+  // Read the signed package's channel before selecting its Chromium profile.
+  external: ["electron", "./main.cjs", "../package.json"],
   define: { NEOREAD_STARTUP_ASSETS: JSON.stringify(startupAssets) },
 });
 await build({
@@ -39,7 +40,7 @@ await build({
   platform: "node",
   format: "cjs",
   outfile: "dist/main.cjs",
-  external: ["electron"],
+  external: ["electron", "../package.json"],
   define: {
     NEOREAD_BUILD_COMMIT: JSON.stringify(commit),
     NEOREAD_STARTUP_ASSETS: JSON.stringify(startupAssets),

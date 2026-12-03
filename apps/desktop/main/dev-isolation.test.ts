@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { devIsolation } from "./dev-isolation";
-import workspace from "../workspace-product.json";
 
 it("keeps packaged behavior regardless of development opt-ins", () => {
   for (const env of [
@@ -8,7 +7,7 @@ it("keeps packaged behavior regardless of development opt-ins", () => {
     { NEOREAD_DEV_PROTOCOL: "0", NEOREAD_DEV_CONNECTOR: "0" },
     { NEOREAD_WORKSPACE: "1" },
   ]) {
-    expect(devIsolation({ isPackaged: true, appName: "NeoRead", env })).toEqual(
+    expect(devIsolation({ isPackaged: true, env })).toEqual(
       {
         workspace: false,
         userDataDirectory: null,
@@ -58,9 +57,9 @@ it("serves the existing browser connector when the source workspace is opened al
   });
 });
 
-it("preserves the Finder profile and enables the connector and paper links without a launcher", () => {
+it("keeps the personal build on its existing profile even when both releases are called NeoRead", () => {
   expect(
-    devIsolation({ isPackaged: true, appName: workspace.productName, env: {} }),
+    devIsolation({ isPackaged: true, workspaceBuild: true, env: {} }),
   ).toEqual({
     workspace: true,
     userDataDirectory: "NeoRead Workspace",

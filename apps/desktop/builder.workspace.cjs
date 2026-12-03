@@ -9,7 +9,7 @@ module.exports = {
   ...base,
   ...workspace,
   directories: { output: "../../release/workspace" },
-  extraMetadata: { productName: workspace.productName },
+  extraMetadata: { productName: workspace.productName, neoreadWorkspace: true },
   electronDist: join(dirname(require.resolve("electron/package.json")), "dist"),
   forceCodeSigning: true,
   mac: {

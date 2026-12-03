@@ -73,7 +73,6 @@ import {
 } from "./cite-plugins";
 const isolation = devIsolation({
   isPackaged: app.isPackaged,
-  appName: app.name,
   env: process.env,
 });
 if (isolation.userDataDirectory)
@@ -679,7 +678,7 @@ app
         height: 940,
         minWidth: 1000,
         minHeight: 660,
-        title: isolation.workspace ? "NeoRead 阅读工作台" : "NeoRead",
+        title: "NeoRead",
         ...(process.platform === "darwin"
           ? {
               titleBarStyle: "hidden" as const,
@@ -1549,7 +1548,7 @@ app
       if (isolation.workspace)
         return dialog.showMessageBox(window!, {
           type: "info",
-          message: "这是从个人 fork 构建的本地阅读工作台",
+          message: "这是从个人 fork 构建的本地 NeoRead",
           detail: "不会安装官方 Pro 更新。合并上游源码后，可用 pnpm package:workspace 和同一张个人证书重新构建。",
         }).then(() => {});
       return updateService?.check();

@@ -1,17 +1,17 @@
-import workspace from "../workspace-product.json";
+import { neoreadWorkspace } from "../package.json";
 
 export function devIsolation({
   isPackaged,
-  appName,
+  workspaceBuild = neoreadWorkspace,
   env,
 }: {
   isPackaged: boolean;
-  appName?: string;
+  workspaceBuild?: boolean;
   env: NodeJS.ProcessEnv;
 }) {
-  // A signed package identifies its channel from app metadata, never the shell.
+  // The upstream and personal builds share a display name, not an update channel.
   const localWorkspace = isPackaged
-    ? appName === workspace.productName
+    ? workspaceBuild
     : env.NEOREAD_WORKSPACE === "1";
   return {
     workspace: localWorkspace,

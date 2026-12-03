@@ -14,7 +14,6 @@ export async function bootstrapDesktop(loadDesktop: () => DesktopModule) {
   const entryMs = Math.round(process.uptime() * 1000);
   const isolation = devIsolation({
     isPackaged: app.isPackaged,
-    appName: app.name,
     env: process.env,
   });
   if (isolation.userDataDirectory)

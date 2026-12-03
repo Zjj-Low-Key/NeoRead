@@ -10,6 +10,7 @@ import {
 import { basename, dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { CommandLineStatus } from "../../../packages/neoread-core/src/command-line";
+import workspace from "../workspace-product.json";
 
 // Puts the bundled `neoread` command on the user's PATH. macOS links it from
 // /usr/local/bin, which login shells include by default, like VS Code's `code`.
@@ -22,9 +23,8 @@ export const macLink = "/usr/local/bin/neoread";
 export const neoreadBundleId = "io.github.cynicalight.neoread";
 
 /**
- * Whether a link target is the command of some copy of NeoRead.app, so a new
- * install may replace it. An existing bundle must carry NeoRead's bundle ID; a
- * bundle since moved or deleted is recognised by its NeoRead.app name only.
+ * Both release channels install the same command. Check the identity while the
+ * bundle exists; only recognise known historic app names for dangling links.
  */
 export async function isNeoReadLink(target: string) {
   const bundle = /^(.*\.app)\/Contents\/Resources\/bin\/neoread$/.exec(
@@ -40,14 +40,14 @@ export async function isNeoReadLink(target: string) {
       await lstat(bundle);
       return false;
     } catch {
-      return /^NeoRead(?: \d+)?\.app$/.test(basename(bundle));
+      return /^NeoRead(?: 阅读工作台| \d+)?\.app$/.test(basename(bundle));
     }
   }
   // electron-builder writes XML; anything else is not treated as NeoRead's.
   const id = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]*)<\/string>/.exec(
     plist,
   )?.[1];
-  return id === neoreadBundleId;
+  return id === neoreadBundleId || id === workspace.appId;
 }
 
 export async function macStatus(
