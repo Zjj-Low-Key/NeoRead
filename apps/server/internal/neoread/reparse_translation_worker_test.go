@@ -65,7 +65,6 @@ func TestReparseWorkerHonorsPDFTranslationScope(t *testing.T) {
 		for _, missing := range []bool{false, true} {
 			t.Run(library+"/missing="+jsonText(missing), func(t *testing.T) {
 				s, p, old := completedTranslationFixture(t)
-				prepareReparseDocument(t, s)
 				reparseSettings(t, s, `{"autoTranslateMaxPages":150}`)
 				if _, err := s.Store.DB.Exec("UPDATE documents SET library=? WHERE id='doc'", library); err != nil {
 					t.Fatal(err)
@@ -153,29 +152,60 @@ func TestReparseWorkerLeavesEPUBIdleWithoutPriorTranslations(t *testing.T) {
 }
 
 func TestReparseEPUBResumesPublishedCacheBeforeReadyCheckpoint(t *testing.T) {
-	s := testServer(t)
-	response := upload(t, s, "book.epub", sample(t, "the-art-of-reading.epub"))
-	var d Document
-	if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &d) != nil {
-		t.Fatal(response.Code, response.Body.String())
-	}
-	p := queueReparseForTest(t, s, d.ID)
-	if _, err := s.Store.DB.Exec(`CREATE TRIGGER reject_epub_ready BEFORE UPDATE ON translation_restarts BEGIN SELECT RAISE(FAIL,'disk failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.refreshRetranslationLayout(t.Context(), &p); err == nil {
-		t.Fatal("ready checkpoint failure was hidden")
-	}
-	if _, err := s.Store.DB.Exec("DROP TRIGGER reject_epub_ready"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeOriginal(s.Store.File(d), []byte("cannot parse this again")); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.refreshRetranslationLayout(context.Background(), &p); err != nil {
-		t.Fatal("published EPUB was parsed a second time", err)
-	}
-	if p.Retranslating || p.LayoutRevision == "" || p.Enabled {
-		t.Fatal("published EPUB did not resume to chapter-only state", p)
+	for _, changed := range []bool{false, true} {
+		t.Run("approved-replacement="+jsonText(changed), func(t *testing.T) {
+			s := testServer(t)
+			parsed := sample(t, "the-art-of-reading.epub")
+			response := upload(t, s, "book.epub", parsed)
+			var d Document
+			if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &d) != nil {
+				t.Fatal(response.Code, response.Body.String())
+			}
+			path := s.Store.File(d)
+			if changed {
+				parsed = epubSearchPublication(t, "checkpoint.xhtml")
+				if err := writeOriginal(path, parsed); err != nil {
+					t.Fatal(err)
+				}
+				original := originalIntegrityForTest(t, s, d.ID)
+				response = changeOriginalForTest(t, s, d.ID, "reparse", original.Hash)
+				if response.Code != 202 {
+					t.Fatal(response.Code, response.Body.String())
+				}
+			} else {
+				queueReparseForTest(t, s, d.ID)
+			}
+			p, err := s.Store.processing(d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Store.DB.Exec(`CREATE TRIGGER reject_epub_ready BEFORE UPDATE ON translation_restarts BEGIN SELECT RAISE(FAIL,'disk failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.refreshRetranslationLayout(t.Context(), &p); err == nil {
+				t.Fatal("ready checkpoint failure was hidden")
+			}
+			if _, err := s.Store.DB.Exec("DROP TRIGGER reject_epub_ready"); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeOriginal(path, []byte("cannot parse this again")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.refreshRetranslationLayout(context.Background(), &p); err != nil {
+				t.Fatal("published EPUB was parsed a second time", err)
+			}
+			if p.Retranslating || p.LayoutRevision == "" || p.Enabled {
+				t.Fatal("published EPUB did not resume to chapter-only state", p)
+			}
+			if status := originalIntegrityForTest(t, s, d.ID); !status.Changed {
+				t.Fatal("checkpoint recovery accepted the unparsed original", status)
+			}
+			if err := writeOriginal(path, parsed); err != nil {
+				t.Fatal(err)
+			}
+			if status := originalIntegrityForTest(t, s, d.ID); status.Changed {
+				t.Fatal("checkpoint did not retain the published original", status)
+			}
+		})
 	}
 }

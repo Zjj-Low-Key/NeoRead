@@ -85,6 +85,7 @@ type Server struct {
 	paperRefresh           paperRefreshState
 	paperTitleBackfill      atomic.Bool
 	scholarMu              sync.Mutex
+	companionOffline       offlineShelf
 	scholar                *scholar.Client
 	journalRankMu          sync.Mutex
 	journalRankLast        time.Time
@@ -119,6 +120,8 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.registerOriginalIntegrity(mux)
+	s.registerCompanionOffline(mux)
 	if runtimeenv.Default.Enabled() {
 		mux.HandleFunc("POST /api/desktop-runtime/{stage}", func(w http.ResponseWriter, r *http.Request) {
 			var values map[string]*string
@@ -181,6 +184,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/documents/{id}/note-images", s.uploadNoteImage)
 	mux.HandleFunc("GET /api/note-images/{name}", s.downloadNoteImage)
 	mux.HandleFunc("POST /api/documents/{id}/metadata/lookup", s.lookupMetadata)
+	mux.HandleFunc("PATCH /api/documents/{id}/publication", s.savePublicationRecord)
 	mux.HandleFunc("POST /api/libraries/papers/title-translations", s.backfillPaperTitles)
 	mux.HandleFunc("GET /api/processing", s.processingList)
 	mux.HandleFunc("POST /api/translate-selection", s.translateSelection)
@@ -535,7 +539,8 @@ func (s *Server) importFileToCategory(ctx context.Context, temp, filename, libra
 	if err != nil {
 		return failure(500, "validate", "staged_hash_read_failed", "无法验证文件")
 	}
-	docID := hex.EncodeToString(hash.Sum(nil))[:32]
+	sourceHash := hex.EncodeToString(hash.Sum(nil))
+	docID := sourceHash[:32]
 	if d, e := s.Store.Document(docID); e == nil {
 		// Importing a file again brings it back from the trash.
 		if d, err = s.restore(docID); err != nil {
@@ -654,6 +659,10 @@ func (s *Server) importFileToCategory(ctx context.Context, temp, filename, libra
 	tagJSON, _ := json.Marshal(d.Tags)
 	persistReason := "document_insert_failed"
 	_, err = tx.Exec("INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,category,category_source,classification_status,library,metadata,folders,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", d.ID, d.Type, d.Title, d.Author, d.Size, d.CreatedAt, d.LastOpenedAt, d.Category, d.CategorySource, d.ClassificationStatus, d.Library, metadata, string(folders), string(tagJSON))
+	if err == nil {
+		persistReason = "original_revision_write_failed"
+		err = seedOriginalRevision(tx, docID, sourceHash)
+	}
 	if err == nil {
 		persistReason = "epub_index_write_failed"
 		for href, text := range texts {
@@ -986,6 +995,7 @@ func (s *Server) resource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, r, s.Store.File(d))
 		return
 	}

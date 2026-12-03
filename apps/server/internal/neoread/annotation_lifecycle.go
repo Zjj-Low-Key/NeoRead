@@ -48,7 +48,7 @@ func reconcileRetranslatedAnnotations(tx *sql.Tx, document string, current Trans
 	} else {
 		return 0, err
 	}
-	rows, err := tx.Query(`SELECT id,body FROM annotations WHERE document_id=? AND json_type(body,'$.location.sentenceLink') IS NULL AND (
+	rows, err := tx.Query(`SELECT id,body FROM annotations WHERE document_id=? AND `+currentOriginalAnnotation+` AND json_type(body,'$.location.sentenceLink') IS NULL AND (
  json_extract(body,'$.location.translation.blockId')=? OR json_extract(body,'$.location.translation.sourceHash')=? OR EXISTS (
  SELECT 1 FROM json_each(body,'$.location.translation.ranges') r WHERE json_extract(r.value,'$.blockId')=? OR json_extract(r.value,'$.sourceHash')=?))`, document, current.BlockID, current.SourceHash, current.BlockID, current.SourceHash)
 	if err != nil {
@@ -211,7 +211,7 @@ func (s *Server) migrateLegacyDocument(ctx context.Context, document string) (in
 	var pending int
 	var hasLegacy, hasMissingOrder bool
 	if err := s.Store.DB.QueryRowContext(ctx, `SELECT count(*),COALESCE(max(COALESCE(`+legacyAnnotationSQL+`,0)),0),
-		COALESCE(max(`+epubAnnotationOrderSQL+`),0) FROM annotations WHERE document_id=? AND `+manualAnnotationMigrationSQL, document).
+		COALESCE(max(`+epubAnnotationOrderSQL+`),0) FROM annotations WHERE document_id=? AND `+currentOriginalAnnotation+` AND `+manualAnnotationMigrationSQL, document).
 		Scan(&pending, &hasLegacy, &hasMissingOrder); err != nil {
 		return 0, 0, err
 	}
@@ -251,7 +251,7 @@ func (s *Server) migrateLegacyDocument(ctx context.Context, document string) (in
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT id,body,COALESCE(`+legacyAnnotationSQL+`,0),`+epubAnnotationOrderSQL+
-		` FROM annotations WHERE document_id=? AND EXISTS (SELECT 1 FROM documents WHERE id=? AND deleted_at='') AND `+manualAnnotationMigrationSQL, document, document)
+		` FROM annotations WHERE document_id=? AND EXISTS (SELECT 1 FROM documents WHERE id=? AND deleted_at='') AND `+currentOriginalAnnotation+` AND `+manualAnnotationMigrationSQL, document, document)
 	if err != nil {
 		return 0, 0, err
 	}

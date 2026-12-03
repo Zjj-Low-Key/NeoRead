@@ -9,7 +9,6 @@ import (
 
 func TestReparsePersistsUnchangedTextAndFormulaAsPending(t *testing.T) {
 	s, _, m := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	formula := m.Blocks[0]
 	formula.ID, formula.Label, formula.Image, formula.Text = "p1-b3", "display_formula", "assets/p1-b3.png", "x"
 	m.Blocks = append(m.Blocks, formula)
@@ -47,7 +46,6 @@ func TestReparsePublishesSourceThenWaitsForProviderConfiguration(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			s, _, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			reparseSettings(t, s, `{"autoTranslateMaxPages":150}`)
 			reparseFixture(t, m)
 			if err := s.writeAIConfig(config); err != nil {

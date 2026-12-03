@@ -113,6 +113,45 @@ const transport: ChatTransport = {
     }
   },
 };
+// A provider error can echo the prompt, URL or credentials. Only display a
+// category, including for older checkpoints that persisted an unstructured error.
+const pauseCauses: [RegExp, string][] = [
+  [
+    /余额|配额不足|insufficient_quota|billing_error|\b402\b/i,
+    "模型服务的余额或配额不足",
+  ],
+  [
+    /身份验证|未登录|凭据|authentication|unauthenticated|unauthorized|invalid_api_key|\b401\b/i,
+    "模型服务身份验证失败",
+  ],
+  [/权限不足|无权|permission|forbidden|\b403\b/i, "没有访问该模型的权限"],
+  [/限流|频率|rate[_ -]?limit|too many requests|\b429\b/i, "模型服务暂时限流"],
+  [
+    /超时|timed? ?out|timeout|deadline exceeded|\b(?:408|504)\b/i,
+    "等待模型服务响应超时",
+  ],
+  [
+    /上下文或大小限制|上下文过长|context_length|context window|\b413\b/i,
+    "请求超过模型的上下文或大小限制",
+  ],
+  [/模型或接口不存在|model_not_found/i, "模型或接口不可用"],
+  [/内容策略|content_policy|content_filter/i, "模型服务的内容策略拒绝了请求"],
+  [/请求参数|invalid_request|unsupported_parameter/i, "模型服务拒绝了请求参数"],
+  [
+    /断网|连接中断|网络|network|fetch failed|failed to fetch|ECONNRESET|ENOTFOUND/i,
+    "与模型服务的连接中断",
+  ],
+  [/上游请求失败|upstream|\b5\d\d\b|overloaded/i, "上游模型服务暂不可用"],
+  [/应用已重启|应用重启/i, "NeoRead 已重启"],
+];
+function checkpointNotice(pending: PendingAnswer): string {
+  let cause: string | undefined;
+  for (const message of [pending.run?.error, pending.error]) {
+    if (message) cause = pauseCauses.find(([test]) => test.test(message))?.[1];
+    if (cause) break;
+  }
+  return `回答已暂停：${cause ?? "未能确认中断原因"}。可从已保存的进度继续。`;
+}
 /** A per-document store keeps delta renders inside AssistantPanel, outside Workspace. */
 export class ChatSession {
   private state: ChatSnapshot = {
@@ -413,7 +452,9 @@ export class ChatSession {
         pending.error = (error as Error).message;
         pending.notice = pending.continuationRejected
           ? pending.error
-          : `${(error as Error).message}；完成状态未确认`;
+          : this.io.latestRun
+            ? "连接中断，正在核对已保存的进度…"
+            : `${pending.error}；完成状态未确认`;
       }
     } finally {
       if (this.current(serial)) {
@@ -695,7 +736,7 @@ export class ChatSession {
                 : pending.reconnectable
                   ? "连接暂时中断，运行仍在继续，可重新连接。"
                   : pending.resumable
-                    ? "回答已暂停，可从已保存的进度继续。"
+                    ? checkpointNotice(pending)
                     : pending.phase === "cancelled"
                       ? "已停止，可重新生成。"
                       : pending.error

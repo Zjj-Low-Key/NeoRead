@@ -61,7 +61,7 @@ export async function stageUpdate(
         "Content-Type": "application/zip",
         "Content-Length": size,
       });
-      createReadStream(archive).pipe(response);
+      createReadStream(archive).on("error", () => response.destroy()).pipe(response);
     } else {
       response.writeHead(404).end();
     }

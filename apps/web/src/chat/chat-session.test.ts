@@ -407,15 +407,13 @@ describe("independent session lifecycle", () => {
         emit({ event: "done", data: { ok: true } });
       });
     const io: ChatTransport = {
-      messages: vi
-        .fn()
-        .mockResolvedValue([
-          {
-            ...message("q", "user", "old question"),
-            sessionId: "a",
-            skill: "review",
-          },
-        ]),
+      messages: vi.fn().mockResolvedValue([
+        {
+          ...message("q", "user", "old question"),
+          sessionId: "a",
+          skill: "review",
+        },
+      ]),
       latestRun: vi.fn().mockResolvedValue(run),
       stream,
       resume,
@@ -533,7 +531,13 @@ it("continues a checkpoint with the same question and completed tools without re
       };
       emit({ event: "tool", data: completed });
       emit({ event: "delta", data: { text: "incomplete fragment" } });
-      emit({ event: "error", data: { error: "upstream 502" } });
+      emit({
+        event: "error",
+        data: {
+          error:
+            "upstream 502: Bearer private-token; prompt: confidential text",
+        },
+      });
     },
   );
   const continueRun = vi.fn<NonNullable<ChatTransport["continueRun"]>>(
@@ -560,7 +564,15 @@ it("continues a checkpoint with the same question and completed tools without re
   await session.load();
   await session.send(input);
   expect(chatRetryAction(session.getSnapshot())).toBe("continue");
-  expect(session.getSnapshot().pending?.notice).not.toContain("502");
+  expect(session.getSnapshot().pending?.notice).toBe(
+    "回答已暂停：上游模型服务暂不可用。可从已保存的进度继续。",
+  );
+  // Restoring the task can return a more specific persisted reason than the failed stream.
+  run = { ...run!, error: "insufficient_quota: account private-id" };
+  await session.retrySync();
+  expect(session.getSnapshot().pending?.notice).toBe(
+    "回答已暂停：模型服务的余额或配额不足。可从已保存的进度继续。",
+  );
   await session.continueRun();
   expect(stream).toHaveBeenCalledOnce();
   expect(continueRun).toHaveBeenCalledOnce();

@@ -218,7 +218,8 @@ func (s *Server) importZoteroEntryTo(ctx context.Context, e *zoteroEntry, librar
 	if reason := paperLimit("pdf", size, temp.Name()); reason != "" {
 		return result, errors.New(reason)
 	}
-	docID := hex.EncodeToString(hash.Sum(nil))[:32]
+	sourceHash := hex.EncodeToString(hash.Sum(nil))
+	docID := sourceHash[:32]
 	result.DocumentID = docID
 	// Keep imported annotations outside another client's undo snapshot.
 	s.annotationMu.Lock()
@@ -390,6 +391,9 @@ func (s *Server) importZoteroEntryTo(ctx context.Context, e *zoteroEntry, librar
 			return result, err
 		}
 		copied = true
+		if err = seedOriginalRevision(tx, docID, sourceHash); err != nil {
+			return result, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return result, err

@@ -3238,6 +3238,70 @@
                 },
             },
         },
+      "/api/documents/{id}/original-integrity":
+        {
+          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+          "get":
+            {
+              "description": "Compare the current original to the last parsed revision without starting processing. A timestamp-only change is not a content change. Detached marks are preserved annotations whose locations belong to a different original.",
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Current original revision",
+                      "content":
+                        {
+                          "application/json":
+                            {
+                              "schema":
+                                {
+                                  "type": "object",
+                                  "required": ["hash", "changed", "deferred"],
+                                  "properties":
+                                    {
+                                      "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                                      "changed": { "type": "boolean" },
+                                      "deferred": { "type": "boolean" },
+                                      "detachedMarks": { "type": "array", "items": { "type": "string" } },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                  "default": { "description": "Error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+                },
+            },
+          "post":
+            {
+              "description": "Defer this exact edited revision, or approve a local-only background reparse without automatic translation. An outdated hash is rejected; annotations and notes are retained.",
+              "requestBody":
+                {
+                  "required": true,
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "type": "object",
+                              "required": ["action", "hash"],
+                              "properties":
+                                {
+                                  "action": { "type": "string", "enum": ["defer", "reparse"] },
+                                  "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                                },
+                            },
+                        },
+                    },
+                },
+              "responses":
+                {
+                  "202": { "description": "Reparse queued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Processing" } } } },
+                  "204": { "description": "Current revision deferred" },
+                  "default": { "description": "Error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+                },
+            },
+        },
       "/api/documents/{id}/reparse":
         {
           "post":

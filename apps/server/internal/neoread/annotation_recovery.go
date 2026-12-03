@@ -175,7 +175,7 @@ func (s *Server) recoverAnnotations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recoverAnnotationRows(ctx context.Context, tx *sql.Tx, document string, m translationInput, translations []TranslationBlock) error {
-	before, err := annotationSnapshot(tx, document)
+	before, err := annotationSnapshotWhere(tx, document, " AND "+currentOriginalAnnotation)
 	if err != nil {
 		return err
 	}
@@ -559,7 +559,7 @@ func enrichTranslationAnnotation(a Annotation, translations []TranslationBlock) 
 	return a
 }
 func captureAnnotationAnchors(tx *sql.Tx, document string, translations []TranslationBlock) error {
-	rows, err := annotationSnapshot(tx, document)
+	rows, err := annotationSnapshotWhere(tx, document, " AND "+currentOriginalAnnotation)
 	if err != nil {
 		return err
 	}

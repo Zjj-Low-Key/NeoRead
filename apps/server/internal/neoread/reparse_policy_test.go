@@ -34,7 +34,6 @@ func TestReparseAutomaticPaperPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			if tc.name == "below" {
 				m.Pages = 100
 				if err := os.WriteFile(filepath.Join(s.analysisDir("doc"), "manifest.json"), []byte(jsonText(m)), 0600); err != nil {
@@ -102,7 +101,6 @@ func TestReparseDeniedPolicyMakesNoTextOrFormulaCalls(t *testing.T) {
 	} {
 		t.Run(tc.library+"/"+tc.settings, func(t *testing.T) {
 			s, _, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			if _, err := s.Store.DB.Exec("UPDATE documents SET library=? WHERE id='doc'", tc.library); err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +127,6 @@ func TestReparseDeniedPolicyMakesNoTextOrFormulaCalls(t *testing.T) {
 
 func TestReparseBookChapterDoesNotExpandToWholeBook(t *testing.T) {
 	s, _, m := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	if _, err := s.Store.DB.Exec("UPDATE documents SET library='books' WHERE id='doc'"); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +162,6 @@ func TestReparseBookChapterDoesNotExpandToWholeBook(t *testing.T) {
 
 func TestExplicitPaperRetranslationIgnoresAutomaticLimit(t *testing.T) {
 	s, _, m := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	m.Pages = 100
 	reparseFixture(t, m)
 	reparseSettings(t, s, `{"autoTranslateMaxPages":0}`)

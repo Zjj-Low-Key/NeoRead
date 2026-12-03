@@ -133,6 +133,10 @@ export class RequestError extends Error {
     super(message);
   }
 }
+
+export type OriginalRevision =
+  paths["/api/documents/{id}/original-integrity"]["get"]["responses"][200]["content"]["application/json"];
+
 /** A provider login rejection; the upstream response is kept separate from the user message. */
 export class PiLoginError extends RequestError {
   constructor(
@@ -630,6 +634,21 @@ export const api = {
     request<Processing>(`/api/documents/${encodeURIComponent(id)}/reparse`, {
       method: "POST",
     }),
+  originalRevision: (id: string, signal?: AbortSignal) =>
+    request<OriginalRevision>(
+      `/api/documents/${encodeURIComponent(id)}/original-integrity`,
+      { signal },
+    ),
+  deferOriginal: (id: string, hash: string) =>
+    request<void>(
+      `/api/documents/${encodeURIComponent(id)}/original-integrity`,
+      { method: "POST", body: JSON.stringify({ action: "defer", hash }) },
+    ),
+  reparseOriginal: (id: string, hash: string) =>
+    request<Processing>(
+      `/api/documents/${encodeURIComponent(id)}/original-integrity`,
+      { method: "POST", body: JSON.stringify({ action: "reparse", hash }) },
+    ),
   process: (id: string) =>
     request<Processing>(`/api/documents/${id}/processing`, { method: "POST" }),
   blocks: (id: string, signal?: AbortSignal) =>

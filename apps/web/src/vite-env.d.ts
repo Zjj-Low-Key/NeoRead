@@ -27,6 +27,7 @@ interface Window {
     ) => Promise<import("@neoread/core").ProxyCheckResult>;
     restart?: () => Promise<void>;
     libraryLocation?: () => Promise<string>;
+    mobileLibrary?: import("../../../packages/neoread-core/src/mobile-library").MobileLibraryDesktop;
     libraryWarning?: () => Promise<string>;
     importLibrary?: () => Promise<boolean>;
     resetLibrary?: () => Promise<boolean>;

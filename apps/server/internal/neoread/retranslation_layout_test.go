@@ -20,12 +20,16 @@ func init() {
 		return
 	}
 	out := ""
+	input := ""
 	for i, arg := range os.Args {
 		if arg == "--from-page" || arg == "--to-page" {
 			os.Exit(9)
 		}
 		if arg == "--output" && i+1 < len(os.Args) {
 			out = os.Args[i+1]
+		}
+		if arg == "--input" && i+1 < len(os.Args) {
+			input = os.Args[i+1]
 		}
 	}
 	if out == "" {
@@ -50,6 +54,12 @@ func init() {
 		}
 	}
 	_ = os.WriteFile(filepath.Join(out, "paper.md"), []byte("new paper\n[algorithm](assets/p1-b3.png)"), 0600)
+	if mode == "external-edit" {
+		source, err := os.ReadFile(input)
+		if err != nil || writeOriginal(input, append(source, '\n')) != nil {
+			os.Exit(4)
+		}
+	}
 	fmt.Printf("{\"event\":\"page\",\"page\":%d,\"total\":%d}\n", m.Pages, m.Pages)
 	os.Exit(0)
 }
@@ -74,17 +84,8 @@ func reparseFixture(t *testing.T, m layoutManifest) string {
 	return calls
 }
 
-func prepareReparseDocument(t *testing.T, s *Server) {
-	t.Helper()
-	d, _ := s.Store.Document("doc")
-	if err := os.WriteFile(s.Store.File(d), visualPagesPDF(), 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRetranslationReparsesBeforeSendingNewTextAndAlgorithmImage(t *testing.T) {
 	s, _, old := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	fresh := old
 	fresh.Blocks = append([]PDFBlock(nil), old.Blocks...)
 	fresh.Blocks[0].Text = "Newly parsed text."
@@ -126,7 +127,6 @@ func TestRetranslationParseFailureOrCancellationPreservesOldContent(t *testing.T
 	for _, mode := range []string{"fail", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			reparseFixture(t, m)
 			t.Setenv("NEOREAD_REPARSE_TEST_CHILD", "fail")
 			path := filepath.Join(s.analysisDir("doc"), "manifest.json")
@@ -154,7 +154,6 @@ func TestRetranslationParseFailureOrCancellationPreservesOldContent(t *testing.T
 
 func TestRetranslationResumesPublishedLayoutWithoutParsingAgain(t *testing.T) {
 	s, _, m := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	calls := reparseFixture(t, m)
 	p := assistanceRequest(t, s, "retranslate")
 	// Fail after publication, before the ready checkpoint commits.

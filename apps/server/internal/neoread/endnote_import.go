@@ -217,6 +217,10 @@ func (s *Server) importEndnoteEntry(ctx context.Context, e *endnoteEntry, librar
 	if !cleanInfo.Mode().IsRegular() || cleanInfo.Size() > maxImportBytes {
 		return result, errors.New("清理后的 PDF 无效或过大")
 	}
+	cleanRevision, _, err := observeOriginal(ctx, cleaned, "", "")
+	if err != nil {
+		return result, err
+	}
 	if utf8.RuneCountInString(e.note) > 100000 {
 		return result, errors.New("论文笔记超过 100000 字，本条未导入")
 	}
@@ -241,6 +245,9 @@ func (s *Server) importEndnoteEntry(ctx context.Context, e *endnoteEntry, librar
 	tags, _ := json.Marshal(d.Tags)
 	_, err = tx.ExecContext(ctx, `INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,category,category_source,classification_status,library,metadata,tags,folders) VALUES(?,'pdf',?,?,?,?,?,'paper','manual','done',?,?,?,'[]')`, docID, d.Title, d.Author, d.Size, d.CreatedAt, d.LastOpenedAt, library, string(meta), string(tags))
 	if err != nil {
+		return result, err
+	}
+	if err = seedOriginalRevision(tx, docID, cleanRevision.Hash); err != nil {
 		return result, err
 	}
 	for _, mark := range pdfResult.Marks {

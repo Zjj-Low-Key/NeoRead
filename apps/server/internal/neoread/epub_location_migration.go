@@ -118,10 +118,12 @@ func (s *Store) migrateEPUBDocumentLocations(id string) (failure error) {
 		}
 		// All SQL identifiers are fixed above; user data is parameterized.
 		filter := "%\"locator\"%"
+		where := ""
 		if source.table == "annotations" {
 			filter = "%"
+			where = " AND " + currentOriginalAnnotation
 		}
-		rows, err := s.DB.Query("SELECT "+source.key+","+source.column+" FROM "+source.table+" WHERE "+owner+"=? AND "+source.column+" LIKE ?", id, filter)
+		rows, err := s.DB.Query("SELECT "+source.key+","+source.column+" FROM "+source.table+" WHERE "+owner+"=? AND "+source.column+" LIKE ?"+where, id, filter)
 		if err != nil {
 			return err
 		}

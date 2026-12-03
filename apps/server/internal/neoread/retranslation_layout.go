@@ -34,10 +34,6 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 	if err != nil || options == nil {
 		return err
 	}
-	if options.LayoutReady {
-		p.LayoutRevision = options.LayoutRun
-		return nil
-	}
 	// Restarts queued before this feature retain their original task options.
 	if options.LayoutRun == "" {
 		return nil
@@ -48,6 +44,20 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 	d, err := s.Store.Document(p.DocumentID)
 	if err != nil {
 		return err
+	}
+	checkSource := func() (originalRevision, error) {
+		original, err := s.Store.checkOriginal(ctx, d)
+		if err == nil && (options.OriginalHash != "" && original.Hash != options.OriginalHash || original.Changed && !options.SourceOnly) {
+			err = errOriginalChanged
+		}
+		return original, err
+	}
+	if options.LayoutReady {
+		if _, err := checkSource(); err != nil {
+			return err
+		}
+		p.LayoutRevision = options.LayoutRun
+		return nil
 	}
 	started := time.Now()
 	units := 0
@@ -60,6 +70,9 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 			if phase == "materializing" {
 				code = "save"
 			}
+			if errors.Is(err, errOriginalChanged) || errors.Is(err, errOriginalUnstable) {
+				code = "original_changed"
+			}
 			if ctx.Err() != nil {
 				level, outcome, code = slog.LevelInfo, "canceled", string(errorKind(ctx.Err()))
 			}
@@ -67,6 +80,8 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 		s.diagnosticEvent(level, "document.reparse.finish", "documentId", d.ID, "type", d.Type, "runId", options.LayoutRun, "durationMs", time.Since(started).Milliseconds(), "outcome", outcome, "count", units, "phase", phase, "errorCode", code)
 	}()
 	var source translationInput
+	var alreadyPublished bool
+	publishedHash, publishedSize := options.OriginalHash, options.OriginalSize
 	if d.Type == "epub" {
 		root := filepath.Join(s.Store.Root, "cache", d.ID)
 		backup := root + "-previous-" + options.LayoutRun
@@ -78,8 +93,14 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 			}
 		}
 		marker, _ := os.ReadFile(filepath.Join(root, "retranslation-run"))
-		if string(marker) != options.LayoutRun {
-			if err = s.reparseEPUB(ctx, d, options.LayoutRun); err != nil {
+		alreadyPublished = string(marker) == options.LayoutRun
+		if !alreadyPublished {
+			original, err := checkSource()
+			if err != nil {
+				return err
+			}
+			publishedHash, publishedSize = original.Hash, original.observation.size
+			if err = s.reparseEPUB(ctx, d, options.LayoutRun, original); err != nil {
 				return err
 			}
 		}
@@ -94,11 +115,13 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 		if readErr == nil {
 			_ = json.Unmarshal(raw["retranslationRun"], &published)
 		}
-		if published != options.LayoutRun {
-			fingerprint, fingerprintErr := s.corpusFingerprint(d)
-			if fingerprintErr != nil {
-				return fingerprintErr
+		alreadyPublished = published == options.LayoutRun
+		if !alreadyPublished {
+			original, checkErr := checkSource()
+			if checkErr != nil {
+				return checkErr
 			}
+			publishedHash, publishedSize = original.Hash, original.observation.size
 			work := filepath.Join(filepath.Dir(dir), "retranslation-layout-work")
 			defer os.RemoveAll(work)
 			p.Detail = "正在重新解析全文版面"
@@ -109,7 +132,7 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 			if stageErr != nil {
 				return stageErr
 			}
-			parseErr := s.runLayout(ctx, d, work, 0, 0, p)
+			parseErr := s.runLayoutWithIdleTimeout(ctx, d, work, 0, 0, p, layoutIdleTimeout)
 			if err = errors.Join(parseErr, finish()); err != nil {
 				return err
 			}
@@ -117,16 +140,15 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 			if err != nil || len(m.ParsedPages) != 0 {
 				return errors.New("全文版面解析结果无效")
 			}
-			if current, e := s.corpusFingerprint(d); e != nil || current != fingerprint {
-				return errors.New("原文或版面已更新，请重新开始翻译")
-			}
 			if err = ctx.Err(); err != nil {
 				return err
 			}
 			if err = os.MkdirAll(dir, 0700); err != nil {
 				return err
 			}
-			if err = publishRetranslatedLayout(work, dir, options.LayoutRun, m); err != nil {
+			if err = publishRetranslatedLayout(work, dir, options.LayoutRun, m, func() error {
+				return s.Store.verifyOriginal(ctx, d, original)
+			}); err != nil {
 				return err
 			}
 			m, err = s.readLayout(p.DocumentID)
@@ -142,6 +164,13 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 	phase = "materializing"
 	items := source.translationItems()
 	chapterOnly := options.Automatic && (d.Type == "epub" || d.Library == "books")
+	sourceOnly := options.SourceOnly
+	if alreadyPublished && !chapterOnly && !sourceOnly {
+		// The parsed layout is already live; finish its checkpoint, but do
+		// not restart provider or conversion work if the original moved on.
+		_, checkErr := checkSource()
+		sourceOnly = checkErr != nil
+	}
 	manual := false
 	if layout, ok := source.(layoutManifest); ok {
 		p.PagesDone, p.PagesTotal = layout.Pages, layout.Pages
@@ -149,7 +178,7 @@ func (s *Server) refreshRetranslationLayout(ctx context.Context, p *Processing) 
 			manual = *limit == 0 || layout.Pages > *limit
 		}
 	}
-	if chapterOnly {
+	if chapterOnly || sourceOnly {
 		for i := range items {
 			items[i].Status = "idle"
 		}
@@ -194,17 +223,20 @@ ON CONFLICT(document_id,block_id,source_hash) DO UPDATE SET status=excluded.stat
 ON CONFLICT(document_id) DO UPDATE SET status='queued'`, p.DocumentID); err != nil {
 		return err
 	}
+	if err = publishOriginalRevision(tx, d.ID, publishedHash, publishedSize); err != nil {
+		return err
+	}
 	prepared := *p
 	prepared.LayoutRevision = options.LayoutRun
-	if chapterOnly || manual {
+	if chapterOnly || manual || sourceOnly {
 		prepared.Retranslating = false
 		prepared.CompletedAt = ""
 		prepared.TranslationsDone, prepared.TranslationsTotal = translationCounts(items)
 		prepared.Phase, prepared.Status = "translating", "paused"
 		prepared.Enabled = false
-		prepared.ManualTranslation = manual
+		prepared.ManualTranslation = manual || sourceOnly && d.Type == "pdf" && d.Library == "papers"
 		prepared.Detail = "解析完成，等待手动翻译"
-		if chapterOnly {
+		if chapterOnly || sourceOnly && !prepared.ManualTranslation {
 			prepared.Detail = "解析完成，可按章节翻译"
 			prepared.AutoTranslateMaxPages = nil
 		}
@@ -229,7 +261,7 @@ ON CONFLICT(document_id) DO UPDATE SET status='queued'`, p.DocumentID); err != n
 	return nil
 }
 
-func publishRetranslatedLayout(work, dir, run string, m layoutManifest) error {
+func publishRetranslatedLayout(work, dir, run string, m layoutManifest, verify func() error) error {
 	_, raw, err := readLayoutFile(filepath.Join(work, "manifest.json"))
 	if err != nil {
 		return err
@@ -242,6 +274,16 @@ func publishRetranslatedLayout(work, dir, run string, m layoutManifest) error {
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			for _, b := range m.Blocks {
+				if b.Image != "" {
+					_ = os.Remove(filepath.Join(dir, "assets", run+"_"+b.ID+".png"))
+				}
+			}
+		}
+	}()
 	for i, b := range m.Blocks {
 		if b.Image == "" {
 			continue
@@ -268,6 +310,9 @@ func publishRetranslatedLayout(work, dir, run string, m layoutManifest) error {
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return readErr
 	}
+	if err = verify(); err != nil {
+		return err
+	}
 	if err = atomicFile(paperPath, paper); err != nil {
 		return err
 	}
@@ -279,5 +324,6 @@ func publishRetranslatedLayout(work, dir, run string, m layoutManifest) error {
 		}
 		return err
 	}
+	committed = true
 	return nil
 }

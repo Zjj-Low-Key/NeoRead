@@ -11,13 +11,16 @@ import (
 // and secrets come from the configured provider when the job runs or resumes.
 type translationRunOptions struct {
 	// One full layout parse per explicit restart; retries resume the same run.
-	LayoutRun   string `json:"layoutRun,omitempty"`
-	LayoutReady bool   `json:"layoutReady,omitempty"`
-	Automatic   bool   `json:"automatic,omitempty"`
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	Effort      string `json:"effort"`
-	Prompt      string `json:"prompt"`
+	LayoutRun    string `json:"layoutRun,omitempty"`
+	LayoutReady  bool   `json:"layoutReady,omitempty"`
+	Automatic    bool   `json:"automatic,omitempty"`
+	OriginalHash string `json:"originalHash,omitempty"`
+	OriginalSize int64  `json:"originalSize,omitempty"`
+	SourceOnly   bool   `json:"sourceOnly,omitempty"`
+	Provider     string `json:"provider"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	Prompt       string `json:"prompt"`
 }
 
 func snapshotTranslationOptions(c AIConfig) translationRunOptions {
@@ -85,18 +88,22 @@ func (s *Server) translationPrevious(documentID string) (map[string]bool, error)
 }
 
 func (s *Server) requestRetranslation(w http.ResponseWriter, r *http.Request) {
-	s.requestReparseAndTranslation(w, r, true)
+	s.requestReparseAndTranslation(w, r, true, "")
 }
 
-func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Request, requireProvider bool) {
+func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Request, requireProvider bool, approvedHash string) {
 	lock := s.annotationRecoveryLock(r.PathValue("id"))
 	if !lock.TryLock() {
 		fail(w, 409, "正在检查批注，请稍后重新翻译")
 		return
 	}
 	defer lock.Unlock()
-	config := s.aiConfig()
-	providerReady := validAgent(config.Primary) && (primaryCapable(config, taskTranslation) || capable(config, "text-api", false))
+	var config AIConfig
+	providerReady := false
+	if approvedHash == "" {
+		config = s.aiConfig()
+		providerReady = validAgent(config.Primary) && (primaryCapable(config, taskTranslation) || capable(config, "text-api", false))
+	}
 	if requireProvider && !providerReady {
 		fail(w, 409, "请先配置并检测翻译模型")
 		return
@@ -116,6 +123,11 @@ func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Req
 		fail(w, 400, "图书请按章节翻译")
 		return
 	}
+	original, err := s.Store.checkOriginal(r.Context(), d)
+	if err != nil || (approvedHash == "" && original.Changed) || (approvedHash != "" && (!original.Changed || original.Hash != approvedHash)) {
+		fail(w, http.StatusConflict, errOriginalChanged.Error())
+		return
+	}
 	if !requireProvider {
 		s.documentMu.Lock()
 		busy := s.documentClosed || s.deletingDocuments[d.ID] || len(s.documentTasks[d.ID]) > 0
@@ -126,7 +138,7 @@ func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Req
 		}
 	}
 	var policy Processing
-	if !requireProvider {
+	if !requireProvider && approvedHash == "" {
 		var settings string
 		if err = s.Store.DB.QueryRow("SELECT value FROM settings WHERE key='neoread'").Scan(&settings); err != nil && err != sql.ErrNoRows {
 			fail(w, 500, "无法读取翻译设置")
@@ -164,7 +176,9 @@ func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Req
 		if providerReady {
 			options = snapshotTranslationOptions(config)
 		}
-		options.Automatic = !requireProvider
+		options.OriginalHash, options.OriginalSize = original.Hash, original.observation.size
+		options.SourceOnly = approvedHash != ""
+		options.Automatic = !requireProvider && !options.SourceOnly
 		if options.Automatic {
 			p.AutoTranslateMaxPages = policy.AutoTranslateMaxPages
 		}
@@ -205,8 +219,10 @@ func (s *Server) queueRetranslation(p Processing, m translationInput, options tr
 		return err
 	}
 	defer tx.Rollback()
-	if err = captureAnnotationAnchors(tx, p.DocumentID, previousItems); err != nil {
-		return err
+	if !options.SourceOnly {
+		if err = captureAnnotationAnchors(tx, p.DocumentID, previousItems); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.Exec(`INSERT INTO translation_previous(document_id,block_id,source_hash,body)
 SELECT document_id,block_id,source_hash,body FROM translations WHERE document_id=? AND status='complete'

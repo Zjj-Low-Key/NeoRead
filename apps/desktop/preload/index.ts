@@ -4,6 +4,7 @@ import type { Appearance, ReaderTheme } from "../../../packages/neoread-core/src
 import type { CiteEvent } from "../../../packages/api-client/src/cite-events";
 import type { ProxySettings } from "../../../packages/neoread-core/src/proxy-settings";
 import type { UpdateProgress } from "../../../packages/neoread-core/src/update-progress";
+import type { MobileLibraryDesktop } from "../../../packages/neoread-core/src/mobile-library";
 async function proxyRequest(channel: string, ...args: unknown[]) {
   try {
     return await ipcRenderer.invoke(channel, ...args);
@@ -54,6 +55,14 @@ contextBridge.exposeInMainWorld("neoreadDesktop", {
   commandLine: () => proxyRequest("neoread:command-line"),
   setCommandLine: (installed: boolean) =>
     proxyRequest("neoread:set-command-line", installed),
+  mobileLibrary: process.platform === "darwin" ? ({
+    status: () => proxyRequest("neoread:mobile-status"),
+    setEnabled: (enabled: boolean) => proxyRequest("neoread:mobile-enabled", enabled),
+    login: () => proxyRequest("neoread:mobile-login"),
+    pairOffline: () => proxyRequest("neoread:mobile-pair-offline"),
+    cancelPair: () => proxyRequest("neoread:mobile-cancel-pair"),
+    remove: (id: string) => proxyRequest("neoread:mobile-remove", id),
+  } satisfies MobileLibraryDesktop) : undefined,
   writeClipboardText: (text: string) =>
     ipcRenderer.invoke("neoread:clipboard-write", text),
   writeClipboardImage: (data: Uint8Array, text: string) =>

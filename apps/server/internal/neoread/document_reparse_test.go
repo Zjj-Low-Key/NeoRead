@@ -115,7 +115,7 @@ func TestFailedReparsePreservesOldEPUBCache(t *testing.T) {
 	if err = writeOriginal(s.Store.File(d), []byte("invalid EPUB")); err != nil {
 		t.Fatal(err)
 	}
-	response = request(t, s, "POST", "/api/documents/"+d.ID+"/reparse", nil)
+	response = changeOriginalForTest(t, s, d.ID, "reparse", originalIntegrityForTest(t, s, d.ID).Hash)
 	if response.Code != 202 {
 		t.Fatalf("expected failure: %d %s", response.Code, response.Body.String())
 	}
@@ -173,7 +173,6 @@ func TestReparsePDFPublishesNewLayoutAndKeepsTranslations(t *testing.T) {
 	for _, library := range []string{"papers", "books"} {
 		t.Run(library, func(t *testing.T) {
 			s, _, old := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			if library == "books" {
 				if _, err := s.Store.DB.Exec("UPDATE documents SET library='books' WHERE id='doc'"); err != nil {
 					t.Fatal(err)
@@ -211,7 +210,6 @@ func TestReparsePDFPublishesNewLayoutAndKeepsTranslations(t *testing.T) {
 
 func TestFailedPDFReparseKeepsPublishedLayout(t *testing.T) {
 	s, _, old := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	reparseFixture(t, old)
 	t.Setenv("NEOREAD_REPARSE_TEST_CHILD", "fail")
 	response := request(t, s, "POST", "/api/documents/doc/reparse", nil)
@@ -296,7 +294,7 @@ func TestReparseEPUBRefreshesCoverFromChangedOriginal(t *testing.T) {
 			if stale.Code != before.Code || !bytes.Equal(stale.Body.Bytes(), before.Body.Bytes()) {
 				t.Fatal("fixture did not retain the old cover cache")
 			}
-			response = request(t, s, "POST", "/api/documents/"+d.ID+"/reparse", nil)
+			response = changeOriginalForTest(t, s, d.ID, "reparse", originalIntegrityForTest(t, s, d.ID).Hash)
 			if response.Code != 202 {
 				t.Fatal(response.Code, response.Body.String())
 			}

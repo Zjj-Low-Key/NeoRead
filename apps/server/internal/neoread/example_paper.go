@@ -118,7 +118,8 @@ func (s *Store) installExamplePaper() error {
 		return err
 	}
 	sum := sha256.Sum256(pdf)
-	if paper.ID != hex.EncodeToString(sum[:])[:32] {
+	sourceHash := hex.EncodeToString(sum[:])
+	if paper.ID != sourceHash[:32] {
 		return errors.New("示例论文校验失败")
 	}
 	if err = writeExampleFile(filepath.Join(s.Root, "papers", paper.ID+".pdf"), pdf); err != nil {
@@ -176,6 +177,9 @@ func (s *Store) installExamplePaper() error {
 	timestamp := now()
 	_, err = tx.Exec(`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,category,category_source,classification_status,library,metadata,folders,tags) VALUES(?,'pdf',?,?,?,?,?,'paper','manual','done','papers',?,'[]','[]')`, paper.ID, paper.Title, paper.Author, len(pdf), timestamp, timestamp, string(metadata))
 	if err != nil {
+		return err
+	}
+	if err = seedOriginalRevision(tx, paper.ID, sourceHash); err != nil {
 		return err
 	}
 	for _, item := range paper.Translations {

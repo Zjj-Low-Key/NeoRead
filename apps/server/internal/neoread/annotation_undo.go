@@ -23,7 +23,11 @@ type annotationQuery interface {
 }
 
 func annotationSnapshot(db annotationQuery, document string) (map[string]string, error) {
-	rows, err := db.Query("SELECT id,body FROM annotations WHERE document_id=?", document)
+	return annotationSnapshotWhere(db, document, "")
+}
+
+func annotationSnapshotWhere(db annotationQuery, document, extraCondition string) (map[string]string, error) {
+	rows, err := db.Query("SELECT id,body FROM annotations WHERE document_id=?"+extraCondition, document)
 	if err != nil {
 		return nil, err
 	}

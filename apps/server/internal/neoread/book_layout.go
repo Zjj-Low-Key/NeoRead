@@ -31,7 +31,17 @@ type PageRange struct {
 // runLayout parses the PDF into work. from and to bound a book chapter; zero
 // parses the whole document. A nil p runs without reporting page progress.
 func (s *Server) runLayout(ctx context.Context, d Document, work string, from, to int, p *Processing) error {
-	return s.runLayoutWithIdleTimeout(ctx, d, work, from, to, p, layoutIdleTimeout)
+	original, err := s.Store.checkOriginal(ctx, d)
+	if err != nil {
+		return err
+	}
+	if original.Changed {
+		return errOriginalChanged
+	}
+	if err = s.runLayoutWithIdleTimeout(ctx, d, work, from, to, p, layoutIdleTimeout); err != nil {
+		return err
+	}
+	return s.Store.verifyOriginal(ctx, d, original)
 }
 
 // Layout keeps chart/image panels at or above this score; lower values find

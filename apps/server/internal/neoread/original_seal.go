@@ -6,10 +6,6 @@ import (
 	"os"
 )
 
-// A document ID is the SHA-256 prefix of the bytes that were imported. After
-// that it only names the document: nothing compares an original with its ID
-// again, and one edited outside NeoRead stays usable as it is.
-
 // sealOriginal stores an original read-only so editors such as Preview or
 // Acrobat do not save over it by accident. It is not a lock: users can change
 // the mode. Removal is unaffected; Go's os.Remove clears the Windows

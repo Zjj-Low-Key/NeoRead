@@ -20,7 +20,6 @@ func TestWholeReparseReplacesWaitingParagraphScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			m.Pages = tc.pages
 			reparseFixture(t, m)
 			reparseSettings(t, s, tc.settings)

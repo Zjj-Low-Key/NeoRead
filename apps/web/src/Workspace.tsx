@@ -1,5 +1,6 @@
 import { CustomPrompts } from "./chat/CustomPrompts";
 import { useAnnotationUpdates } from "./useAnnotationUpdates";
+import { useOriginalIntegrity } from "./original-integrity";
 import { webSearchEnabled } from "./chat/web-search";
 import { NavigationTree } from "./NavigationTree";
 import { label, useBindings, useShortcut } from "./shortcuts/shortcuts";
@@ -292,6 +293,13 @@ export function Workspace({
     useState<ReaderSelection | null>(null);
   const [selection, setSelection] = useState<ReaderSelection | null>(null);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const original = useOriginalIntegrity(doc, active, processing);
+  const positionedAnnotations = useMemo(() => {
+    if (original.blocked) return [];
+    if (!original.detached?.length) return annotations;
+    const detached = new Set(original.detached);
+    return annotations.filter((annotation) => !detached.has(annotation.id));
+  }, [annotations, original.blocked, original.detached]);
   const annotationSaving = useRef(false);
   const [noteSaving, setNoteSaving] = useState(false);
   const selectionClipboard = useSelectionClipboard(theme.autoCopySelection);
@@ -636,6 +644,10 @@ export function Workspace({
     void adapter?.goTo(next).catch((e) => toast.error(e.message));
   };
   const focusAnnotation = (annotation: Annotation) => {
+    if (original.blocked || original.detached?.includes(annotation.id)) {
+      toast.info("此批注的原位置不适用于当前原文，内容仍保留在批注面板。");
+      return;
+    }
     const go = adapter?.focusLocation
       ? adapter.focusLocation(annotation.location)
       : adapter?.goTo(annotation.location);
@@ -644,6 +656,7 @@ export function Workspace({
   useEffect(() => {
     // Follow a neoread:// link once the reader and annotations are ready.
     if (linkTarget?.id !== doc.id || !adapter || !annotationsLoaded) return;
+    if (linkTarget.annotation && !original.known) return;
     useReaderStore.getState().setLinkTarget(null);
     if (linkTarget.annotation) {
       const target = annotations.find((a) => a.id === linkTarget.annotation);
@@ -656,7 +669,15 @@ export function Workspace({
       void adapter
         .goTo({ type: "pdf", page: linkTarget.page })
         .catch((e) => toast.error(e.message));
-  }, [linkTarget, adapter, annotationsLoaded, annotations, doc.id, doc.type]);
+  }, [
+    linkTarget,
+    adapter,
+    annotationsLoaded,
+    annotations,
+    doc.id,
+    doc.type,
+    original.known,
+  ]);
   const saveLocation = (next: DocumentLocation, percent: number) => {
     if (!active) return;
     setTranslationSelection(null);
@@ -678,6 +699,10 @@ export function Workspace({
     noteText = "",
     color = markColor,
   ) => {
+    if (original.blocked && !editingAnnotation) {
+      toast.info("请核对原文件后再添加带位置的批注。");
+      return;
+    }
     const written = kind === "note" || kind === "question";
     const source = written ? noteSelection : selection;
     const target =
@@ -1385,6 +1410,7 @@ export function Workspace({
           {actions}
         </header>
       )}
+      {original.notice}
       <ResizablePanelGroup
         orientation="horizontal"
         className="neoread-panels"
@@ -1446,7 +1472,7 @@ export function Workspace({
                   type={doc.type}
                   outline={toc}
                   blocks={blocks}
-                  annotations={annotations}
+                  annotations={positionedAnnotations}
                   deleting={deleting}
                   onDeleteBookmark={removeAnnotation}
                   location={location}
@@ -1551,13 +1577,14 @@ export function Workspace({
                 doc.type === "pdf" ? PDFReadingView : EPUBReadingView;
               return (
                 <ReadingView
+                  key={doc.type === "pdf" ? original.generation : doc.id}
                   active={active}
                   readingMode={readingMode}
                   onReadingModeChange={setReadingMode}
                   sidebarsOpen={{ left, right }}
                   document={doc}
                   theme={theme}
-                  annotations={annotations}
+                  annotations={positionedAnnotations}
                   blocks={blocks}
                   processing={processing}
                   toolbarHost={readingToolbar}
@@ -1593,20 +1620,24 @@ export function Workspace({
                 />
               );
             })()}
-            {!selection && annotationTarget && selectedAnnotation && (
-              <AnnotationToolbar
-                annotation={selectedAnnotation}
-                anchor={annotationTarget.anchor}
-                pane={readingPane}
-                deleting={deleting.has(selectedAnnotation.id)}
-                onDelete={(id) => void removeAnnotation(id)}
-                onNote={(annotation) =>
-                  editAnnotationNote(annotation, annotationTarget.anchor)
-                }
-                onAskAI={askAnnotationAI}
-                onAnswer={(annotation) => void answerQuestion(annotation)}
-                onColor={(annotation, color) => void recolor(annotation, color)}
-              />
+            {!original.blocked &&
+              !selection &&
+              annotationTarget &&
+              selectedAnnotation &&
+              !original.detached?.includes(selectedAnnotation.id) && (
+                <AnnotationToolbar
+                  annotation={selectedAnnotation}
+                  anchor={annotationTarget.anchor}
+                  pane={readingPane}
+                  deleting={deleting.has(selectedAnnotation.id)}
+                  onDelete={(id) => void removeAnnotation(id)}
+                  onNote={(annotation) =>
+                    editAnnotationNote(annotation, annotationTarget.anchor)
+                  }
+                  onAskAI={askAnnotationAI}
+                  onAnswer={(annotation) => void answerQuestion(annotation)}
+                  onColor={(annotation, color) => void recolor(annotation, color)}
+                />
             )}
 
             {toolbarAnchor && selection && (

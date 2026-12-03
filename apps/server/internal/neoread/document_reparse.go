@@ -10,25 +10,17 @@ import (
 )
 
 func (s *Server) reparseDocument(w http.ResponseWriter, r *http.Request) {
-	s.requestReparseAndTranslation(w, r, false)
+	s.requestReparseAndTranslation(w, r, false, "")
 }
 
-func (s *Server) reparseEPUB(ctx context.Context, d Document, run string) error {
+func (s *Server) reparseEPUB(ctx context.Context, d Document, run string, original originalRevision) error {
 	root := filepath.Join(s.Store.Root, "cache")
 	active := filepath.Join(root, d.ID)
 	work := filepath.Join(root, d.ID+"-reparse-"+id())
 	defer os.RemoveAll(work)
-	original, err := os.Stat(s.Store.File(d))
-	if err != nil {
-		return err
-	}
 	_, texts, err := prepareEPUB(ctx, s.Store.File(d), work)
 	if err != nil {
 		return err
-	}
-	current, err := os.Stat(s.Store.File(d))
-	if err != nil || !os.SameFile(original, current) || original.Size() != current.Size() || !original.ModTime().Equal(current.ModTime()) {
-		return errors.New("原文已更新，请重新开始翻译")
 	}
 	if _, err = s.Store.readEPUBBlocksAt(work); err != nil {
 		return err
@@ -37,6 +29,9 @@ func (s *Server) reparseEPUB(ctx context.Context, d Document, run string) error 
 		return err
 	}
 	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = s.Store.verifyOriginal(ctx, d, original); err != nil {
 		return err
 	}
 	backup := filepath.Join(root, d.ID+"-previous-"+run)

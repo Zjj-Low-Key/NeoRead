@@ -95,7 +95,10 @@ func TestReparseEPUBPreservesCanonicalSearchAndCurrentPublicationHref(t *testing
 	if err := writeOriginal(s.Store.File(d), original); err != nil {
 		t.Fatal(err)
 	}
-	queueReparseForTest(t, s, d.ID)
+	response = changeOriginalForTest(t, s, d.ID, "reparse", originalIntegrityForTest(t, s, d.ID).Hash)
+	if response.Code != 202 {
+		t.Fatal(response.Code, response.Body.String())
+	}
 	finishQueuedReparse(t, s, d.ID)
 	assertSearch("New York", "EPUB/current.xhtml")
 	assertSearch("New York & enjoy", "EPUB/current.xhtml")

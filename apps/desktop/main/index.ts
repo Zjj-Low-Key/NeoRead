@@ -34,6 +34,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { createStartupWindow } from "./startup-window";
 import { prepareStartupExit } from "./startup-exit";
+import { MobileLibraryHost } from "./mobile-library";
 import { annotationUndoShortcut } from "../../../packages/neoread-core/src/undo-shortcut";
 import { zoomCommand } from "../../../packages/neoread-core/src/zoom-shortcut";
 import { documentTabCommand } from "../../../packages/neoread-core/src/document-tab-shortcut";
@@ -160,6 +161,8 @@ let choosingLibrary = false;
 let libraryWarning = "";
 let recoveryServer:
   Awaited<ReturnType<typeof startLibraryRecoveryServer>> | undefined;
+let mobileLibrary: MobileLibraryHost | undefined;
+let mobileLibraryQuitting = false;
 let pendingLibraryMove:
   | {
       destination: string;
@@ -584,6 +587,25 @@ app
       : await startServer();
     if (quitting) return;
     startupStage("startup.server_ready");
+    if (process.platform === "darwin" && app.isPackaged && isolation.workspace && activeLibrary && !recoveryServer) {
+      const directory = join(process.resourcesPath, "mobile-companion");
+      const packaged = await Promise.all(
+        ["bridge.cjs", "neoread-tailnet"].map(name => lstat(join(directory, name)).then(file => file.isFile(), () => false)),
+      );
+      if (quitting) return;
+      if (packaged.every(Boolean)) {
+        mobileLibrary = new MobileLibraryHost({
+          directory,
+          profile: app.getPath("userData"),
+          executable: process.execPath,
+          endpoint: { library: activeLibrary, port: Number(new URL(url).port), token: serverToken },
+          openLogin: target => shell.openExternal(target),
+          record: (event, reasonCode) => diagnostics?.logs.record("desktop", {
+            event, reasonCode, level: event.endsWith("failed") ? "error" : "info",
+          }),
+        });
+      }
+    }
     if (!recoveryServer) {
       const sendRuntime = async (
         stage: string,
@@ -964,6 +986,24 @@ app
       )
         throw new Error("Invalid sender");
     };
+    const mobileOwner = (event: Electron.IpcMainInvokeEvent) => {
+      settingsSender(event);
+      if (!mobileLibrary || quitting || closing) throw new Error("手机书库服务不可用");
+      return mobileLibrary;
+    };
+    ipcMain.handle("neoread:mobile-status", event => {
+      settingsSender(event);
+      return mobileLibrary?.status() ?? null;
+    });
+    ipcMain.handle("neoread:mobile-enabled", (event, enabled: unknown) => {
+      const owner = mobileOwner(event);
+      if (typeof enabled !== "boolean") throw new Error("无效的设置");
+      return owner.setEnabled(enabled);
+    });
+    ipcMain.handle("neoread:mobile-login", event => mobileOwner(event).login());
+    ipcMain.handle("neoread:mobile-pair-offline", event => mobileOwner(event).pairOffline());
+    ipcMain.handle("neoread:mobile-cancel-pair", event => mobileOwner(event).cancelPair());
+    ipcMain.handle("neoread:mobile-remove", (event, id: unknown) => mobileOwner(event).remove(id));
     ipcMain.handle(
       "neoread:save-export-file",
       async (event, name: unknown, bytes: unknown) => {
@@ -1539,19 +1579,29 @@ app
         migration,
       );
     if (!recoveryServer) await flushFiles();
-    ipcMain.handle("neoread:check-updates", (event) => {
+    ipcMain.handle("neoread:check-updates", async (event) => {
+      const requestingWindow = window;
       if (
-        event.sender !== window?.webContents ||
-        event.senderFrame !== window.webContents.mainFrame
+        !requestingWindow ||
+        event.sender !== requestingWindow.webContents ||
+        event.senderFrame !== requestingWindow.webContents.mainFrame
       )
         throw new Error("Invalid sender");
-      if (isolation.workspace)
-        return dialog.showMessageBox(window!, {
-          type: "info",
-          message: "这是从个人 fork 构建的本地 NeoRead",
-          detail: "不会安装官方 Pro 更新。合并上游源码后，可用 pnpm package:workspace 和同一张个人证书重新构建。",
-        }).then(() => {});
-      return updateService?.check();
+      if (!isolation.workspace || updateService) return updateService?.check();
+
+      // The personal channel is manual-only; leave it out of both startup paths.
+      await proxyReady;
+      const { startWorkspaceUpdateService } = await import("./workspace-update-service");
+      if (quitRequested || quitting || window !== requestingWindow || requestingWindow.isDestroyed())
+        return;
+      updateService ??= startWorkspaceUpdateService(requestingWindow, (reason) =>
+        diagnostics?.logs.record("desktop", {
+          level: "warn",
+          event: "workspace.update_failed",
+          reason,
+        }),
+      );
+      return updateService.check();
     });
   })
   .catch(async (error) => {
@@ -1587,6 +1637,23 @@ app.on("before-quit", (event) => {
       void pendingReaderMigration.catch(() => {}).then(() => app.quit());
     }
     return;
+  }
+  if (mobileLibraryQuitting) {
+    event.preventDefault();
+    return;
+  }
+  if (mobileLibrary) {
+    const stopping = mobileLibrary.shutdown();
+    mobileLibrary = undefined;
+    if (stopping) {
+      event.preventDefault();
+      mobileLibraryQuitting = true;
+      void stopping.then(() => {
+        mobileLibraryQuitting = false;
+        app.quit();
+      });
+      return;
+    }
   }
   if (restartRequested) {
     restartRequested = false;

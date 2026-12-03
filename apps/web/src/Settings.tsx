@@ -32,6 +32,7 @@ import { DiagnosticExport } from "./DiagnosticExport";
 import { PaperRefreshSettings } from "./PaperRefreshSettings";
 import { PaperTitleTranslationSettings } from "./PaperTitleTranslationSettings";
 import { LibraryLocationSettings } from "./LibraryLocationSettings";
+import { MobileLibrarySettings } from "./MobileLibrarySettings";
 import { CommandLineSettings } from "./CommandLineSettings";
 import { ProviderIcon, providerLabel } from "./ProviderIdentity";
 import { TaskModels } from "./TaskModels";
@@ -1210,6 +1211,7 @@ export function Settings({
                 <LibraryLocationSettings open={open} />
               </div>
             )}
+            <MobileLibrarySettings open={open && tab === "papers"} />
             {currentLibrary === "papers" && (
               <>
                 <div id="settings-cite-plugin" data-settings-block>

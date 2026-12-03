@@ -283,6 +283,11 @@ func (m *PaperMetadata) Merge(found PaperMetadata, source string) []string {
 		if !found.has(key) {
 			continue
 		}
+		// Looking up the preserved arXiv original is not a correction to a
+		// separately verified publication record.
+		if source == "lookup" && m.Sources[key] == "publication" && (found.ItemType == "preprint" || strings.HasPrefix(strings.ToLower(found.DOI), "10.48550/arxiv.") || strings.EqualFold(found.Venue, "arXiv")) {
+			continue
+		}
 		if m.has(key) && source != "lookup" {
 			continue
 		}

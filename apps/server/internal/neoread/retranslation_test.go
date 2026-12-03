@@ -15,6 +15,13 @@ import (
 func completedTranslationFixture(t *testing.T) (*Server, Processing, layoutManifest) {
 	t.Helper()
 	s, p, m := translationFixture(t)
+	d, err := s.Store.Document("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Store.File(d), visualPagesPDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, b := range m.Blocks {
 		tx := newTranslation(b)
 		tx.Status = "complete"
@@ -112,7 +119,6 @@ func TestRetranslationWaitsForProviderCompletionAndRetainsFailedOutput(t *testin
 	for _, outcome := range []string{"success", "failure", "cancel"} {
 		t.Run(outcome, func(t *testing.T) {
 			s, _, m := completedTranslationFixture(t)
-			prepareReparseDocument(t, s)
 			reparseFixture(t, m)
 			p := assistanceRequest(t, s, "retranslate")
 			if err := s.refreshRetranslationLayout(t.Context(), &p); err != nil {
@@ -205,7 +211,6 @@ func TestRetranslationQueueRollsBackAndJoinsOldWorker(t *testing.T) {
 
 func TestRetranslationRunsThroughExistingLaneAndClearsRestartState(t *testing.T) {
 	s, _, m := completedTranslationFixture(t)
-	prepareReparseDocument(t, s)
 	reparseFixture(t, m)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		batch := readTranslationInput(t, r).Batch
