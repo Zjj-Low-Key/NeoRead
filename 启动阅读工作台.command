@@ -7,5 +7,5 @@ if [ ! -x "$electron" ] || [ ! -x "$desktop/bin/neoread-server" ] || [ ! -f "$de
   printf '%s\n' '请先在仓库根目录执行 pnpm install --frozen-lockfile 和 pnpm build，完成首次构建。' >&2
   exit 1
 fi
-export NEOREAD_SHARE_OFFICIAL=1
+export NEOREAD_WORKSPACE=1
 exec "$electron" "$desktop" "$@"

@@ -15,8 +15,7 @@ import {
   nativeTheme,
   shell,
 } from "electron";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn, type ChildProcess } from "node:child_process";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { readFile, realpath, lstat } from "node:fs/promises";
@@ -62,7 +61,7 @@ import {
 import { startDiagnosticService } from "./diagnostic-service";
 import { serverSpawnDiagnostics } from "./server-spawn-diagnostics";
 import { discoverEndNote } from "./endnote-discovery";
-import { commandLineStatus, neoreadBundleId, setCommandLine } from "./command-line";
+import { commandLineStatus, setCommandLine } from "./command-line";
 import { startCitationService } from "./citation-service";
 import {
   citePluginStatus,
@@ -82,6 +81,11 @@ if (isolation.userDataDirectory)
     "userData",
     join(app.getPath("appData"), isolation.userDataDirectory),
   );
+// The workspace keeps its Chromium session but uses the canonical location file
+// also used by the CLI. No other NeoRead installation or running app is needed.
+const libraryProfile = isolation.workspace
+  ? join(app.getPath("appData"), "NeoRead")
+  : app.getPath("userData");
 let updateService: Awaited<ReturnType<typeof startUpdateService>> | undefined;
 let diagnostics: ReturnType<typeof startDiagnosticService> | undefined;
 const migrationController = new AbortController();
@@ -189,20 +193,10 @@ function installationDirectory(): string | undefined {
 }
 const commandLineHost = () => ({
   platform: process.platform,
-  packaged: app.isPackaged && !isolation.sharedOfficial,
+  packaged: app.isPackaged,
   binary: bundledBinary("neoread"),
   env: process.env,
 });
-async function openOfficialOwner() {
-  const run = promisify(execFile);
-  const { stdout } = await run("/usr/bin/lsappinfo", ["find", `bundleID=${neoreadBundleId}`]);
-  if (stdout.trim()) return;
-  try {
-    await run("/usr/bin/open", ["-gj", "/Applications/NeoRead.app"]);
-  } catch {
-    throw new Error("无法启动 /Applications/NeoRead.app；阅读工作台需要官方应用提供文库。");
-  }
-}
 async function startServer() {
   const childEnv = process.env;
   serverToken = randomBytes(32).toString("hex");
@@ -223,9 +217,8 @@ async function startServer() {
       diagnostics!.directory,
       "--session",
       diagnostics!.logs.sessionId,
-      ...(isolation.sharedOfficial
-        ? ["--data", app.getPath("userData"), "--shared-library", activeLibrary!]
-        : ["--data", activeLibrary!, "--desktop-runtime"]),
+      "--data", activeLibrary!, "--desktop-runtime",
+      ...(isolation.workspace ? ["--workspace-profile", app.getPath("userData")] : []),
       "--shutdown-on-stdin",
       "--web",
       web,
@@ -237,15 +230,13 @@ async function startServer() {
       env: {
         ...childEnv,
         NEOREAD_TOKEN: serverToken,
-        ...(!isolation.sharedOfficial && {
-          NEOREAD_NODE: process.execPath,
-          NEOREAD_AGENT: app.isPackaged
-            ? join(process.resourcesPath, "agent.asar", "dist", "main.mjs")
-            : join(root, "agent", "dist", "main.mjs"),
-          NEOREAD_PROCESSOR: app.isPackaged
-            ? join(process.resourcesPath, "processor", "main.mjs")
-            : join(root, "processor", "dist", "main.mjs"),
-        }),
+        NEOREAD_NODE: process.execPath,
+        NEOREAD_AGENT: app.isPackaged
+          ? join(process.resourcesPath, "agent.asar", "dist", "main.mjs")
+          : join(root, "agent", "dist", "main.mjs"),
+        NEOREAD_PROCESSOR: app.isPackaged
+          ? join(process.resourcesPath, "processor", "main.mjs")
+          : join(root, "processor", "dist", "main.mjs"),
       },
       stdio: ["pipe", "pipe", "pipe"],
     },
@@ -281,9 +272,7 @@ async function startServer() {
         exitCode: code,
       });
       clearTimeout(timer);
-      reject(new Error(isolation.sharedOfficial
-        ? "无法连接官方文库。请打开 NeoRead 并确认其中能看到论文，再启动阅读工作台。"
-        : `本地服务已退出 (${code})`));
+      reject(new Error(`本地文库服务已退出 (${code})。如有其他 NeoRead 正在使用此书库，请先正常退出。`));
       // Startup failures are handled by the outer startup catch. Once ready,
       // the service remains essential even with no main window on macOS.
       if (started && !quitting) {
@@ -487,7 +476,7 @@ app
     startupStage("startup.loading_visible");
     if (quitting) return;
     let migration: ReaderMigration | undefined;
-    if (app.isPackaged && !isolation.sharedOfficial) {
+    if (app.isPackaged && !isolation.workspace) {
       const detection = await detectReaderMigration(
         app.getPath("appData"),
         app.getPath("userData"),
@@ -575,13 +564,9 @@ app
     void proxyReady.catch((error) =>
       diagnostics?.record("startup.proxy_failed", error),
     );
-    if (isolation.sharedOfficial && process.platform === "darwin") await openOfficialOwner();
     try {
-      activeLibrary = await libraryDirectory(isolation.sharedOfficial
-        ? join(app.getPath("appData"), "NeoRead")
-        : app.getPath("userData"));
+      activeLibrary = await libraryDirectory(libraryProfile);
     } catch (error) {
-      if (isolation.sharedOfficial) throw error; // Never fall back to an empty library.
       libraryWarning = (error as Error).message;
       diagnostics.logs.record("desktop", {
         level: "warn",
@@ -600,7 +585,7 @@ app
       : await startServer();
     if (quitting) return;
     startupStage("startup.server_ready");
-    if (!recoveryServer && !isolation.sharedOfficial) {
+    if (!recoveryServer) {
       const sendRuntime = async (
         stage: string,
         value: Record<string, string | null>,
@@ -694,7 +679,7 @@ app
         height: 940,
         minWidth: 1000,
         minHeight: 660,
-        title: isolation.sharedOfficial ? "NeoRead 阅读工作台" : "NeoRead",
+        title: isolation.workspace ? "NeoRead 阅读工作台" : "NeoRead",
         ...(process.platform === "darwin"
           ? {
               titleBarStyle: "hidden" as const,
@@ -820,12 +805,12 @@ app
                   serverBinary(),
                 );
                 await saveLibraryDirectory(
-                  app.getPath("userData"),
+                  libraryProfile,
                   move.destination,
                 );
               } else
                 await migrateLibrary(
-                  app.getPath("userData"),
+                  libraryProfile,
                   activeLibrary!,
                   move.destination,
                   serverBinary(),
@@ -900,7 +885,7 @@ app
       );
       const createdWindow = window;
       await createdWindow.loadURL(
-        `${url}/${recoveryServer ? "?libraryRecovery=1" : isolation.sharedOfficial ? "?sharedLibrary=1" : ""}#token=${serverToken}`,
+        `${url}/${recoveryServer ? "?libraryRecovery=1" : ""}#token=${serverToken}`,
       );
       const feedback = startupWindow;
       await feedback?.waitForMinimumDisplay();
@@ -940,7 +925,7 @@ app
         if (canShow()) diagnostics?.record("startup.exit_failed", error);
       }
       startupStage("startup.renderer_loaded");
-      if (!isolation.sharedOfficial && window === createdWindow && !createdWindow.isDestroyed()) {
+      if (!isolation.workspace && window === createdWindow && !createdWindow.isDestroyed()) {
         void proxyReady
           .then(async () => {
             if (
@@ -1023,7 +1008,6 @@ app
     });
     ipcMain.handle("neoread:import-library", async (event) => {
       settingsSender(event);
-      if (isolation.sharedOfficial) throw new Error("共享文库请在官方 NeoRead 中切换，然后重启阅读工作台。");
       if (choosingLibrary || closing || restartRequested) return false;
       choosingLibrary = true;
       try {
@@ -1061,12 +1045,11 @@ app
     // Recovery only: a saved location that is gone for good must not block startup.
     ipcMain.handle("neoread:reset-library", async (event) => {
       settingsSender(event);
-      if (isolation.sharedOfficial) throw new Error("共享文库请在官方 NeoRead 中设置。");
       if (!libraryWarning || choosingLibrary || closing || restartRequested)
         return false;
       choosingLibrary = true;
       try {
-        const userData = app.getPath("userData");
+        const userData = libraryProfile;
         const destination = join(userData, "library");
         await assertSafeLibraryPath(destination, installationDirectory());
         const existing = await hasLibraryDatabase(destination);
@@ -1096,7 +1079,6 @@ app
     });
     ipcMain.handle("neoread:move-library", async (event) => {
       settingsSender(event);
-      if (isolation.sharedOfficial) throw new Error("请在官方 NeoRead 中迁移文库，然后重启阅读工作台。");
       if (libraryWarning || choosingLibrary || closing || restartRequested)
         return false;
       choosingLibrary = true;
@@ -1542,7 +1524,7 @@ app
     await mainWindowOpening;
     mainWindowOpening = undefined;
     if (quitRequested || quitting) return;
-    if (!recoveryServer && !isolation.sharedOfficial)
+    if (!recoveryServer)
       citationService = startCitationService({
         url,
         token: serverToken,
@@ -1564,7 +1546,7 @@ app
         event.senderFrame !== window.webContents.mainFrame
       )
         throw new Error("Invalid sender");
-      if (isolation.sharedOfficial)
+      if (isolation.workspace)
         return dialog.showMessageBox(window!, {
           type: "info",
           message: "这是从个人 fork 构建的本地阅读工作台",
@@ -1581,7 +1563,7 @@ app
         error instanceof ReaderMigrationError
           ? "Reader 数据迁移未完成"
           : "无法打开 NeoRead",
-        (error instanceof ReaderMigrationError || isolation.sharedOfficial ? `${error.message}\n\n` : "") +
+        (error instanceof ReaderMigrationError || isolation.workspace ? `${error.message}\n\n` : "") +
           "可导出启动日志供开发者排查，然后退出重试。",
       );
     else dialog.showErrorBox("无法打开 NeoRead", String(error));

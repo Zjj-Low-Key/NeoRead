@@ -353,23 +353,14 @@ export function App() {
   useEffect(() => {
     let active = true;
     let revision: number | null = null;
-    const shared = new URLSearchParams(window.location.search).has("sharedLibrary");
-    let disconnected = false;
     const check = async () => {
       try {
         const latest = (await api.connectorRevision()).revision;
         if (!active) return;
-        if (disconnected || (revision !== null && latest !== revision)) await refreshLibrary();
-        if (disconnected) toast.dismiss("shared-library-offline");
-        disconnected = false;
+        if (revision !== null && latest !== revision) await refreshLibrary();
         revision = latest;
       } catch {
-        if (active && shared && !disconnected) {
-          disconnected = true;
-          toast.error("官方文库已断开。请打开 NeoRead；重新连接前不会切到其他文库。", {
-            id: "shared-library-offline", duration: Infinity,
-          });
-        }
+        // A failed refresh never changes the active local library or its revision.
       }
     };
     void check();
@@ -377,7 +368,6 @@ export function App() {
     return () => {
       active = false;
       window.clearInterval(timer);
-      if (disconnected) toast.dismiss("shared-library-offline");
     };
   }, []);
   const importFiles = async (files: File[], folder = currentPaperFolder()) => {

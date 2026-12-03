@@ -26,17 +26,17 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 
 `feature/reading-workspace` 基于公开源码，不是 Pro 安装包。新书库默认使用灰绿色界面和 `#E3E9DE` 的 PDF 纸色（包括扫描页）；在「显示」或阅读器外观中可切回原色。点论文标签栏的 **+** 可在不关闭当前论文的情况下打开下一篇；在论文库的 **标签管理** 可以预建标签或从所有论文统一移除标签。
 
-macOS：安装官方 NeoRead 后，按[开发步骤](#开发与结构)安装依赖并执行 `pnpm build`，再双击仓库内的 `启动阅读工作台.command`。它会在需要时后台打开 `/Applications/NeoRead.app`。两个窗口通过官方本机接口访问同一份文库；在任一端导入，另一端会自动刷新。可以关闭官方窗口，但使用工作台时请不要退出官方进程。退出后重新打开原版即可重连；如果在原版设置中搬了文库，请重启工作台。
+macOS：工作台可独立打开原有的本地文库，不需要安装或运行官方 NeoRead。沿用 `~/Library/Application Support/NeoRead/library-location.json` 指定的位置（默认是同目录的 `library`），不复制 PDF，也不在两个应用之间同步。一个文库同时只允许一个后端写入。首次接管时导入旧工作台的阅读设置、标签页和已预建的标签；设置中仍可移动或导入书库。
 
-要在 Finder 或 Dock 中直接打开个人签名的 `.app`，首次执行 `sh scripts/create-mac-sign-cert.sh --workspace`，以后只需 `pnpm package:workspace`。把 `release/workspace/` 内的 `NeoRead 阅读工作台.app` 移到「应用程序」，它可以和 `NeoRead.app` 并排安装。它沿用同一工作台配置，不会接管原版的链接或安装官方更新。证书是个人本地自签，不是 Apple 公证；私钥不随应用分发。
+在本机安装依赖后，首次执行 `sh scripts/create-mac-sign-cert.sh --workspace`，之后用 `pnpm package:workspace` 构建。将 `release/workspace/` 内的 `NeoRead 阅读工作台.app` 移到「应用程序」并打开。安装包包含本地文库服务、PDF 解析/OCR 和 AI 工作进程；Chrome 中原有的 NeoRead Connector 会通过 `127.0.0.1:17841` 连接工作台，无须重装。个人签名没有 Apple 公证，私钥不随应用分发。
 
-工作台不直接打开官方 SQLite，不复制 PDF，不覆盖原版。护眼色、标签页会话、尚未使用的自建标签保存在工作台自己的配置中；论文上实际使用的标签属于共享文库。普通 `pnpm desktop` 仍使用独立开发文库。要更新本分支，给本地仓库添加一次 `upstream`（`git remote add upstream https://github.com/cynicalight/NeoRead.git`），然后：
+工作台不会用官方 Pro 的二进制更新覆盖自己。`pnpm build` 后也可用仓库中的 `启动阅读工作台.command` 运行相同配置；普通 `pnpm desktop` 使用独立开发文库。要更新这个 fork，先确保 `upstream` 指向 `https://github.com/cynicalight/NeoRead.git`，然后执行：
 
 ```sh
 git switch feature/reading-workspace
 git fetch upstream main
 git merge upstream/main
-pnpm install --frozen-lockfile && pnpm build
+pnpm install --frozen-lockfile && pnpm package:workspace
 ```
 
 遇到合并冲突先解决并验证，再推送自己的分支。此流程跟进公开源码提交，不能合并仅随 Pro 安装包发布的改动。

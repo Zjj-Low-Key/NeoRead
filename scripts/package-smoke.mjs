@@ -7,20 +7,24 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import workspaceProduct from "../apps/desktop/workspace-product.json" with { type: "json" };
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const windows = process.platform === "win32";
+const workspace = process.argv.includes("--workspace");
+const name = workspace ? workspaceProduct.productName : "NeoRead";
 const source = windows
   ? join(root, "release/win-unpacked")
   : join(
       root,
-      `release/mac${process.arch === "arm64" ? "-arm64" : ""}/NeoRead.app`,
+      workspace ? "release/workspace" : "release",
+      `mac${process.arch === "arm64" ? "-arm64" : ""}/${name}.app`,
     );
 const temporary = await mkdtemp(join(tmpdir(), "neoread-package-smoke-"));
-const isolated = join(temporary, windows ? "NeoRead" : "NeoRead.app");
+const isolated = join(temporary, windows ? "NeoRead" : `${name}.app`);
 const app = windows ? isolated : join(isolated, "Contents");
 const resources = join(app, windows ? "resources" : "Resources");
-const electron = join(app, windows ? "NeoRead.exe" : "MacOS/NeoRead");
+const electron = join(app, windows ? "NeoRead.exe" : `MacOS/${name}`);
 let child;
 let stopped;
 try {
@@ -55,7 +59,7 @@ try {
     );
     if (helperSignature.error) throw helperSignature.error;
     assert.equal(helperSignature.status, 0, "Packaged Vision helper signature is invalid");
-    if (process.env.RELEASE_TAG) {
+    if (process.env.RELEASE_TAG && !workspace) {
       for (const binary of [dirname(app), helper]) {
         const details = spawnSync("codesign", ["-dvv", binary], {
           encoding: "utf8",

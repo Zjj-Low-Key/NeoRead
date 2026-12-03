@@ -8,6 +8,7 @@ import { dedupeOnnxLibraries } from "./dedupe-onnx.mjs";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const desktop = join(root, "apps/desktop");
 const staging = join(desktop, "staging");
+const workspace = process.argv.includes("--workspace");
 const processor = join(staging, "processor");
 if (!["darwin", "win32"].includes(process.platform))
   throw new Error(
@@ -140,7 +141,7 @@ run(
     "exec",
     "electron-builder",
     "--config",
-    "builder.config.cjs",
+    workspace ? "builder.workspace.cjs" : "builder.config.cjs",
     "--publish",
     "never",
     `--${process.arch}`,
@@ -169,4 +170,4 @@ if (process.platform === "darwin" && !process.argv.includes("--dir")) {
   ]);
   await rename(compressed, dmg);
 }
-run(process.execPath, [join(root, "scripts/package-smoke.mjs")]);
+run(process.execPath, [join(root, "scripts/package-smoke.mjs"), ...(workspace ? ["--workspace"] : [])]);

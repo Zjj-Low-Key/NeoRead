@@ -29,7 +29,7 @@ var buildCommit = "unknown"
 
 func main() {
 	data := flag.String("data", ".neoread", "local library directory")
-	sharedLibrary := flag.String("shared-library", "", "use the official app's loopback API; --data is the workspace profile, never the library")
+	workspaceProfile := flag.String("workspace-profile", "", "import earlier workspace display preferences into this local library once")
 	port := flag.String("port", "17840", "loopback port, 0 for automatic")
 	web := flag.String("web", "", "built web directory")
 	connector := flag.Bool("connector", true, "enable NeoRead Connector listener")
@@ -125,16 +125,6 @@ func main() {
 	}
 	runContext, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
-	if *sharedLibrary != "" {
-		ready, cancel := context.WithTimeout(runContext, 15*time.Second)
-		workspace, err := neoread.NewSharedWorkspace(ready, *sharedLibrary, root, *web, token)
-		cancel()
-		if err != nil {
-			log.Fatal(err)
-		}
-		serveLocal(runContext, cancelRun, listener, workspace, token, *shutdownOnStdin)
-		return
-	}
 	if *logs == "" {
 		*logs = filepath.Join(root, "logs")
 	}
@@ -156,6 +146,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.DB.Close()
+	if *workspaceProfile != "" {
+		if err := store.AdoptWorkspacePreferences(*workspaceProfile); err != nil {
+			log.Fatal(err)
+		}
+	}
 	recorder.Secrets = append(recorder.Secrets, token)
 	server := neoread.NewServer(store, token, *web)
 	server.SetDiagnostics(recorder)

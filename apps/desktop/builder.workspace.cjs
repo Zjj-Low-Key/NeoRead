@@ -12,23 +12,6 @@ module.exports = {
   extraMetadata: { productName: workspace.productName },
   electronDist: join(dirname(require.resolve("electron/package.json")), "dist"),
   forceCodeSigning: true,
-  protocols: [],
-  // The official owner handles OCR, AI and all database writes. No separate
-  // model, processor or copy of the official application belongs in this app.
-  extraResources: [
-    { from: "../web/dist", to: "web" },
-    { from: "bin", to: "bin", filter: ["neoread-server", "neoread"] },
-    {
-      from: "../cite-plugins/wps",
-      to: "cite-plugins/wps",
-      filter: ["**/*", "!**/*.test.*"],
-    },
-    {
-      from: "../cite-plugins/word",
-      to: "cite-plugins/word",
-      filter: ["NeoRead.dotm", "NeoReadCite.applescript"],
-    },
-  ],
   mac: {
     ...base.mac,
     target: ["dir"],

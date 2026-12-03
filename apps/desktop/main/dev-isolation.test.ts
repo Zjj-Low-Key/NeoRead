@@ -6,11 +6,11 @@ it("keeps packaged behavior regardless of development opt-ins", () => {
   for (const env of [
     {},
     { NEOREAD_DEV_PROTOCOL: "0", NEOREAD_DEV_CONNECTOR: "0" },
-    { NEOREAD_SHARE_OFFICIAL: "1" },
+    { NEOREAD_WORKSPACE: "1" },
   ]) {
     expect(devIsolation({ isPackaged: true, appName: "NeoRead", env })).toEqual(
       {
-        sharedOfficial: false,
+        workspace: false,
         userDataDirectory: null,
         registerProtocol: true,
         enableConnector: true,
@@ -21,7 +21,7 @@ it("keeps packaged behavior regardless of development opt-ins", () => {
 
 it("isolates unpackaged runs by default", () => {
   expect(devIsolation({ isPackaged: false, env: {} })).toEqual({
-    sharedOfficial: false,
+    workspace: false,
     userDataDirectory: "NeoRead Dev",
     registerProtocol: false,
     enableConnector: false,
@@ -32,7 +32,7 @@ it("enables only explicitly opted-in development integrations", () => {
   expect(
     devIsolation({ isPackaged: false, env: { NEOREAD_DEV_PROTOCOL: "1" } }),
   ).toEqual({
-    sharedOfficial: false,
+    workspace: false,
     userDataDirectory: "NeoRead Dev",
     registerProtocol: true,
     enableConnector: false,
@@ -40,39 +40,31 @@ it("enables only explicitly opted-in development integrations", () => {
   expect(
     devIsolation({ isPackaged: false, env: { NEOREAD_DEV_CONNECTOR: "1" } }),
   ).toEqual({
-    sharedOfficial: false,
+    workspace: false,
     userDataDirectory: "NeoRead Dev",
     registerProtocol: false,
     enableConnector: true,
   });
 });
 
-it("does not claim the official profile, links or connector in a shared workspace", () => {
+it("serves the existing browser connector when the source workspace is opened alone", () => {
   expect(
-    devIsolation({
-      isPackaged: false,
-      env: {
-        NEOREAD_SHARE_OFFICIAL: "1",
-        NEOREAD_DEV_PROTOCOL: "1",
-        NEOREAD_DEV_CONNECTOR: "1",
-      },
-    }),
+    devIsolation({ isPackaged: false, env: { NEOREAD_WORKSPACE: "1" } }),
   ).toEqual({
-    sharedOfficial: true,
+    workspace: true,
     userDataDirectory: "NeoRead Workspace",
     registerProtocol: false,
-    enableConnector: false,
+    enableConnector: true,
   });
 });
 
-it("keeps a Finder-launched workspace on the existing shared profile without taking official integrations", () => {
-  const result = devIsolation({
-    isPackaged: true,
-    appName: workspace.productName,
-    env: {},
+it("preserves the Finder profile and enables the connector and paper links without a launcher", () => {
+  expect(
+    devIsolation({ isPackaged: true, appName: workspace.productName, env: {} }),
+  ).toEqual({
+    workspace: true,
+    userDataDirectory: "NeoRead Workspace",
+    registerProtocol: true,
+    enableConnector: true,
   });
-  expect(result).toEqual(
-    devIsolation({ isPackaged: false, env: { NEOREAD_SHARE_OFFICIAL: "1" } }),
-  );
-  expect(result.userDataDirectory).toBe("NeoRead Workspace");
 });
