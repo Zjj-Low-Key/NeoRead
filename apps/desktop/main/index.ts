@@ -15,7 +15,8 @@ import {
   nativeTheme,
   shell,
 } from "electron";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { readFile, realpath, lstat } from "node:fs/promises";
@@ -61,7 +62,7 @@ import {
 import { startDiagnosticService } from "./diagnostic-service";
 import { serverSpawnDiagnostics } from "./server-spawn-diagnostics";
 import { discoverEndNote } from "./endnote-discovery";
-import { commandLineStatus, setCommandLine } from "./command-line";
+import { commandLineStatus, neoreadBundleId, setCommandLine } from "./command-line";
 import { startCitationService } from "./citation-service";
 import {
   citePluginStatus,
@@ -73,6 +74,7 @@ import {
 } from "./cite-plugins";
 const isolation = devIsolation({
   isPackaged: app.isPackaged,
+  appName: app.name,
   env: process.env,
 });
 if (isolation.userDataDirectory)
@@ -187,10 +189,20 @@ function installationDirectory(): string | undefined {
 }
 const commandLineHost = () => ({
   platform: process.platform,
-  packaged: app.isPackaged,
+  packaged: app.isPackaged && !isolation.sharedOfficial,
   binary: bundledBinary("neoread"),
   env: process.env,
 });
+async function openOfficialOwner() {
+  const run = promisify(execFile);
+  const { stdout } = await run("/usr/bin/lsappinfo", ["find", `bundleID=${neoreadBundleId}`]);
+  if (stdout.trim()) return;
+  try {
+    await run("/usr/bin/open", ["-gj", "/Applications/NeoRead.app"]);
+  } catch {
+    throw new Error("无法启动 /Applications/NeoRead.app；阅读工作台需要官方应用提供文库。");
+  }
+}
 async function startServer() {
   const childEnv = process.env;
   serverToken = randomBytes(32).toString("hex");
@@ -225,13 +237,15 @@ async function startServer() {
       env: {
         ...childEnv,
         NEOREAD_TOKEN: serverToken,
-        NEOREAD_NODE: process.execPath,
-        NEOREAD_AGENT: app.isPackaged
-          ? join(process.resourcesPath, "agent.asar", "dist", "main.mjs")
-          : join(root, "agent", "dist", "main.mjs"),
-        NEOREAD_PROCESSOR: app.isPackaged
-          ? join(process.resourcesPath, "processor", "main.mjs")
-          : join(root, "processor", "dist", "main.mjs"),
+        ...(!isolation.sharedOfficial && {
+          NEOREAD_NODE: process.execPath,
+          NEOREAD_AGENT: app.isPackaged
+            ? join(process.resourcesPath, "agent.asar", "dist", "main.mjs")
+            : join(root, "agent", "dist", "main.mjs"),
+          NEOREAD_PROCESSOR: app.isPackaged
+            ? join(process.resourcesPath, "processor", "main.mjs")
+            : join(root, "processor", "dist", "main.mjs"),
+        }),
       },
       stdio: ["pipe", "pipe", "pipe"],
     },
@@ -473,7 +487,7 @@ app
     startupStage("startup.loading_visible");
     if (quitting) return;
     let migration: ReaderMigration | undefined;
-    if (app.isPackaged) {
+    if (app.isPackaged && !isolation.sharedOfficial) {
       const detection = await detectReaderMigration(
         app.getPath("appData"),
         app.getPath("userData"),
@@ -561,6 +575,7 @@ app
     void proxyReady.catch((error) =>
       diagnostics?.record("startup.proxy_failed", error),
     );
+    if (isolation.sharedOfficial && process.platform === "darwin") await openOfficialOwner();
     try {
       activeLibrary = await libraryDirectory(isolation.sharedOfficial
         ? join(app.getPath("appData"), "NeoRead")
@@ -925,7 +940,7 @@ app
         if (canShow()) diagnostics?.record("startup.exit_failed", error);
       }
       startupStage("startup.renderer_loaded");
-      if (window === createdWindow && !createdWindow.isDestroyed()) {
+      if (!isolation.sharedOfficial && window === createdWindow && !createdWindow.isDestroyed()) {
         void proxyReady
           .then(async () => {
             if (
@@ -1549,6 +1564,12 @@ app
         event.senderFrame !== window.webContents.mainFrame
       )
         throw new Error("Invalid sender");
+      if (isolation.sharedOfficial)
+        return dialog.showMessageBox(window!, {
+          type: "info",
+          message: "这是从个人 fork 构建的本地阅读工作台",
+          detail: "不会安装官方 Pro 更新。合并上游源码后，可用 pnpm package:workspace 和同一张个人证书重新构建。",
+        }).then(() => {});
       return updateService?.check();
     });
   })

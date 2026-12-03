@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { devIsolation } from "./dev-isolation";
+import workspace from "../workspace-product.json";
 
 it("keeps packaged behavior regardless of development opt-ins", () => {
   for (const env of [
@@ -7,12 +8,14 @@ it("keeps packaged behavior regardless of development opt-ins", () => {
     { NEOREAD_DEV_PROTOCOL: "0", NEOREAD_DEV_CONNECTOR: "0" },
     { NEOREAD_SHARE_OFFICIAL: "1" },
   ]) {
-    expect(devIsolation({ isPackaged: true, env })).toEqual({
-      sharedOfficial: false,
-      userDataDirectory: null,
-      registerProtocol: true,
-      enableConnector: true,
-    });
+    expect(devIsolation({ isPackaged: true, appName: "NeoRead", env })).toEqual(
+      {
+        sharedOfficial: false,
+        userDataDirectory: null,
+        registerProtocol: true,
+        enableConnector: true,
+      },
+    );
   }
 });
 
@@ -60,4 +63,16 @@ it("does not claim the official profile, links or connector in a shared workspac
     registerProtocol: false,
     enableConnector: false,
   });
+});
+
+it("keeps a Finder-launched workspace on the existing shared profile without taking official integrations", () => {
+  const result = devIsolation({
+    isPackaged: true,
+    appName: workspace.productName,
+    env: {},
+  });
+  expect(result).toEqual(
+    devIsolation({ isPackaged: false, env: { NEOREAD_SHARE_OFFICIAL: "1" } }),
+  );
+  expect(result.userDataDirectory).toBe("NeoRead Workspace");
 });

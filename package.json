@@ -18,6 +18,7 @@
     "postinstall": "node scripts/prepare-assets.mjs",
     "build:processor": "pnpm --filter @neoread/processor build",
     "package": "node scripts/package.mjs",
+    "package:workspace": "node scripts/prepare-assets.mjs && pnpm build:server && pnpm --filter @neoread/web build && pnpm --filter @neoread/desktop build && pnpm --filter @neoread/desktop exec electron-builder --config builder.workspace.cjs --mac --dir --publish never",
     "package:dir": "node scripts/package.mjs --dir",
     "build:agent": "pnpm --filter @neoread/agent build"
   },

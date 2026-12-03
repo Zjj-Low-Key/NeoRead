@@ -7,16 +7,23 @@
 //   NEOREAD_MAC_SIGN_P12_PASSWORD  its password
 const { signAsync } = require("@electron/osx-sign");
 const { execFileSync } = require("node:child_process");
-const { randomBytes } = require("node:crypto");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
+const { randomBytes, X509Certificate } = require("node:crypto");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { homedir, tmpdir, userInfo } = require("node:os");
 const { join } = require("node:path");
 
 function security(args) {
-  return execFileSync("/usr/bin/security", args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  try {
+    return execFileSync("/usr/bin/security", args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    // execFileSync's default error message includes its arguments (passwords).
+    throw new Error(
+      `Keychain operation ${args[0]} failed (${error.status ?? error.code}).`,
+    );
+  }
 }
 
 // Import into a throwaway keychain; the login keychain and trust settings stay untouched.
@@ -29,7 +36,7 @@ async function withCertificate(p12, password, sign) {
     .map((line) => line.trim().replace(/^"|"$/g, ""))
     .filter(Boolean);
   try {
-    writeFileSync(join(directory, "cert.p12"), Buffer.from(p12, "base64"), {
+    writeFileSync(join(directory, "cert.p12"), p12, {
       mode: 0o600,
     });
     security(["create-keychain", "-p", secret, keychain]);
@@ -56,14 +63,16 @@ async function withCertificate(p12, password, sign) {
       keychain,
     ]);
     // Without -v: a self-signed certificate is not trusted, but codesign can still use it.
-    const identities = [
-      ...security(["find-identity", "-p", "codesigning", keychain]).matchAll(
-        /^\s*\d+\) ([0-9A-F]{40}) "/gm,
-      ),
-    ].map((match) => match[1]);
+    const matches = security([
+      "find-identity",
+      "-p",
+      "codesigning",
+      keychain,
+    ]).matchAll(/^\s*\d+\) ([0-9A-F]{40}) "/gm);
+    const identities = [...new Set(Array.from(matches, (match) => match[1]))];
     if (identities.length !== 1)
       throw new Error(
-        `Expected one signing identity in NEOREAD_MAC_SIGN_P12, found ${identities.length}`,
+        `Expected one signing identity in the private keychain, found ${identities.length}`,
       );
     return await sign(identities[0], keychain);
   } finally {
@@ -77,6 +86,25 @@ async function withCertificate(p12, password, sign) {
   }
 }
 
+function signCertificate(options, p12, password) {
+  return withCertificate(p12, password, (identity, keychain) =>
+    signAsync({
+      ...options,
+      identity,
+      keychain,
+      // The exact certificate was selected in our private temporary keychain.
+      identityValidation: false,
+      // Apple's timestamp service adds a network round trip per file and
+      // nothing verifies it: neither Gatekeeper nor Squirrel trusts this certificate.
+      // osx-sign does not await this callback, so it must stay synchronous.
+      optionsForFile: (file) => ({
+        ...options.optionsForFile?.(file),
+        timestamp: "none",
+      }),
+    }),
+  );
+}
+
 module.exports = async function sign(options) {
   const p12 = process.env.NEOREAD_MAC_SIGN_P12;
   if (!p12) {
@@ -88,18 +116,36 @@ module.exports = async function sign(options) {
   }
   const password = process.env.NEOREAD_MAC_SIGN_P12_PASSWORD;
   if (!password) throw new Error("NEOREAD_MAC_SIGN_P12_PASSWORD is not set.");
-  return withCertificate(p12, password, (identity, keychain) =>
-    signAsync({
-      ...options,
-      identity,
-      keychain,
-      // Apple's timestamp service adds a network round trip per file and
-      // nothing verifies it: neither Gatekeeper nor Squirrel trusts this certificate.
-      // osx-sign does not await this callback, so it must stay synchronous.
-      optionsForFile: (file) => ({
-        ...options.optionsForFile?.(file),
-        timestamp: "none",
-      }),
-    }),
+  return signCertificate(options, Buffer.from(p12, "base64"), password);
+};
+
+// Only the signing hook reads the private identity. No build subprocess or app
+// receives the PKCS#12 or its password in its environment.
+module.exports.workspace = async function signWorkspace(options) {
+  const directory = join(
+    homedir(),
+    "Library",
+    "Application Support",
+    "NeoRead Workspace Signing",
   );
+  const p12 = readFileSync(join(directory, "neoread-sign.p12"));
+  const certificate = new X509Certificate(
+    readFileSync(join(directory, "cert.pem")),
+  );
+  const password = security([
+    "find-generic-password",
+    "-s",
+    "io.github.zjj-low-key.neoread-workspace.signing",
+    "-a",
+    userInfo().username,
+    "-w",
+  ]).trimEnd();
+  await signCertificate(options, p12, password);
+  execFileSync("/usr/bin/codesign", [
+    "--verify",
+    "--strict",
+    "-R",
+    `=certificate leaf = H"${certificate.fingerprint.replaceAll(":", "")}"`,
+    options.app,
+  ]);
 };

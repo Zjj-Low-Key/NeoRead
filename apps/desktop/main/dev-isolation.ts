@@ -1,21 +1,28 @@
+import workspace from "../workspace-product.json";
+
 export function devIsolation({
   isPackaged,
+  appName,
   env,
 }: {
   isPackaged: boolean;
+  appName?: string;
   env: NodeJS.ProcessEnv;
 }) {
-  const sharedOfficial = !isPackaged && env.NEOREAD_SHARE_OFFICIAL === "1";
+  // A signed package identifies its channel from app metadata, never the shell.
+  const sharedOfficial = isPackaged
+    ? appName === workspace.productName
+    : env.NEOREAD_SHARE_OFFICIAL === "1";
   return {
     sharedOfficial,
-    userDataDirectory: isPackaged
-      ? null
-      : sharedOfficial
-        ? "NeoRead Workspace"
+    userDataDirectory: sharedOfficial
+      ? "NeoRead Workspace"
+      : isPackaged
+        ? null
         : "NeoRead Dev",
     registerProtocol:
-      isPackaged || (!sharedOfficial && env.NEOREAD_DEV_PROTOCOL === "1"),
+      !sharedOfficial && (isPackaged || env.NEOREAD_DEV_PROTOCOL === "1"),
     enableConnector:
-      isPackaged || (!sharedOfficial && env.NEOREAD_DEV_CONNECTOR === "1"),
+      !sharedOfficial && (isPackaged || env.NEOREAD_DEV_CONNECTOR === "1"),
   };
 }
