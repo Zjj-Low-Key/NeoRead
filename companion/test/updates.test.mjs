@@ -39,36 +39,33 @@ test('update manifest binds version, exact filenames, sizes and digests to the r
   assert.throws(() => verify(unsafe), /asset/);
 });
 
-test('public GitHub downloads use asset IDs and require no authorization', async () => {
+test('anonymous downloads pin the stable tag without the REST API', async () => {
   const called = [];
   const fake = (statusCode, body, headers = {}) => Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers });
   const source = githubReleases({ transport: async (url, _, headers) => {
     called.push(url.hostname);
-    if (url.hostname !== 'api.github.com') {
+    if (url.hostname !== 'github.com') {
       assert.equal(headers.Authorization, undefined);
       assert.equal(headers.Range, `bytes=0-${android.length - 1}`);
       return fake(206, android, { 'content-range': `bytes 0-${android.length - 1}/${android.length}` });
     }
     assert.equal(headers.Authorization, undefined);
-    if (url.pathname.endsWith('/latest')) return fake(200, JSON.stringify({ tag_name: m.releaseTag, draft: false, prerelease: false, assets: [
-      { id: 1, name: manifestName, state: 'uploaded' },
-      { id: 2, name: m.assets.android.name, state: 'uploaded', size: android.length, digest: `sha256:${m.assets.android.sha256}` },
-    ] }));
-    assert.equal(headers.Accept, 'application/octet-stream');
-    return url.pathname.endsWith('/1') ? fake(200, JSON.stringify(envelope)) :
-      fake(302, '', { location: 'https://release-assets.githubusercontent.com/release/test?signature=test' });
+    if (url.pathname.includes('/latest/download/')) return fake(302, '', {location:`https://github.com/Zjj-Low-Key/NeoRead/releases/download/${m.releaseTag}/${manifestName}`});
+    assert.ok(url.pathname.includes(`/download/${m.releaseTag}/`));
+    if (url.pathname.endsWith(`/${manifestName}`)) return fake(200, JSON.stringify(envelope));
+    assert.ok(url.pathname.endsWith(`/${m.assets.android.name}`));
+    return fake(302, '', { location: 'https://release-assets.githubusercontent.com/release/test?signature=test' });
   } });
   const release = await source.latest();
   assert.equal(release.tag, m.releaseTag);
   assert.deepEqual(verify(release.envelope), m);
   const response = await release.download(m.assets.android);
   for await (const bytes of response) assert.deepEqual(bytes, android);
-  assert.deepEqual(called, ['api.github.com', 'api.github.com', 'api.github.com', 'release-assets.githubusercontent.com']);
+  assert.deepEqual(called, ['github.com', 'github.com', 'github.com', 'release-assets.githubusercontent.com']);
   for (const url of ['http://release-assets.githubusercontent.com/file', 'https://api.github.com/file',
     'https://release-assets.githubusercontent.com.bad.invalid/file', 'https://release-assets.githubusercontent.com:444/file']) {
     assert.throws(() => permittedAssetRedirect(url));
   }
-  await assert.rejects(() => release.download({ ...m.assets.android, size: 2 }));
 });
 
 test('a disconnected CDN range resumes at the retained offset and later ranges keep file order', async () => {

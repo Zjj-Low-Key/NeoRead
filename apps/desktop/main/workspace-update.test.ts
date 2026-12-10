@@ -27,26 +27,15 @@ const candidate: WorkspaceManifest = {
   },
 };
 const target = { arch: "arm64", tag } as const;
-const api = `https://api.github.com/repos/${workspace.update.repository}`;
-const list = `${api}/releases?per_page=30&page=1`;
-const manifestURL = `${api}/releases/assets/42`;
-const zipURL = `${api}/releases/assets/43`;
+const releases = `https://github.com/${workspace.update.repository}/releases`;
+const list = `${releases}/latest/download/${workspaceManifestName(target.arch)}`;
+const manifestURL = `${releases}/download/${tag}/${workspaceManifestName(target.arch)}`;
+const zipURL = `${releases}/download/${tag}/${candidate.archive.name}`;
 const cdnURL = "https://release-assets.githubusercontent.com/private-zip?temporary=asset-credential";
 
 function envelope(manifest: WorkspaceManifest, privateKey = signer.privateKey) {
   const raw = Buffer.from(JSON.stringify(manifest));
   return { payload: raw.toString("base64"), signature: sign("sha256", raw, privateKey).toString("base64") };
-}
-
-function release(manifest = candidate, id = 42) {
-  return {
-    tag_name: manifest.tag, draft: false, prerelease: false,
-    assets: [
-      { state: "uploaded", id, name: workspaceManifestName(manifest.arch) },
-      { state: "uploaded", id: id + 1, name: manifest.archive.name,
-        size: manifest.archive.size, digest: `sha256:${manifest.archive.sha256}` },
-    ],
-  };
 }
 
 function check(request: Parameters<typeof checkWorkspaceRelease>[0]["request"], currentBuild = 1) {
@@ -70,43 +59,23 @@ it.each([
     .toThrow(expect.objectContaining({ code: "manifest" }));
 });
 
-it("chooses the highest signed desktop build independently of release order and public version", async () => {
-  const olderDesktop: WorkspaceManifest = {
-    ...candidate, tag: "v0.10.0", build: 1, version: "0.15.0",
-    archive: { ...candidate.archive, name: workspaceArchiveName("arm64", 1) },
-  };
-  const request = vi.fn(async (url: string) => {
-    if (url === list) return Response.json([
-      { ...release(), tag_name: "v0.11.0", assets: [{ name: "neoread-update.json" }] },
-      release(olderDesktop, 44), release(),
-    ]);
-    if (url === manifestURL) return Response.json(envelope(candidate));
-    if (url === `${api}/releases/assets/44`) return Response.json(envelope(olderDesktop));
-    throw new Error("Unexpected URL");
-  });
-  await expect(check(request)).resolves.toMatchObject({ status: "available", manifest: { build: 2, notes: candidate.notes } });
-  for (const installed of [2, 3]) await expect(check(request, installed)).resolves.toEqual({ status: "latest" });
-  expect(request.mock.calls.filter(([url]) => url === list)).toHaveLength(3);
+it("offers only newer signed builds and never downgrades", async () => {
+  const request = async (url: string) => url === list ? Response.redirect(manifestURL) : Response.json(envelope(candidate));
+  await expect(check(request)).resolves.toMatchObject({status:"available", manifest:{build:2}});
+  for (const installed of [2,3]) await expect(check(request, installed)).resolves.toEqual({status:"latest"});
 });
 
-it("stops when two published releases reuse a personal build number", async () => {
-  const conflicting = { ...candidate, tag: "v0.9.1" };
-  const request = vi.fn(async (url: string) => url === list
-    ? Response.json([release(), release(conflicting, 44)])
-    : Response.json(envelope(url === manifestURL ? candidate : conflicting)));
-  await expect(check(request)).rejects.toMatchObject({ code: "conflicting_build" });
+it("does not trust another repository, release file, or tag", async () => {
+  for (const url of [manifestURL.replace(workspace.update.repository, "other/repo"), manifestURL + "?x", manifestURL.replace(tag, "nightly")])
+    await expect(check(async () => Response.redirect(url))).rejects.toMatchObject({code:"redirect"});
+  await expect(check(async url => url === list ? Response.redirect(manifestURL) : Response.json(envelope({...candidate, tag:"v9.9.9"})))).rejects.toMatchObject({code:"manifest"});
 });
 
-it("distinguishes missing desktop assets, missing repository and GitHub errors", async () => {
-  const request = vi.fn(async () => Response.json([]));
-  await expect(check(request)).rejects.toMatchObject({ code: "not_found" });
-  for (const [status, code] of [[401, "api"], [404, "repo_not_found"], [503, "api"]] as const) {
-    await expect(check(async () => new Response(null, { status }))).rejects.toMatchObject({ code });
-  }
-  await expect(check(async () => { throw new Error("private request data"); }))
-    .rejects.toMatchObject({ code: "network", message: expect.not.stringContaining("private request data") });
-  await expect(check(async (url) => url === list ? Response.json([release()]) : new Response(null, { status: 404 })))
-    .rejects.toMatchObject({ code: "missing_asset" });
+it("distinguishes missing releases, missing assets, HTTP and network errors", async () => {
+  for (const [status, code] of [[403,"api"],[404,"not_found"],[503,"api"]] as const)
+    await expect(check(async () => new Response(null,{status}))).rejects.toMatchObject({code});
+  await expect(check(async url => url === list ? Response.redirect(manifestURL) : new Response(null,{status:404}))).rejects.toMatchObject({code:"missing_asset"});
+  await expect(check(async () => {throw Error("private URL")})).rejects.toMatchObject({code:"network",message:expect.not.stringContaining("private URL")});
 });
 
 it("checks and downloads from the public release without credentials", async () => {
@@ -115,7 +84,7 @@ it("checks and downloads from the public release without credentials", async () 
     expect(init.cache).toBe("no-store");
     expect(init.credentials).toBe("omit");
     expect(new Headers(init.headers).has("authorization")).toBe(false);
-    if (url === list) return Response.json([release()]);
+    if (url === list) return Response.redirect(manifestURL);
     if (url === manifestURL) return Response.json(envelope(candidate));
     if (url === zipURL) return Response.redirect(cdnURL);
     if (url === cdnURL) return new Response(blob);
@@ -127,21 +96,12 @@ it("checks and downloads from the public release without credentials", async () 
   expect(request.mock.calls.map(([url]) => url)).toEqual([list, manifestURL, zipURL, cdnURL]);
 });
 
-it("does not fall back to a different release when the newest signed ZIP is absent or has a different digest", async () => {
-  const newer: WorkspaceManifest = {
-    ...candidate, build: 3, tag: "v0.10.0",
-    archive: { ...candidate.archive, name: workspaceArchiveName("arm64", 3) },
-  };
-  for (const errorCode of ["missing_asset", "integrity"]) {
-    const listed = release(newer, 44);
-    if (errorCode === "missing_asset") listed.assets.pop();
-    else listed.assets[1].digest = `sha256:${"0".repeat(64)}`;
-    const request = vi.fn(async (url: string) => url === list
-      ? Response.json([listed, release()])
-      : Response.json(envelope(url === manifestURL ? candidate : newer)));
-    await expect(check(request)).rejects.toMatchObject({ code: errorCode });
-    expect(request.mock.calls.map(([url]) => url)).not.toContain(zipURL);
-  }
+it("pins the ZIP even if the latest release changes during download", async () => {
+  const fetch = vi.fn(async (url:string) => url === list ? Response.redirect(manifestURL) : url === manifestURL ? Response.json(envelope(candidate)) : new Response(null,{status:404}));
+  const result = await check(fetch);
+  if (result.status !== "available") throw Error("Expected update");
+  await expect(result.download(new AbortController().signal)).rejects.toMatchObject({code:"missing_asset"});
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([list,manifestURL,zipURL]);
 });
 
 it("returns the native redirect for host validation rather than following it", async () => {
@@ -164,7 +124,7 @@ it("rejects an untrusted or second redirect without leaking the URL", async () =
   const untrusted = "https://release-assets.githubusercontent.com.evil.example/private?presigned=abc";
   for (const url of [untrusted, cdnURL]) {
     const request = vi.fn(async (location: string) => {
-      if (location === list) return Response.json([release()]);
+      if (location === list) return Response.redirect(manifestURL);
       if (location === manifestURL) return Response.json(envelope(candidate));
       if (location === zipURL) return Response.redirect(url);
       if (location === cdnURL) return Response.redirect(untrusted);
