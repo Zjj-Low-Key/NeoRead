@@ -2,7 +2,6 @@
 
 interface Window {
   neoreadDesktop?: {
-    personalBuild?: number;
     study?: import("../../../packages/neoread-core/src/research-daily").StudyDesktop;
     scholarInbox?: import("../../../packages/neoread-core/src/research-daily").ScholarDesktop;
     saveExportFile?: (name: string, bytes: Uint8Array) => Promise<boolean>;

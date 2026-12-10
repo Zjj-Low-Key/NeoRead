@@ -30,7 +30,7 @@ export function startWorkspaceUpdateService(
   const controller = new AbortController();
   const { signal } = controller;
   const alive = () => !signal.aborted && !window.isDestroyed();
-  const current = `当前个人桌面版：${app.getVersion()}（构建 ${workspaceUpdate.build}）`;
+  const current = `当前版本：${app.getVersion()}`;
 
   function report(progress: UpdateProgress | null) {
     if (!alive()) return;
@@ -56,7 +56,7 @@ export function startWorkspaceUpdateService(
   async function offerRestart(manifest: WorkspaceManifest) {
     const choice = await dialog.showMessageBox(window, {
       type: "info",
-      message: `个人桌面版 ${manifest.version}（构建 ${manifest.build}）已准备就绪`,
+      message: `NeoRead ${manifest.version} 已准备就绪`,
       detail: `${manifest.notes}\n\n重启前会保存阅读数据。选择“稍后”会在退出 NeoRead 时完成安装。`,
       buttons: ["立即重启", "稍后"],
       defaultId: 0,
@@ -103,7 +103,7 @@ export function startWorkspaceUpdateService(
       if (pending && pending.build > manifest.build) throw new WorkspaceUpdateError("rollback");
       const choice = await dialog.showMessageBox(window, {
         type: "info",
-        message: `个人桌面版 ${manifest.version}（构建 ${manifest.build}）可用`,
+        message: `NeoRead ${manifest.version} 可用`,
         detail: `${current}\n\n${manifest.notes}`,
         buttons: ["下载并准备安装", "取消"],
         defaultId: 0,
@@ -122,7 +122,7 @@ export function startWorkspaceUpdateService(
       scratch = await mkdtemp(join(tmpdir(), "neoread-workspace-update-"));
       const archive = join(scratch, manifest.archive.name);
       const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]);
-      const label = `${manifest.version}（构建 ${manifest.build}）`;
+      const label = manifest.version;
       const total = manifest.archive.size;
       let lastStep = -1;
       await saveWorkspaceArchive(await result.download(downloadSignal), manifest.archive, archive, (received) => {

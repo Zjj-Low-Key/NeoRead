@@ -1,6 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { startupAppearanceFromArguments } from "../startup-appearance";
-import workspace from "../workspace-product.json";
 import type { Appearance, ReaderTheme } from "../../../packages/neoread-core/src/index";
 import type { CiteEvent } from "../../../packages/api-client/src/cite-events";
 import type { ProxySettings } from "../../../packages/neoread-core/src/proxy-settings";
@@ -23,7 +22,6 @@ async function proxyRequest(channel: string, ...args: unknown[]) {
 }
 contextBridge.exposeInMainWorld("neoreadDesktop", {
   platform: process.platform,
-  personalBuild: process.argv.includes("--neoread-personal-build") ? workspace.update.build : undefined,
   study: {
     overview: () => proxyRequest("neoread:study-overview"),
     note: (kind, ref) => proxyRequest("neoread:study-note", kind, ref),

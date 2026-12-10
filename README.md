@@ -26,13 +26,13 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 
 `feature/reading-workspace` 基于公开源码，不是 Pro 安装包。新书库默认使用灰绿色界面和 `#E3E9DE` 的 PDF 纸色（包括扫描页）；在「显示」或阅读器外观中可切回原色。点论文标签栏的 **+** 可在不关闭当前论文的情况下打开下一篇；在论文库的 **标签管理** 可以预建标签或从所有论文统一移除标签。
 
-此分支同时维护桌面工作台和 [Android 伴侣源码](companion/)。从[本 fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases) 下载 `NeoRead-Workspace-macos-arm64-build-*.zip`（解压得到桌面 App）或 `NeoRead-Companion-*-test.apk`（Android）。它们不是官方 Pro 安装包。配对后，在手机端同步论文库即可离线打开数学知识和经典论文。
+此分支同时维护桌面工作台和 [Android 伴侣源码](companion/)。从[本 fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases) 下载 `NeoRead-<版本>-mac-arm64.dmg`（打开后将 NeoRead 拖入「应用程序」）或 `NeoRead-Companion-*-test.apk`（Android）。它们不是官方 Pro 安装包。配对后，在手机端同步论文库即可离线打开数学知识和经典论文。
 
 构建包含手机连接的桌面工作台：按[伴侣的工具链说明](companion/README.md#从源码构建)准备环境，在 `companion/` 执行 `npm ci && bash scripts/build-embedded-mac.sh`，回到仓库根目录执行 `NEOREAD_PRIVATE_MOBILE_RESOURCES="$PWD/companion/build/embedded-mac" pnpm package:workspace`。Android 构建和 Node 测试均在 `companion/` 运行。
 
 macOS：工作台可独立打开原有的本地文库，不需要安装或运行官方 NeoRead。沿用 `~/Library/Application Support/NeoRead/library-location.json` 指定的位置（默认是同目录的 `library`），不复制 PDF，也不在两个应用之间同步。一个文库同时只允许一个后端写入。首次接管时导入旧工作台的阅读设置、标签页和已预建的标签；设置中仍可移动或导入书库。
 
-在本机安装依赖后，首次执行 `sh scripts/create-mac-sign-cert.sh --workspace`，之后用 `pnpm package:workspace` 构建。将 `release/workspace/` 内的 `NeoRead.app` 移到「应用程序」并打开。个人版与官方版同名，请勿覆盖仍需保留的官方安装。改名不会改变文库位置、阅读偏好或个人签名。安装包包含本地文库服务、PDF 解析/OCR 和 AI 工作进程；Chrome 中原有的 NeoRead Connector 通过 `127.0.0.1:17841` 连接，无须重装。个人签名没有 Apple 公证，私钥不随应用分发。
+在本机安装依赖后，首次执行 `sh scripts/create-mac-sign-cert.sh --workspace`，之后用 `pnpm package:workspace` 构建。DMG 输出到 `release/workspace/`。此 fork 与官方版同名，请勿覆盖仍需保留的官方安装。安装包包含本地文库服务、PDF 解析/OCR 和 AI 工作进程；Chrome 中原有的 NeoRead Connector 通过 `127.0.0.1:17841` 连接，无须重装。个人签名没有 Apple 公证，私钥不随应用分发。
 
 工作台不会用官方 Pro 的二进制更新覆盖自己。`pnpm build` 后也可用仓库中的 `启动阅读工作台.command` 运行相同配置；普通 `pnpm desktop` 使用独立开发文库。要更新这个 fork，先确保 `upstream` 指向 `https://github.com/cynicalight/NeoRead.git`，然后执行：
 

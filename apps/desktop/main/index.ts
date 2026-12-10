@@ -712,7 +712,7 @@ app
         backgroundColor: nativeWindowTone(palette, nativeTheme.shouldUseDarkColors).background,
         webPreferences: {
           preload: join(__dirname, "preload.cjs"),
-          additionalArguments: [startupAppearanceArgument(preferences), ...(app.isPackaged && isolation.workspace ? ["--neoread-personal-build"] : [])],
+          additionalArguments: [startupAppearanceArgument(preferences)],
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,

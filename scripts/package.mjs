@@ -154,7 +154,7 @@ if (process.platform === "darwin" && !process.argv.includes("--dir")) {
   // smaller than the builder's zlib or bzip2 images.
   const dmg = join(
     root,
-    "release",
+    workspace ? "release/workspace" : "release",
     `NeoRead-${app.version}-mac-${process.arch === "x64" ? "intel-x64" : process.arch}.dmg`,
   );
   const compressed = `${dmg}.ulmo.dmg`;

@@ -35,7 +35,7 @@ Quick Tunnel 是无可用性保证的测试服务，每次重建会换地址。�
 
 ## 应用内更新
 
-- 公开下载入口是 [NeoRead fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases)。桌面工作台用 `Workspace` ZIP，Android 用 APK；同签名覆盖安装，无须卸载或清除配对。合仓没有改变已安装版本中的更新地址，下面的应用内检查仍使用原私有渠道，与公开手动下载不同。
+- 公开下载入口是 [NeoRead fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases)。桌面工作台用 DMG，Android 用 APK；同签名覆盖安装，无须卸载或清除配对。合仓没有改变已安装版本中的更新地址，下面的应用内检查仍使用原私有渠道，与公开手动下载不同。
 - Mac 伴侣启动或回到前台时会检查，主窗口也可点「检查更新」。有新版时点「更新到 …」并确认。如果 App 位于「应用程序」且当前账号可替换它，会安装并重新打开；如果不能自动替换，会打开已校验的 DMG。这里更新的是 **NeoRead 伴侣**，不是原来的 NeoRead。
 - 手机可在连接管理入口手动检查应用更新。它只向已配对的 Mac 查版本和下载，不访问 GitHub，也不需要 GitHub 账号。第一次在伴侣内安装时，安卓可能要求允许该 App 安装应用；返回后由系统确认。打开离线文库不需要先检查更新。
 - 这台 Mac 可复用已登录的 `gh`。换 Mac 时可用 `gh auth login`，或者在钥匙串访问中添加通用密码：服务名 `NeoRead Companion GitHub Releases`、账户 `Zjj-Low-Key`、密码为**仅选本仓库、Contents: Read-only** 的细粒度令牌。凭据不进入安装包、仓库或手机，程序不读取系统代理设置。
@@ -95,7 +95,7 @@ Mac 的图形登录会话中运行 `bash scripts/smoke-mac-dashboard.sh` 可检�
 
 ### 发布新版与旧更新渠道
 
-当前桌面工作台和 Android 的源码与公开附件归属 `Zjj-Low-Key/NeoRead` 的个人分支；为同一提交打独立工作台标签，同一个 Release 上传个人签名的工作台 ZIP、原签名 APK 和 SHA-256 校验文件。不要上传用户配置、书库、签名证书私钥或开发工具缓存。
+当前桌面工作台和 Android 的源码与公开附件归属 `Zjj-Low-Key/NeoRead` 的个人分支；为同一提交打 `v<桌面版本>` 标签，同一个 Release 上传工作台 DMG、原签名 APK 和 SHA-256 校验文件。不要上传用户配置、书库、签名证书私钥或开发工具缓存。
 
 下列步骤仅用于维护仍连接旧私有渠道的历史客户端，不是公开 fork 的发布命令：
 1. 同步递增 Mac、安卓及 `package.json` 的版本号，Mac `CFBundleVersion` 与安卓 `versionCode` 使用相同的递增整数；同步更新 lockfile。安装包命名为 `NeoRead-Companion-<版本>-arm64.dmg` 和 `NeoRead-Companion-<版本>-test.apk`，放在同一目录。保留原 APK 签名；本机可用 `ANDROID_USER_HOME="$HOME/Library/Application Support/NeoRead Companion Publisher/android-signing"` 构建。

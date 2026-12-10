@@ -41,7 +41,7 @@ module.exports = {
   forceCodeSigning: true,
   mac: {
     ...base.mac,
-    target: ["dir"],
+    target: ["dmg"],
     sign: (options) => require("./mac-sign.cjs").workspace(options),
   },
 };

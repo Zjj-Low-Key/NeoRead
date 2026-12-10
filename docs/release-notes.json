@@ -2308,8 +2308,8 @@
   ],
   "0.14.3": [
     {
-      "title": "新增 Intel Mac 安装包",
-      "body": "开源版提供 Intel Mac 的 DMG 和应用内更新 ZIP，Apple Silicon 和 Windows 下载保持不变。"
+      "title": "macOS 安装包改为 DMG",
+      "body": "Apple Silicon 用户打开 DMG 后，将 NeoRead 拖入「应用程序」即可安装。侧栏、关于和更新提示统一显示数字版本号。"
     },
     {
       "title": "批注和论文笔记支持粘贴图片",

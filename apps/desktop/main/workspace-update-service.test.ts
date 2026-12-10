@@ -57,11 +57,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows signed notes and build without downloading if the user cancels", async () => {
+it("shows signed notes and the release version without downloading if the user cancels", async () => {
   mocks.message.mockResolvedValue({ response: 1 });
   await service.check();
   expect(mocks.message).toHaveBeenCalledWith(window, expect.objectContaining({
-    message: expect.stringContaining("构建 4"), detail: expect.stringContaining(candidate.notes),
+    message: `NeoRead ${candidate.version} 可用`, detail: expect.stringContaining(candidate.notes),
   }));
   expect(mocks.download).not.toHaveBeenCalled();
   expect(mocks.quitAndInstall).not.toHaveBeenCalled();

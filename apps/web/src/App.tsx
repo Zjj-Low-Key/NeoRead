@@ -110,7 +110,6 @@ const onEmptyLibrary = (target: EventTarget) =>
     '.book-card, .detail-sheet, button, a, input, textarea, select, label, [role="button"], [role="separator"], [role="menu"], [role="dialog"]',
   );
 export function App() {
-  const personalBuild = window.neoreadDesktop?.personalBuild;
   const {
     documents: allDocuments,
     active,
@@ -781,7 +780,7 @@ export function App() {
                   <span>
                     关于{" "}
                     <span className="text-muted-foreground/70">
-                      ({personalBuild ? `个人构建 ${personalBuild}` : version})
+                      ({version})
                     </span>
                   </span>
                 </Button>
@@ -1097,7 +1096,7 @@ export function App() {
             <dl className="space-y-2 text-sm">
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">版本</dt>
-                <dd>{personalBuild ? `${version} · 个人构建 ${personalBuild}` : version}</dd>
+                <dd>{version}</dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">官网</dt>
