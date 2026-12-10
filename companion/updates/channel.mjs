@@ -1,6 +1,6 @@
 import { createPublicKey, verify } from 'node:crypto';
 
-export const repository = 'Zjj-Low-Key/NeoRead-Companion';
+export const repository = 'Zjj-Low-Key/NeoRead';
 export const releaseKey = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEthuh6sUVsHaYhqw49WfmbK86eX027PxSmtxrMFUF9lfWGgYtlwJ1yKzNllOMjxv3oA3xK+lTjTFcKVyOavZJJA==';
 export const manifestName = 'neoread-update.json';
 export const manifestLimit = 8192;

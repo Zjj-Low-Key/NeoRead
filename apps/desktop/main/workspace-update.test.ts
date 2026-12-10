@@ -16,7 +16,6 @@ vi.mock("electron", () => ({ net: { request: native.request } }));
 const signer = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const otherSigner = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const tag = "v0.9.0";
-const token = "ghp_private_token_for_test";
 const blob = "fixture ZIP bytes";
 const candidate: WorkspaceManifest = {
   schema: 1, repository: workspace.update.repository, product: workspace.appId,
@@ -50,9 +49,9 @@ function release(manifest = candidate, id = 42) {
   };
 }
 
-function check(request: Parameters<typeof checkWorkspaceRelease>[0]["request"], currentBuild = 1, credential = async (): Promise<string | undefined> => token) {
+function check(request: Parameters<typeof checkWorkspaceRelease>[0]["request"], currentBuild = 1) {
   return checkWorkspaceRelease({
-    ...target, request, currentBuild, credential, signal: new AbortController().signal,
+    ...target, request, currentBuild, signal: new AbortController().signal,
     verifyManifest: (data, expected) => verifyWorkspaceManifest(data, expected, signer.publicKey),
   });
 }
@@ -98,12 +97,10 @@ it("stops when two published releases reuse a personal build number", async () =
   await expect(check(request)).rejects.toMatchObject({ code: "conflicting_build" });
 });
 
-it("distinguishes missing credentials, missing desktop assets, repo access, and GitHub errors", async () => {
+it("distinguishes missing desktop assets, missing repository and GitHub errors", async () => {
   const request = vi.fn(async () => Response.json([]));
-  await expect(check(request, 1, async () => undefined)).rejects.toMatchObject({ code: "no_auth" });
-  expect(request).not.toHaveBeenCalled();
   await expect(check(request)).rejects.toMatchObject({ code: "not_found" });
-  for (const [status, code] of [[401, "auth_rejected"], [404, "repo_not_found"], [503, "api"]] as const) {
+  for (const [status, code] of [[401, "api"], [404, "repo_not_found"], [503, "api"]] as const) {
     await expect(check(async () => new Response(null, { status }))).rejects.toMatchObject({ code });
   }
   await expect(check(async () => { throw new Error("private request data"); }))
@@ -112,12 +109,12 @@ it("distinguishes missing credentials, missing desktop assets, repo access, and 
     .rejects.toMatchObject({ code: "missing_asset" });
 });
 
-it("sends auth only to the pinned repo's API, not the GitHub asset host", async () => {
+it("checks and downloads from the public release without credentials", async () => {
   const request = vi.fn(async (url: string, init: RequestInit) => {
     expect(init.redirect).toBe("manual");
     expect(init.cache).toBe("no-store");
     expect(init.credentials).toBe("omit");
-    expect(new Headers(init.headers).get("authorization")).toBe(url === cdnURL ? null : `Bearer ${token}`);
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
     if (url === list) return Response.json([release()]);
     if (url === manifestURL) return Response.json(envelope(candidate));
     if (url === zipURL) return Response.redirect(cdnURL);
@@ -147,7 +144,7 @@ it("does not fall back to a different release when the newest signed ZIP is abse
   }
 });
 
-it("returns the native redirect as a response instead of following it with API credentials", async () => {
+it("returns the native redirect for host validation rather than following it", async () => {
   const request = new EventEmitter();
   const followRedirect = vi.fn();
   const abort = vi.fn();
@@ -156,7 +153,7 @@ it("returns the native redirect as a response instead of following it with API c
     followRedirect,
     end: () => request.emit("redirect", 302, "GET", cdnURL),
   }));
-  const response = await requestWorkspaceUpdate(zipURL, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await requestWorkspaceUpdate(zipURL, {});
   expect(response.status).toBe(302);
   expect(response.headers.get("location")).toBe(cdnURL);
   expect(abort).toHaveBeenCalledOnce();

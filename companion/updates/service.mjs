@@ -78,7 +78,7 @@ export function updateService({ root = updatePath(), github = githubReleases(), 
     try {
       const source = await github.latest(AbortSignal.timeout(25_000));
       const manifest = verify(source.envelope);
-      if (source.tag !== `v${manifest.version}`) throw new Error('Release tag mismatch');
+      if (source.tag !== manifest.releaseTag) throw new Error('Release tag mismatch');
       const previous = await record('latest.json');
       if (!previous || manifest.build >= previous.manifest.build) {
         await mkdir(root, { mode: 0o700, recursive: true });
@@ -87,7 +87,7 @@ export function updateService({ root = updatePath(), github = githubReleases(), 
       remote = { ...source, manifest };
       state = 'online';
     } catch (e) {
-      state = e.message === 'credentials' || e.message === 'access' ? e.message : 'unavailable';
+      state = e.message === 'access' ? 'access' : 'unavailable';
       if (state !== 'unavailable') remote = undefined;
     } finally { checkedAt = clock(); }
   }

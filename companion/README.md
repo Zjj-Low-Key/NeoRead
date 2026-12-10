@@ -1,4 +1,4 @@
-# NeoRead 伴侣 0.11.0
+# NeoRead 伴侣 0.11.1
 
 Android 可把 Mac 论文库下载到手机，断网时也能阅读已解析的正文、译文和插图。手机不提供整篇原 PDF、笔记或批注的查看入口；已有笔记和批注不受影响。Mac 是书库的主副本；下载与同步本身不解析论文、不调用模型，也不需要购买服务器。
 
@@ -35,11 +35,10 @@ Quick Tunnel 是无可用性保证的测试服务，每次重建会换地址。�
 
 ## 应用内更新
 
-- 公开下载入口是 [NeoRead fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases)。桌面工作台用 DMG，Android 用 APK；同签名覆盖安装，无须卸载或清除配对。合仓没有改变已安装版本中的更新地址，下面的应用内检查仍使用原私有渠道，与公开手动下载不同。
+- 首次从旧私有渠道迁移，请从[公开 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases) 手动安装新版 Mac 工作台或独立 Mac 伴侣。此后检查更新直接读取公开 Release，不需要 GitHub 账号；Android 仍通过已配对的 Mac 接收已签名的版本清单和 APK。
 - Mac 伴侣启动或回到前台时会检查，主窗口也可点「检查更新」。有新版时点「更新到 …」并确认。如果 App 位于「应用程序」且当前账号可替换它，会安装并重新打开；如果不能自动替换，会打开已校验的 DMG。这里更新的是 **NeoRead 伴侣**，不是原来的 NeoRead。
 - 手机可在连接管理入口手动检查应用更新。它只向已配对的 Mac 查版本和下载，不访问 GitHub，也不需要 GitHub 账号。第一次在伴侣内安装时，安卓可能要求允许该 App 安装应用；返回后由系统确认。打开离线文库不需要先检查更新。
-- 这台 Mac 可复用已登录的 `gh`。换 Mac 时可用 `gh auth login`，或者在钥匙串访问中添加通用密码：服务名 `NeoRead Companion GitHub Releases`、账户 `Zjj-Low-Key`、密码为**仅选本仓库、Contents: Read-only** 的细粒度令牌。凭据不进入安装包、仓库或手机，程序不读取系统代理设置。
-- Mac 直连 GitHub API 和官方附件 CDN；大文件分段下载，遇到断线时重试未收完的部分，并在使用前核验整包。已有签名缓存也可供配对手机使用。无法访问旧渠道时，可从公开 Release 手动下载。
+- Mac 校验发布清单签名和文件的 SHA-256 后才会安装或转交 APK；网络不可达时仍可使用此前核验的缓存。发布凭据和签名私钥只在发布者的 Mac 上使用。
 
 ## 文库与阅读
 
@@ -95,12 +94,7 @@ Mac 的图形登录会话中运行 `bash scripts/smoke-mac-dashboard.sh` 可检�
 
 ### 发布新版与旧更新渠道
 
-当前桌面工作台和 Android 的源码与公开附件归属 `Zjj-Low-Key/NeoRead` 的个人分支；为同一提交打 `v<桌面版本>` 标签，同一个 Release 上传工作台 DMG、原签名 APK 和 SHA-256 校验文件。不要上传用户配置、书库、签名证书私钥或开发工具缓存。
-
-下列步骤仅用于维护仍连接旧私有渠道的历史客户端，不是公开 fork 的发布命令：
-1. 同步递增 Mac、安卓及 `package.json` 的版本号，Mac `CFBundleVersion` 与安卓 `versionCode` 使用相同的递增整数；同步更新 lockfile。安装包命名为 `NeoRead-Companion-<版本>-arm64.dmg` 和 `NeoRead-Companion-<版本>-test.apk`，放在同一目录。保留原 APK 签名；本机可用 `ANDROID_USER_HOME="$HOME/Library/Application Support/NeoRead Companion Publisher/android-signing"` 构建。
-2. 若单独发布到历史渠道，在原 `Zjj-Low-Key/NeoRead-Companion` 检出目录提交对应源码并创建 `v<版本>` 标签。不要在合仓目录运行旧私库的发布脚本。
-3. 在已登录 `gh` 的发布 Mac 上设置 `JAVA_HOME`，运行 `APK_BUILD_TOOLS=/path/to/sdk/build-tools/35.0.0 bash scripts/publish-release.sh <安装包目录> <更新说明文件>`。脚本检查 APK 签名、生成签名清单、上传草稿、核对远端摘要后设为最新版本，最后保留本机缓存。
+两端在 `Zjj-Low-Key/NeoRead` 的 `feature/reading-workspace` 分支维护。普通 push 不发布更新。发版时递增桌面版本和内部更新序号；如修改伴侣，同步递增 Android、独立 Mac 伴侣和 npm 的版本，并保留原签名。完成构建、测试并提交源码后，在仓库根目录运行 `bash companion/scripts/publish-release.sh <安装包目录> <发布说明.txt>`。目录中应有 `NeoRead-<桌面版本>-mac-arm64.dmg`、`NeoRead-Companion-<伴侣版本>-arm64.dmg` 和 `NeoRead-Companion-<伴侣版本>-test.apk`。设置 `JAVA_HOME`、`APK_BUILD_TOOLS`；桌面 App 默认从 `release/workspace/mac-arm64/NeoRead.app` 取。命令推送当前提交和数字版本标签，生成签名清单和更新 ZIP，核验 GitHub 附件摘要后公开 Release。不要上传用户配置、书库、私钥或工具缓存。
 
 发布签名私钥与 Android 密钥库保存在 Mac 的 `~/Library/Application Support/NeoRead Companion Publisher/`，不随源码同步；请做加密备份。不要把这两份密钥传入仓库、CI 日志或安装包。
 

@@ -28,16 +28,14 @@ export interface WorkspaceManifest extends WorkspaceBuild {
 }
 
 const updateMessages = {
-  no_auth: "请先运行 gh auth login，或在钥匙串为 Zjj-Low-Key 添加“NeoRead Companion GitHub Releases”凭据（仅此仓库，Contents 只读）。",
-  auth_rejected: "GitHub 拒绝了身份验证，或当前令牌没有读取私有发布的权限。",
-  repo_not_found: "未找到私有发布仓库，或当前 GitHub 账号无权读取。",
-  not_found: "未找到当前 Mac 架构的个人桌面更新附件。",
-  missing_asset: "个人桌面发布缺少完整的签名清单或更新 ZIP。",
+  repo_not_found: "未找到公开发布仓库，请稍后重试。",
+  not_found: "未找到当前 Mac 架构的桌面更新附件。",
+  missing_asset: "发布缺少完整的签名清单或更新 ZIP。",
   api: "GitHub 返回错误，请稍后手动重试。",
   network: "无法完成 GitHub 请求，请检查网络或代理后重试。",
   redirect: "更新附件不在允许的 GitHub 下载地址，已停止更新。",
   manifest: "更新清单的格式、签名或发布身份无效，已停止更新。",
-  conflicting_build: "私有发布重复使用了个人桌面构建号，已停止更新。",
+  conflicting_build: "多个发布使用了相同的内部更新序号，已停止更新。",
   rollback: "当前已有更高构建等待安装，未替换为旧构建。",
   integrity: "更新 ZIP 的大小或 SHA-256 不匹配，已停止更新。",
   bundle: "更新应用的签名、应用标识、架构或构建号不匹配，已停止更新。",

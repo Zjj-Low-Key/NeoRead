@@ -19,7 +19,7 @@ const [, , tag, bundlePath, outputPath, notesPath, extra] = process.argv;
 const { arch, platform } = process;
 if (!tag || !bundlePath || !outputPath || !notesPath || extra ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(tag))
-  throw new Error("Usage: node scripts/prepare-workspace-release.mjs <private-tag> <NeoRead.app> <new-output-directory> <release-notes.txt>");
+  throw new Error("Usage: node scripts/prepare-workspace-release.mjs <release-tag> <NeoRead.app> <new-output-directory> <release-notes.txt>");
 if (platform !== "darwin" || (arch !== "arm64" && arch !== "x64"))
   throw new Error("Run with native Node.js on the Mac that built the workspace app.");
 const bundle = resolve(bundlePath);

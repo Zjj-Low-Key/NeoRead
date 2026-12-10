@@ -28,6 +28,8 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 
 此分支同时维护桌面工作台和 [Android 伴侣源码](companion/)。从[本 fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases) 下载 `NeoRead-<版本>-mac-arm64.dmg`（打开后将 NeoRead 拖入「应用程序」）或 `NeoRead-Companion-*-test.apk`（Android）。它们不是官方 Pro 安装包。配对后，在手机端同步论文库即可离线打开数学知识和经典论文。
 
+从 0.14.3 开始，桌面「检查更新」免登录读取这个 fork 的公开 Release。旧渠道需先手动安装一次 DMG；以后确认下载并重启即可。普通 push 不会发布更新；维护者通过[本地签名发布命令](companion/README.md#发布新版与旧更新渠道)发布指定数字版本。
+
 构建包含手机连接的桌面工作台：按[伴侣的工具链说明](companion/README.md#从源码构建)准备环境，在 `companion/` 执行 `npm ci && bash scripts/build-embedded-mac.sh`，回到仓库根目录执行 `NEOREAD_PRIVATE_MOBILE_RESOURCES="$PWD/companion/build/embedded-mac" pnpm package:workspace`。Android 构建和 Node 测试均在 `companion/` 运行。
 
 macOS：工作台可独立打开原有的本地文库，不需要安装或运行官方 NeoRead。沿用 `~/Library/Application Support/NeoRead/library-location.json` 指定的位置（默认是同目录的 `library`），不复制 PDF，也不在两个应用之间同步。一个文库同时只允许一个后端写入。首次接管时导入旧工作台的阅读设置、标签页和已预建的标签；设置中仍可移动或导入书库。

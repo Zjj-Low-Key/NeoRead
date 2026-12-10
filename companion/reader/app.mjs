@@ -73,7 +73,7 @@ function updateDialog() {
     install.hidden = !info?.version;
     if (info?.version) status.textContent = `当前 ${info.installed}，可更新到 ${info.version}。` + (info.state === 'cached' ? ' 版本信息来自 Mac 已核验的缓存。' : '');
     else status.textContent = ({ online: `已是最新版本（${info.installed}）。`, cached: 'GitHub 当前不可达，Mac 缓存中没有更高的版本。',
-      credentials: 'Mac 尚未授权读取私有发布，请在 Mac 上检查 GitHub 登录。', access: 'Mac 无权读取私有发布，或仓库还没有正式版本。',
+      access: 'Mac 无法读取公开 Release，请稍后重试。',
       unsupported: '当前 Mac 伴侣尚不支持应用内更新，请先在 Mac 安装新版。' })[info?.state] || '暂时无法检查 GitHub 更新，请稍后重试。';
   }
   install.hidden = true;
@@ -81,7 +81,7 @@ function updateDialog() {
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   const actions = el('div', 'address-actions'); actions.append(close, install);
   dialog.append(title, status, actions); app.append(dialog); dialog.showModal();
-  busy(true); status.textContent = '正在通过 Mac 检查私有发布…';
+  busy(true); status.textContent = '正在通过 Mac 检查公开版本…';
   void native('checkUpdate', { manual: true }).then(result).catch(e => { status.textContent = e.message; }).finally(() => busy(false));
 }
 

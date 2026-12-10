@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
   maxWorkspaceEnvelopeBytes,
   verifyWorkspaceManifest,
@@ -10,14 +8,12 @@ import {
   type WorkspaceManifest,
 } from "./workspace-update-channel";
 
-const run = promisify(execFile);
 const api = `https://api.github.com/repos/${workspaceUpdate.repository}`;
 const assetHosts: Record<string, true> = {
   "release-assets.githubusercontent.com": true,
   "objects.githubusercontent.com": true,
   "github-releases.githubusercontent.com": true,
 };
-const parseCredential = (text: string) => /^[A-Za-z0-9_]{20,512}$/.test(text.trim()) ? text.trim() : undefined;
 
 type Request = (url: string, init: RequestInit) => Promise<Response>;
 interface ReleaseAsset {
@@ -32,30 +28,6 @@ interface Release {
   draft: boolean;
   prerelease: boolean;
   assets: ReleaseAsset[];
-}
-
-async function readCredential(signal: AbortSignal): Promise<string | undefined> {
-  const options = { signal, timeout: 5_000, maxBuffer: 4096, encoding: "utf8" as const };
-  try {
-    // This existing per-repo Keychain item is shared with Companion; signing keys and manifests are not.
-    const auth = await run("/usr/bin/security", [
-      "find-generic-password", "-s", "NeoRead Companion GitHub Releases",
-      "-a", workspaceUpdate.repository.split("/")[0]!, "-w",
-    ], options);
-    const token = parseCredential(auth.stdout);
-    if (token) return token;
-  } catch { /* Keychain is optional; never log credential-helper output. */ }
-  const env: NodeJS.ProcessEnv = { ...process.env, GH_PROMPT_DISABLED: "1" };
-  delete env.GH_DEBUG;
-  for (const cli of ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "gh"]) {
-    signal.throwIfAborted();
-    try {
-      const auth = await run(cli, ["auth", "token", "--hostname", "github.com"], { ...options, env });
-      return parseCredential(auth.stdout);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-    }
-  }
 }
 
 function assetRedirect(response: Response): URL {
@@ -107,31 +79,24 @@ export async function checkWorkspaceRelease({
   currentBuild,
   signal,
   request,
-  credential = readCredential,
   verifyManifest = verifyWorkspaceManifest,
 }: {
   arch: WorkspaceArch;
   currentBuild: number;
   signal: AbortSignal;
   request: Request;
-  credential?: (signal: AbortSignal) => Promise<string | undefined>;
   verifyManifest?: typeof verifyWorkspaceManifest;
 }): Promise<
   { status: "latest" } |
   { status: "available"; manifest: WorkspaceManifest; download: (signal: AbortSignal) => Promise<Response> }
 > {
   const metadataSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-  const token = await credential(metadataSignal);
-  metadataSignal.throwIfAborted();
-  if (!token) throw new WorkspaceUpdateError("no_auth");
-
   async function get(path: string, signal: AbortSignal, asset = false) {
     const init: RequestInit = {
       signal, cache: "no-store", redirect: "manual", credentials: "omit",
     };
     const headers = {
       Accept: asset ? "application/octet-stream" : "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
       "Cache-Control": "no-cache",
     };
@@ -144,13 +109,10 @@ export async function checkWorkspaceRelease({
       }
     };
     let response = await open(`${api}/${path}`, { ...init, headers });
-    let fromApi = true;
     if (isRedirect(response.status)) {
       void response.body?.cancel().catch(() => {});
       if (!asset) throw new WorkspaceUpdateError("redirect");
       const target = assetRedirect(response);
-      fromApi = false;
-      // CDN gets neither the token nor cookies; never follow its redirects.
       response = await open(target.href, { ...init, headers: { "Cache-Control": "no-cache" } });
     }
     if (response.status === 200) return response;
@@ -158,9 +120,6 @@ export async function checkWorkspaceRelease({
     if (isRedirect(response.status) || response.type === "opaqueredirect")
       throw new WorkspaceUpdateError("redirect");
     if (response.status === 404) throw new WorkspaceUpdateError(asset ? "missing_asset" : "repo_not_found");
-    if (fromApi && (response.status === 401 ||
-      (response.status === 403 && response.headers.get("x-ratelimit-remaining") !== "0")))
-      throw new WorkspaceUpdateError("auth_rejected", response.status);
     throw new WorkspaceUpdateError("api", response.status);
   }
 

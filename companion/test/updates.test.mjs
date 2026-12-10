@@ -18,7 +18,7 @@ const verify = value => verifyEnvelope(value, publicKey);
 const android = Buffer.from('synthetic installer bytes');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const asset = (platform, version, bytes = android) => ({ name: assetName(platform, version), size: bytes.length, sha256: sha256(bytes) });
-const m = { schema: 1, version: '0.7.0', build: 13, assets: { mac: asset('mac', '0.7.0'), android: asset('android', '0.7.0') } };
+const m = { schema: 1, releaseTag: 'v0.14.3', version: '0.7.0', build: 13, assets: { mac: asset('mac', '0.7.0'), android: asset('android', '0.7.0') } };
 const wrap = data => {
   const payload = Buffer.from(JSON.stringify(data));
   return { payload: payload.toString('base64'), signature: sign('sha256', payload, privateKey).toString('base64') };
@@ -39,19 +39,18 @@ test('update manifest binds version, exact filenames, sizes and digests to the r
   assert.throws(() => verify(unsafe), /asset/);
 });
 
-test('private GitHub downloads use asset IDs and never send authorization to the CDN', async () => {
-  const token = 'test-service-credential';
+test('public GitHub downloads use asset IDs and require no authorization', async () => {
   const called = [];
   const fake = (statusCode, body, headers = {}) => Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers });
-  const source = githubReleases({ credential: async () => token, transport: async (url, _, headers) => {
+  const source = githubReleases({ transport: async (url, _, headers) => {
     called.push(url.hostname);
     if (url.hostname !== 'api.github.com') {
       assert.equal(headers.Authorization, undefined);
       assert.equal(headers.Range, `bytes=0-${android.length - 1}`);
       return fake(206, android, { 'content-range': `bytes 0-${android.length - 1}/${android.length}` });
     }
-    assert.equal(headers.Authorization, `Bearer ${token}`);
-    if (url.pathname.endsWith('/latest')) return fake(200, JSON.stringify({ tag_name: 'v0.7.0', draft: false, prerelease: false, assets: [
+    assert.equal(headers.Authorization, undefined);
+    if (url.pathname.endsWith('/latest')) return fake(200, JSON.stringify({ tag_name: m.releaseTag, draft: false, prerelease: false, assets: [
       { id: 1, name: manifestName, state: 'uploaded' },
       { id: 2, name: m.assets.android.name, state: 'uploaded', size: android.length, digest: `sha256:${m.assets.android.sha256}` },
     ] }));
@@ -60,7 +59,7 @@ test('private GitHub downloads use asset IDs and never send authorization to the
       fake(302, '', { location: 'https://release-assets.githubusercontent.com/release/test?signature=test' });
   } });
   const release = await source.latest();
-  assert.equal(release.tag, 'v0.7.0');
+  assert.equal(release.tag, m.releaseTag);
   assert.deepEqual(verify(release.envelope), m);
   const response = await release.download(m.assets.android);
   for await (const bytes of response) assert.deepEqual(bytes, android);
@@ -116,7 +115,7 @@ test('a verified installer is downloaded once and remains usable when GitHub is 
   let fetches = 0, calls = 0;
   const service = updateService({ root, verify, github: { async latest() {
     calls++;
-    return { envelope, tag: 'v0.7.0', async download() { fetches++; return Readable.from([android]); } };
+    return { envelope, tag: m.releaseTag, async download() { fetches++; return Readable.from([android]); } };
   } } });
   const [a, b] = await Promise.all([service.acquire('android', m.build), service.acquire('android', m.build)]);
   assert.equal(fetches, 1);
@@ -135,7 +134,7 @@ test('incorrect release tags and corrupted downloads do not enter the verified c
   const root = await directory(t);
   const wrong = updateService({ root, verify, github: { latest: async () => ({ envelope, tag: 'v0.7.1' }) } });
   assert.equal((await wrong.latest()).envelope, null);
-  const bad = updateService({ root, verify, github: { latest: async () => ({ envelope, tag: 'v0.7.0',
+  const bad = updateService({ root, verify, github: { latest: async () => ({ envelope, tag: m.releaseTag,
     download: async () => Readable.from([Buffer.alloc(android.length)]),
   }) } });
   await assert.rejects(bad.acquire('android', m.build), /checksum/);

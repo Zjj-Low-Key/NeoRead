@@ -43,9 +43,8 @@ export function startWorkspaceUpdateService(
     if (!alive()) return;
     record(error.code);
     await dialog.showMessageBox(window, {
-      type: error.code === "no_auth" || error.code === "not_found" ? "info" : "error",
-      message: error.code === "no_auth" ? "未登录 GitHub" :
-        error.code === "not_found" ? "未找到个人桌面更新" : "无法完成个人桌面更新",
+      type: error.code === "not_found" ? "info" : "error",
+      message: error.code === "not_found" ? "未找到桌面更新" : "无法完成桌面更新",
       detail: error.message,
     });
   }
@@ -75,8 +74,8 @@ export function startWorkspaceUpdateService(
     if (!app.isPackaged || process.platform !== "darwin" ||
         (process.arch !== "arm64" && process.arch !== "x64")) {
       await dialog.showMessageBox(window, {
-        message: "当前模式不能检查个人桌面更新",
-        detail: "请在已安装的个人版 NeoRead for macOS 中检查。",
+        message: "当前模式不能检查桌面更新",
+        detail: "请在已安装的 NeoRead for macOS 中检查。",
       });
       return;
     }
@@ -89,7 +88,7 @@ export function startWorkspaceUpdateService(
       });
       if (!alive()) return;
       if (result.status === "latest") {
-        await dialog.showMessageBox(window, { message: "当前已是最新个人桌面版", detail: current });
+        await dialog.showMessageBox(window, { message: "当前已是最新版本", detail: current });
         return;
       }
       const { manifest } = result;

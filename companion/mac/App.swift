@@ -209,7 +209,7 @@ struct Event: Decodable {
             dashboard.update.title = "检查更新"
             switch event.updateState {
             case "online": dashboard.updateStatus.stringValue = "已是最新版本"
-            case "credentials", "access": dashboard.updateStatus.stringValue = "Mac 未授权读取私有发布，请检查 GitHub 登录。"
+            case "access": dashboard.updateStatus.stringValue = "暂时无法读取公开 Release，请稍后重试。"
             default: dashboard.updateStatus.stringValue = "暂时无法检查 GitHub 更新；阅读不受影响。"
             }
         }

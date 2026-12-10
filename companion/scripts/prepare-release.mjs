@@ -13,6 +13,7 @@ const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url
 const gradle = await readFile(new URL('../android/build.gradle', import.meta.url), 'utf8');
 const plist = await readFile(new URL('../mac/Info.plist', import.meta.url), 'utf8');
 const version = pkg.version, build = Number(gradle.match(/\bversionCode\s+(\d+)/)?.[1]);
+const releaseTag = `v${JSON.parse(await readFile(new URL('../../apps/desktop/package.json', import.meta.url), 'utf8')).version}`;
 if (gradle.match(/\bversionName\s+'([^']+)'/)?.[1] !== version ||
     plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1] !== version ||
     plist.match(/<key>CFBundleVersion<\/key>\s*<string>(\d+)<\/string>/)?.[1] !== String(build)) {
@@ -34,7 +35,7 @@ if (command === 'sign') {
   const keyInfo = await lstat(keyPath);
   if (!keyInfo.isFile() || (keyInfo.mode & 0o077) !== 0) throw new Error('The local signing key must be a private, owner-only file');
   const key = createPrivateKey(await readFile(keyPath));
-  const payload = Buffer.from(JSON.stringify({ schema: 1, version, build, assets }));
+  const payload = Buffer.from(JSON.stringify({ schema: 1, releaseTag, version, build, assets }));
   const envelope = { payload: payload.toString('base64'), signature: sign('sha256', payload, key).toString('base64') };
   verifyEnvelope(envelope);
   await writeFile(target, JSON.stringify(envelope) + '\n', { flag: 'wx', mode: 0o600 });
@@ -42,7 +43,7 @@ if (command === 'sign') {
 } else {
   const envelope = JSON.parse(await readFile(target, 'utf8'));
   const manifest = verifyEnvelope(envelope);
-  if (manifest.version !== version || manifest.build !== build) throw new Error('Manifest does not match this checkout');
+  if (manifest.releaseTag !== releaseTag || manifest.version !== version || manifest.build !== build) throw new Error('Manifest does not match this checkout');
   for (const platform of platforms) {
     const actual = await fileMetadata(platform), expected = manifest.assets[platform];
     if (actual.sha256 !== expected.sha256 || actual.size !== expected.size) throw new Error(`Signed metadata does not match ${platform} installer`);
