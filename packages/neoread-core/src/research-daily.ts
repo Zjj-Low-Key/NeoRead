@@ -131,6 +131,7 @@ export interface StudyDesktop {
   media(ref: string): Promise<string | null>;
   importArchive(): Promise<Record<StudyKind, number> | null>;
   promptTemplate(kind: StudyKind): Promise<string>;
+  savePrompt(kind: StudyKind, value: string | null): Promise<string>;
   saveSchedule(schedule: ResearchSchedule): Promise<void>;
   generate(kind: StudyKind): Promise<void>;
   cancel(kind: StudyKind): Promise<void>;

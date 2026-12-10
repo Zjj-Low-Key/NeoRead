@@ -27,7 +27,8 @@
 .study-prose .katex-display { max-width: 100%; overflow-x: auto; padding: .8rem .55rem; margin: 1rem 0; border-radius: .5rem; background: var(--muted); }
 .study-prose blockquote { border-inline-start: 3px solid var(--primary); background: var(--muted); padding: .25rem .8rem; }
 .research-figure { display: grid; gap: .55rem; min-width: 0; margin: .4rem 0; }
-.research-figure img { display: block; margin: auto; max-width: 100%; max-height: 32rem; object-fit: contain; }
+.research-figure > span, .research-figure img { display: block; width: 100%; }
+.research-figure img { height: auto; }
 .research-figure > span:empty { display: block; min-height: 1px; }
 .research-figure figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; font-size: .86rem; line-height: 1.6; color: var(--muted-foreground); }
 .research-figure figcaption strong { color: var(--foreground); margin-inline-end: .55rem; }
@@ -45,7 +46,7 @@
 .study-header > :first-child, .study-toolbar { flex-wrap: nowrap; white-space: nowrap; }
 .study-header > :first-child { flex: none; }
 .study-toolbar { flex: 1 0 auto; }
-.study-toolbar .search-input { flex: 1 1 clamp(8rem, 18vw, 12rem); max-width: 25rem; min-width: 8rem; }
+.study-toolbar .search-input { flex: 0 1 clamp(7rem, 13vw, 10rem); min-width: 6rem; }
 .study-body { flex: 1; min-height: 0; display: flex; position: relative; container-type: inline-size; }
 .study-toc { display: flex; gap: 0.15rem; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 0.55rem; padding: 0.35rem; }
 .study-catalog, .study-search-results { display: grid; gap: 0.9rem; min-width: 0; }
@@ -86,6 +87,7 @@
 .study-tile:has(.study-tile-art img) .research-tags span { background: #0008; color: white; }
 .study-diagram { margin: 0 0 0.5rem; min-width: 0; }
 .study-diagram svg { display: block; width: 100%; max-height: 18rem; color: var(--foreground); font-size: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 0.6rem; }
+.study-custom-art img { display: block; width: 100%; height: auto; }
 .study-diagram-caption { display: block; padding-top: 0.4rem; color: var(--muted-foreground); font-size: 0.78rem; line-height: 1.4; }
 .study-grid .study-diagram-caption { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .study-grid .study-tile:has(.study-diagram) .study-tile-summary { -webkit-line-clamp: 3; }

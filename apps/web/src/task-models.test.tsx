@@ -107,9 +107,30 @@ it("returns translation to automatic selection", async () => {
   config.translationModels = { claude: "fable" };
   useReaderStore.setState({ aiConfig: config });
   await act(async () => root.render(<TaskModels disabled={false} />));
-  await choose("翻译模型", "Sonnet");
+  await choose("翻译模型", "自动推荐（Sonnet）");
   expect(config.translationModels).toEqual({ claude: "" });
 });
+it("shows the last automatic study recommendation on reopen without pinning it", async () => {
+  const daily = {} as StudyDesktop;
+  const overview = { schedule: { agent: "codex" }, connections: {} } as StudyOverview;
+  const render = (key: number) => root.render(<TaskModels key={key} daily={daily} dailyOverview={overview} disabled={false} />);
+  const sol = { ...models[1], id: "gpt-6.2-sol" };
+  vi.mocked(api.agentModels).mockResolvedValue([sol]);
+  await act(async () => render(0));
+  let finish!: (list: AgentModel[]) => void;
+  const pending = new Promise<AgentModel[]>(resolve => { finish = resolve; });
+  vi.mocked(api.agentModels).mockReturnValue(pending);
+  await act(async () => render(1));
+  const value = () => trigger("数学知识模型").querySelector('[data-slot="select-value"]')?.textContent;
+  expect(value()).toBe("自动推荐（GPT-6.2-Sol）");
+  await act(async () => finish([{ ...sol, id: "gpt-6.3-sol" }]));
+  expect(value()).toBe("自动推荐（GPT-6.3-Sol）");
+  expect(api.saveAIConfig).not.toHaveBeenCalled();
+  await choose("数学知识模型", "GPT-6.3-Sol");
+  expect(config.researchModels?.codex).toBe("gpt-6.3-sol");
+  expect(value()).toBe("GPT-6.3-Sol");
+});
+
 it("configures translation and report independently of the question-answering Agent", async () => {
   const saveSchedule = vi.fn(async () => {});
   const bridge = { saveSchedule } as unknown as StudyDesktop;

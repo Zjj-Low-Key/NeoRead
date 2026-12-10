@@ -49,7 +49,7 @@ export class ResearchArchive {
     this.migrateEditions();
     // Older SVD notes predate stored diagrams. Persist their existing illustration for offline readers too.
     for (const row of this.db.prepare(`SELECT id, json_extract(data,'$.title') AS title FROM study_notes
-      WHERE kind='math' AND date='2026-12-09' AND json_extract(data,'$.diagram') IS NULL`).all()) {
+      WHERE kind='math' AND date='2026-12-09' AND json_type(data,'$.diagram') IS NULL`).all()) {
       const diagram = studyDiagram(undefined, String(row.title), "2026-12-09");
       if (diagram) this.db.prepare(`UPDATE study_notes SET data=json_set(data,'$.diagram',json(?))
         WHERE kind='math' AND date='2026-12-09' AND id=?`).run(JSON.stringify(diagram), row.id);
@@ -97,13 +97,24 @@ export class ResearchArchive {
     this.db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, JSON.stringify(value));
   }
 
+  prompt(kind: StudyKind): string | undefined {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key=?").get(`prompt:${kind}`);
+    return row ? JSON.parse(String(row.value)) : undefined;
+  }
+
+  setPrompt(kind: StudyKind, value: string | null) {
+    const key = `prompt:${kind}`;
+    if (value === null) this.db.prepare("DELETE FROM settings WHERE key=?").run(key);
+    else this.db.prepare("INSERT OR REPLACE INTO settings VALUES (?,?)").run(key, JSON.stringify(value));
+  }
+
   entries(): StudyOverview["entries"] {
     const entries: StudyOverview["entries"] = { math: [], classic: [] };
     for (const row of this.db.prepare(`SELECT kind,date,id,json_extract(data,'$.title') AS title,json_extract(data,'$.en') AS en,
       json_extract(data,'$.authors') AS authors,json_extract(data,'$.summary') AS summary,json_extract(data,'$.tags') AS tags
       ,coalesce(json_extract(data,'$.cover.src'), (SELECT json_extract(value,'$.src') FROM json_each(data,'$.media')
         WHERE json_extract(value,'$.type')='figure' AND json_type(value,'$.src')='text' LIMIT 1)) AS coverSource
-      ,CASE WHEN json_type(data,'$.diagram') = 'object' THEN json_extract(data,'$.diagram') END AS diagram
+      ,CASE WHEN json_type(data,'$.diagram') IS NOT NULL THEN json_quote(json_extract(data,'$.diagram')) END AS diagram
       FROM study_notes ORDER BY date DESC, position, id`).iterate()) {
       const { kind, tags, diagram, ...entry } = row as unknown as Omit<StudyEntry, "tags" | "diagram"> & { kind: StudyKind; tags: string | null; diagram: string | null };
       entries[kind].push({ ...entry, tags: tags ? JSON.parse(tags) : [], diagram: studyDiagram(diagram ? JSON.parse(diagram) : undefined, entry.title, entry.date) });

@@ -151,6 +151,7 @@ export function ACPTaskOptions({ agent, bridge, connection, disabled, task, labe
 
 export function ResearchPromptSettings({ bridge }: { bridge: StudyDesktop }) {
   const [prompt, setPrompt] = useState("");
+  const [saved, setSaved] = useState("");
   const [open, setOpen] = useState<StudyKind>();
   const [copied, setCopied] = useState(false);
   const [pending, setPending] = useState(false);
@@ -166,13 +167,26 @@ export function ResearchPromptSettings({ bridge }: { bridge: StudyDesktop }) {
       {open && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act(async () => {
         await navigator.clipboard.writeText(prompt); setCopied(true);
       })}>{copied ? "已复制" : "复制提示词"}</Button>}
-      {(["math", "classic"] as const).map(kind => <Button key={kind} size="sm" variant="outline" disabled={pending} aria-expanded={open === kind} onClick={() => {
+      {studyKinds.map(kind => <Button key={kind} size="sm" variant="outline" disabled={pending || prompt !== saved} aria-expanded={open === kind} onClick={() => {
         setCopied(false);
         if (open === kind) setOpen(undefined);
-        else void act(async () => { setPrompt(await bridge.promptTemplate(kind)); setOpen(kind); });
-      }}>{open === kind ? "收起提示词" : `查看${studyLabels[kind]}提示词`}</Button>)}
+        else void act(async () => { const text = await bridge.promptTemplate(kind); setPrompt(text); setSaved(text); setOpen(kind); });
+      }}>{open === kind ? "收起提示词" : `编辑${studyLabels[kind]}提示词`}</Button>)}
     </div>
     {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
-    {open && <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border p-3 text-xs leading-5">{prompt}</pre>}
+    {open && <div className="mt-2 space-y-2">
+      <textarea aria-label={`${studyLabels[open]}生成提示词`} rows={14} maxLength={32000} disabled={pending} value={prompt} onChange={e => { setPrompt(e.target.value); setCopied(false); }}
+        className="w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6" />
+      <div className="settings-agent-actions">
+        <Button size="sm" disabled={pending || !prompt.trim() || prompt === saved} onClick={() => void act(async () => {
+          const text = await bridge.savePrompt(open, prompt); setSaved(text); setPrompt(text);
+        })}>保存提示词</Button>
+        <Button size="sm" variant="ghost" disabled={pending || prompt === saved} onClick={() => setPrompt(saved)}>撤销编辑</Button>
+        <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act(async () => {
+          const text = await bridge.savePrompt(open, null); setSaved(text); setPrompt(text); setCopied(false);
+        })}>恢复默认</Button>
+      </div>
+      <p className="text-xs text-muted-foreground" role="status">{prompt !== saved ? "有未保存的修改" : "当前生效的提示词"} · 影响下一次手动或定时生成，不改写已有笔记。</p>
+    </div>}
   </div>;
 }

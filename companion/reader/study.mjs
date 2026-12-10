@@ -1,35 +1,12 @@
 import { button, el, header } from './ui.mjs';
 import { formatMarkdown } from './reflow.mjs';
+import { studySvg } from '../../packages/neoread-core/src/study-svg.ts';
 
 function diagram(d) {
   const figure = el('figure'), caption = el('figcaption', '', `教学示意 · ${d.caption}`);
-  if (d.kind === 'flow') {
-    const list = el('ol', 'study-steps');
-    for (const step of d.steps) list.append(el('li', '', step));
-    figure.append(list);
-  } else {
-    const ns = 'http://www.w3.org/2000/svg';
-    const node = (name, attrs) => { const n = document.createElementNS(ns, name); for (const [k,v] of Object.entries(attrs)) n.setAttribute(k,v); return n; };
-    const svg = node('svg', {viewBox:'0 0 320 160', role:'img', 'aria-label':d.label});
-    const pts = d.points, proj = d.kind === 'projection';
-    const unit = proj && d.direction.map(v => v / Math.hypot(...d.direction));
-    const foot = ([x,y]) => unit.map(v => v * (unit[0]*x + unit[1]*y));
-    const all = proj ? [...pts,...pts.map(foot)] : pts;
-    const axis = i => { const a = all.map(p=>p[i]); return [Math.min(...a),Math.max(...a)]; };
-    const [xl,xr]=axis(0), [yb,yt]=axis(1); const sx=280/(xr-xl || 1), sy=124/(yt-yb || 1);
-    const xy = ([x,y]) => [160+(x-(xl+xr)/2)*(proj?Math.min(sx,sy):sx),80-(y-(yb+yt)/2)*(proj?Math.min(sx,sy):sy)];
-    const line = (a,b,dash) => svg.append(node('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:'currentColor','stroke-dasharray':dash || 'none'}));
-    if (proj) {
-      const feet=pts.map(foot).sort((a,b)=>(a[0]-b[0])*unit[0]+(a[1]-b[1])*unit[1]);
-      line(xy(feet[0]),xy(feet.at(-1)));
-      for (const p of pts) {const [cx,cy]=xy(p);line([cx,cy],xy(foot(p)),'3 3');svg.append(node('circle',{cx,cy,r:3,fill:'currentColor'}));}
-    } else {
-      line([20,18],[20,142]);line([20,142],[300,142]);
-      svg.append(node('polyline',{points:pts.map(p=>xy(p).join(',')).join(' '),fill:'none',stroke:'currentColor','stroke-width':2}));
-    }
-    figure.append(el('strong','',d.label),svg);
-  }
-  figure.append(caption); return figure;
+  if (d.kind === 'custom_svg') figure.className = 'study-custom-art';
+  figure.append(studySvg(d), caption);
+  return figure;
 }
 function figure(m) {
   const f = el('figure');

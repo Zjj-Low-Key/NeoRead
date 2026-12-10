@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, BookOpenText, CalendarDays, ChevronLeft, ChevronRight, LayoutGrid, List, MessageCircle, PanelLeft, Sigma } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BookOpenText, CalendarDays, ChevronLeft, ChevronRight, Download, LayoutGrid, List, MessageCircle, PanelLeft, Sigma } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@neoread/ui/components/dropdown-menu";
+import { exportCancelled } from "../download";
+import { exportStudy } from "./study-export";
 import { studyAgent, studyLabels, type ResearchItem, type ResearchMedia, type StudyDesktop, type StudyEntry, type StudyKind, type StudyRun } from "../../../../packages/neoread-core/src/research-daily";
 import { MessageMarkdown } from "../chat/MessageMarkdown";
 import { openExternalLink } from "../reading-links";
@@ -53,7 +56,7 @@ function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; b
     <p className="text-sm text-muted-foreground">{[note.authors, note.institution, note.source, note.published].filter(Boolean).join(" · ")}</p>
     {note.summary && <p className="leading-relaxed">{note.summary}</p>}
     </header>
-    {!note.cover?.src && note.diagram && <StudyDiagramFigure diagram={note.diagram} />}
+    {note.diagram && (note.diagram.kind === "custom_svg" || !note.cover?.src) && <StudyDiagramFigure diagram={note.diagram} />}
     <div className="research-controls">
       {note.documentId && <Button size="sm" variant="outline" onClick={() => openPaper(note.documentId!)}><BookOpenText />阅读库中原文</Button>}
       {[["原始资料", note.url], ["代码", note.code], ["项目页", note.project]].map(([label, raw]) => {
@@ -96,21 +99,24 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
   const [read, setRead] = useState<{ key: string; note?: ResearchItem | null; error?: string }>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const activeExport = useRef<AbortController | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const date = chosen?.date || overview?.today || "";
   const entries = overview?.entries[kind] ?? empty;
   const dateEntries = useMemo(() => entries.filter(entry => entry.date === date), [entries, date]);
   const current = dateEntries.find(entry => entry.id === chosen?.id) ?? dateEntries[0];
   const id = !catalog ? current?.id : undefined;
-  const noteKey = `${date}/${id ?? ""}`;
+  const noteKey = `${kind}/${date}/${id ?? ""}`;
   useEffect(() => {
     if (!id) return;
     let live = true;
-    void bridge.note(kind, { date, id }).then(note => { if (live) setRead({ key: `${date}/${id}`, note }); }, error => {
-      if (live) setRead({ key: `${date}/${id}`, error: error.message });
+    void bridge.note(kind, { date, id }).then(note => { if (live) setRead({ key: noteKey, note }); }, error => {
+      if (live) setRead({ key: noteKey, error: error.message });
     });
     return () => { live = false; };
-  }, [bridge, kind, date, id]);
+  }, [bridge, kind, date, id, noteKey]);
+  useEffect(() => () => activeExport.current?.abort(), [noteKey]);
   useEffect(() => { scroll.current?.scrollTo?.(0, 0); }, [catalog, date, id]);
   const matches = useMemo(() => {
     const terms = query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -127,6 +133,21 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
   }
   const choose = (entry: { date: string; id?: string }) => { setChosen(entry); setCatalog(false); setQuery(""); };
   const action = async (operation: () => Promise<unknown>) => { setError(""); try { await operation(); } catch (e) { setError((e as Error).message); } };
+  const note = id && read?.key === noteKey ? read.note : null;
+  const saveNote = async (format: "markdown" | "pdf") => {
+    if (!note || activeExport.current) return;
+    const controller = new AbortController();
+    activeExport.current = controller;
+    const diagram = scroll.current?.querySelector<SVGSVGElement>(".research-article .study-diagram svg") ?? null;
+    setExporting(true); setError("");
+    try {
+      await exportStudy(note, date, format, bridge, diagram, controller.signal);
+    } catch (e) {
+      if (!exportCancelled(e, controller.signal)) setError(`未能导出：${(e as Error).message}`);
+    } finally {
+      activeExport.current = null; setExporting(false);
+    }
+  };
   const run = overview?.lastRuns[kind];
   const schedule = overview?.schedule;
   const writer = schedule && studyAgent(schedule, kind);
@@ -142,7 +163,7 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
         <input className="research-select" type="date" aria-label="研习日期" value={date} max={overview?.today} onChange={e => e.target.value && choose({ date: e.target.value })} />
         <Button size="icon-sm" variant="ghost" aria-label="下一有内容的日期" disabled={!next} onClick={() => next && choose({ date: next })}><ChevronRight /></Button>
         <Button size="sm" variant="ghost" onClick={() => { setChosen(undefined); setCatalog(false); setQuery(""); }}><CalendarDays />今天</Button>
-        <SearchInput icon aria-label="搜索往期笔记" placeholder="搜索标题、作者、主题…" value={query} onChange={e => setQuery(e.target.value)} onClear={() => setQuery("")} />
+        <SearchInput icon aria-label="搜索往期笔记" placeholder="搜索往期…" value={query} onChange={e => setQuery(e.target.value)} onClear={() => setQuery("")} />
         {catalog && <div className="study-view-toggle" role="group" aria-label="浏览方式">
           <Button size="icon-sm" variant={view === "list" ? "secondary" : "ghost"} aria-label="列表" aria-pressed={view === "list"} onClick={() => { setView("list"); localStorage.setItem(`neoread.study-view.${kind}`, "list"); }}><List /></Button>
           <Button size="icon-sm" variant={view === "grid" ? "secondary" : "ghost"} aria-label="卡片" aria-pressed={view === "grid"} onClick={() => { setView("grid"); localStorage.setItem(`neoread.study-view.${kind}`, "grid"); }}><LayoutGrid /></Button>
@@ -151,6 +172,15 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
           ? <Button size="sm" variant="outline" onClick={() => void action(() => bridge.cancel(kind))}>停止生成</Button>
           : <Button size="sm" variant="outline" disabled={!writer || !!overview.active || entries.some(entry => entry.date === overview.today)} onClick={() => void action(() => bridge.generate(kind))}>生成今天</Button>)}
         <Button size="sm" variant={catalog ? "secondary" : "outline"} aria-pressed={catalog} onClick={() => { setCatalog(!catalog); setQuery(""); }}>{catalog ? <ArrowLeft /> : <LayoutGrid />}{catalog ? "返回阅读" : "总览"}</Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger disabled={!note || exporting} render={<Button size="sm" variant="outline" />}>
+            <Download />{exporting ? "导出中…" : "导出"}
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-32">
+            <DropdownMenuItem onClick={() => void saveNote("markdown")}>Markdown (.md)</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void saveNote("pdf")}>PDF (.pdf)</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Button size="sm" variant={assistant ? "secondary" : "outline"} aria-expanded={assistant} onClick={() => setAssistant(!assistant)}><MessageCircle />问 Agent</Button>
       </div>
     </header>

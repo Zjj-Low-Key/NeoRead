@@ -224,6 +224,9 @@ dialog::backdrop { background:#152d2155; }
 .study-stage { display:block; margin-top:2em; color:var(--accent); }
 .study-reading figure { margin:1em 0; padding:12px; background:var(--solid); border:1px solid var(--soft); border-radius:16px; }
 .study-reading img,.study-reading svg { display:block; max-width:100%; height:auto; margin:auto; }
+.study-reading figure img { width:100%; }
+.study-reading figure.study-custom-art { padding:0; border:0; background:none; }
+.study-reading .study-custom-art img { width:100%; }
 .study-reading .katex-display,.study-table,.study-body pre,.study-body table { display:block; overflow-x:auto; }
 .study-reading td,.study-reading th { padding:4px 8px; border-bottom:1px solid var(--soft); text-align:start; }
 .study-steps { padding-inline-start:1.6em; color:var(--accent); }

@@ -1,0 +1,173 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "NeoRead study diagram",
+  "oneOf": [
+    { "type": "null" },
+    {
+      "type": "object",
+      "required": ["kind", "caption", "label", "points", "direction"],
+      "properties": {
+        "kind": { "const": "projection" },
+        "caption": { "$ref": "#/definitions/caption" },
+        "label": { "$ref": "#/definitions/text" },
+        "points": { "$ref": "#/definitions/points" },
+        "direction": { "$ref": "#/definitions/point" },
+        "xLabel": { "$ref": "#/definitions/text" },
+        "yLabel": { "$ref": "#/definitions/text" },
+        "pointLabels": { "$ref": "#/definitions/labels" }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["kind", "caption", "label", "points"],
+      "properties": {
+        "kind": { "const": "curve" },
+        "caption": { "$ref": "#/definitions/caption" },
+        "label": { "$ref": "#/definitions/text" },
+        "points": { "$ref": "#/definitions/points" },
+        "xLabel": { "$ref": "#/definitions/text" },
+        "yLabel": { "$ref": "#/definitions/text" },
+        "highlights": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["x", "label"],
+            "properties": {
+              "x": { "$ref": "#/definitions/number" },
+              "label": { "$ref": "#/definitions/text" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["kind", "left", "right", "opLabel", "caption"],
+      "properties": {
+        "kind": { "const": "matrix_transform" },
+        "left": { "$ref": "#/definitions/panel" },
+        "right": { "$ref": "#/definitions/panel" },
+        "opLabel": { "$ref": "#/definitions/title" },
+        "caption": { "$ref": "#/definitions/caption" }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "leftTitle",
+        "rightTitle",
+        "nodes",
+        "leftEdges",
+        "rightEdges",
+        "caption"
+      ],
+      "properties": {
+        "kind": { "const": "coupling_graph" },
+        "leftTitle": { "$ref": "#/definitions/title" },
+        "rightTitle": { "$ref": "#/definitions/title" },
+        "nodes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "role", "col", "order"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "label": { "$ref": "#/definitions/text" },
+              "role": { "enum": ["primary", "eliminated"] },
+              "col": { "enum": [0, 1] },
+              "order": { "type": "integer", "minimum": 0, "maximum": 3 }
+            }
+          }
+        },
+        "leftEdges": { "$ref": "#/definitions/edges" },
+        "rightEdges": { "$ref": "#/definitions/edges" },
+        "caption": { "$ref": "#/definitions/caption" }
+      }
+    }
+  ],
+  "definitions": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16,
+      "pattern": "^(?!.*[<>\\r\\n])(?=.*\\S).+$"
+    },
+    "caption": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^(?!.*[<>\\r\\n])(?=.*\\S).+$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^(?!.*[<>\\r\\n])(?=.*\\S).+$"
+    },
+    "number": { "type": "number", "minimum": -10000, "maximum": 10000 },
+    "point": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/definitions/number" }
+    },
+    "points": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 16,
+      "items": { "$ref": "#/definitions/point" }
+    },
+    "labels": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/definitions/text" }
+    },
+    "dimension": { "type": "integer", "minimum": 2, "maximum": 8 },
+    "index": { "type": "integer", "minimum": 0, "maximum": 8 },
+    "panel": {
+      "type": "object",
+      "required": ["title", "rows", "cols", "blocks"],
+      "properties": {
+        "title": { "$ref": "#/definitions/title" },
+        "rows": { "$ref": "#/definitions/dimension" },
+        "cols": { "$ref": "#/definitions/dimension" },
+        "rowLabels": { "$ref": "#/definitions/labels" },
+        "colLabels": { "$ref": "#/definitions/labels" },
+        "blocks": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["r0", "r1", "c0", "c1", "label", "role"],
+            "properties": {
+              "r0": { "$ref": "#/definitions/index" },
+              "r1": { "$ref": "#/definitions/index" },
+              "c0": { "$ref": "#/definitions/index" },
+              "c1": { "$ref": "#/definitions/index" },
+              "label": { "$ref": "#/definitions/text" },
+              "role": { "enum": ["primary", "eliminated", "coupling", "zero"] }
+            }
+          }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 28,
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "role"],
+        "properties": {
+          "from": { "$ref": "#/definitions/text" },
+          "to": { "$ref": "#/definitions/text" },
+          "role": { "enum": ["observation", "induced"] },
+          "label": { "$ref": "#/definitions/text" }
+        }
+      }
+    }
+  }
+}

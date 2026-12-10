@@ -221,10 +221,23 @@ async function processPages() {
         canvas.height - y,
         Math.ceil(b.height * canvas.height) + 6,
       );
-      const crop = createCanvas(width, height);
-      crop
-        .getContext("2d")
-        .drawImage(canvas, x, y, width, height, 0, 0, width, height);
+      // Render small figures directly from the PDF, not enlarged analysis pixels.
+      const zoom = /^(?:image|chart|table)$/.test(block.label)
+        ? Math.max(1, Math.min(1600 / width, 6, Math.sqrt(3_000_000 / (width * height)), 8192 / height))
+        : 1;
+      const crop = createCanvas(Math.ceil(width * zoom), Math.ceil(height * zoom));
+      const target = crop.getContext("2d");
+      if (zoom > 1) {
+        await page.render({
+          canvas: crop as unknown as HTMLCanvasElement,
+          canvasContext: target as unknown as CanvasRenderingContext2D,
+          viewport: page.getViewport({ scale: scale * zoom }),
+          transform: [1, 0, 0, 1, -x * zoom, -y * zoom],
+          background: "white",
+        }).promise;
+      } else {
+        target.drawImage(canvas, x, y, width, height, 0, 0, width, height);
+      }
       block.image = `assets/${block.id}.png`;
       await writeFile(join(output, block.image), crop.toBuffer("image/png"), {
         mode: 0o600,

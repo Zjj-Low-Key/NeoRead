@@ -1,7 +1,6 @@
 import { app, dialog, ipcMain, net, powerMonitor, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { resolve, join } from "node:path";
 import { isResearchACPAgent, isStudyKind, researchACPExecutables } from "../../../../packages/neoread-core/src/research-daily";
-import { workflow } from "./editorial/editor.mjs";
 import { ResearchService, studyKind } from "./service";
 import { ScholarBrowser } from "./scholar";
 
@@ -43,7 +42,8 @@ export function registerResearchDesktop(
     });
     return result.canceled ? null : service.importArchive(result.filePaths[0]);
   });
-  handle("study-prompt", (_window, kind) => workflow[studyKind(kind)]);
+  handle("study-prompt", (_window, kind) => service.prompt(studyKind(kind)));
+  handle("study-save-prompt", (_window, kind, value) => service.savePrompt(studyKind(kind), value));
   handle("study-schedule", (_window, value) => service.saveSchedule(value));
   handle("study-generate", (_window, kind) => service.generate(studyKind(kind)));
   handle("study-cancel", (_window, kind) => service.cancel(studyKind(kind)));

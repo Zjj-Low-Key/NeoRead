@@ -2,7 +2,7 @@ import { isResearchACPAgent, isResearchAgent, isStudyKind, researchACPExecutable
 import { agentPath, ResearchAgentError, withResearchACP } from "./acp";
 import type { StudyAgentProfiles, StudyAgentTask } from "../../../../packages/neoread-core/src/research-daily";
 import { ResearchArchive, validResearchDate } from "./archive";
-import { tutor } from "./editorial/editor.mjs";
+import { tutor, workflow } from "./editorial/editor.mjs";
 import { generateStudyNote } from "./generate";
 import { researchDay, researchDeadline, validSchedule } from "./schedule";
 
@@ -240,6 +240,14 @@ export class ResearchService {
   }
   cancelAnswer(requestId: unknown) { if (typeof requestId === "string") this.answers.get(requestId)?.abort(); }
 
+  prompt(kind: StudyKind) { return this.archive.prompt(kind) ?? workflow[kind]; }
+  savePrompt(kind: StudyKind, value: unknown) {
+    if (value !== null && (typeof value !== "string" || !value.trim() || value.length > 32000))
+      throw new Error("提示词不能为空，且不能超过 32000 个字符。");
+    this.archive.setPrompt(kind, value === null || value.trim() === workflow[kind] ? null : value.trim());
+    return this.prompt(kind);
+  }
+
   hiddenModels() { return this.hidden; }
   setHiddenModel(agent: unknown, model: unknown, hide: unknown) {
     if (!isResearchAgent(agent) || typeof model !== "string" || !model.trim() || model.length > 512 || typeof hide !== "boolean")
@@ -294,7 +302,7 @@ export class ResearchService {
       this.record(kind, { ...state, phase }); this.changed();
     };
     try {
-      const { note, images } = await generateStudyNote({ kind, date, library: this.backend, pending: this.pendingClassic,
+      const { note, images } = await generateStudyNote({ kind, date, instructions: this.prompt(kind), library: this.backend, pending: this.pendingClassic,
         imported: paper => { this.archive.setting("pendingClassic", paper); this.pendingClassic = paper; },
         recent: this.archive.references(kind), signal, request: this.request,
         update, write: prompt => this.requestText(agent, signal, prompt, kind) });

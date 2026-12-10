@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("neoreadDesktop", {
     media: ref => proxyRequest("neoread:study-media", ref),
     importArchive: () => proxyRequest("neoread:study-import"),
     promptTemplate: kind => proxyRequest("neoread:study-prompt", kind),
+    savePrompt: (kind, value) => proxyRequest("neoread:study-save-prompt", kind, value),
     saveSchedule: schedule => proxyRequest("neoread:study-schedule", schedule),
     generate: kind => proxyRequest("neoread:study-generate", kind),
     cancel: kind => proxyRequest("neoread:study-cancel", kind),

@@ -21,6 +21,8 @@ const fields = {
   vision: { models: "visionModels", efforts: "visionEfforts" },
 } as const;
 const noModels: AgentModel[] = [];
+// Keep the last CLI snapshot across settings mounts. API catalogs are profile-specific.
+const cliSnapshots = new Map<string, AgentModel[]>();
 
 function taskProvider(config: AIConfig, task: Task, dailyAgent = "") {
   if (task === "research") return isResearchACPAgent(dailyAgent) ? "" : dailyAgent;
@@ -63,11 +65,13 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
   useEffect(() => {
     const controller = new AbortController();
     for (const provider of (openProvider || providers).split(" ").filter(Boolean)) {
-      setCatalogs(values => ({ ...values, [provider]: { models: values[provider]?.models ?? noModels, loading: true } }));
+      setCatalogs(values => ({ ...values, [provider]: { models: values[provider]?.models ?? cliSnapshots.get(provider) ?? noModels, loading: true } }));
       void loadModelCatalog(provider, controller.signal, !!openProvider, !openProvider).then(models => {
         if (controller.signal.aborted) return;
         if (provider === "api") onAPIModelsLoaded?.(models);
-        setCatalogs(values => ({ ...values, [provider]: { loading: false, models: models.map(model => ({ ...model, name: modelDisplayName(model.id, model.name) })) } }));
+        const named = models.map(model => ({ ...model, name: modelDisplayName(model.id, model.name) }));
+        if (provider !== "api") cliSnapshots.set(provider, named);
+        setCatalogs(values => ({ ...values, [provider]: { loading: false, models: named } }));
       }).catch(error => {
         if (!controller.signal.aborted) setCatalogs(values => ({ ...values, [provider]: { models: values[provider]?.models ?? noModels, loading: false, error: (error as Error).message } }));
       });
@@ -106,8 +110,8 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
       const unavailable = disabled || saving || (!!scope && (!schedule || dailySaving || !!dailyOverview?.active));
       const optionsForAgent = agents.filter(option => task !== "translation" || !isResearchACPAgent(option.id));
       const catalog = catalogs[provider];
-      const models = catalog?.models ?? noModels;
-      const loading = !!catalog?.loading;
+      const models = catalog?.models ?? cliSnapshots.get(provider) ?? noModels;
+      const loading = catalog?.loading ?? true;
       const error = catalog?.error;
       const model = config[fields[task].models]?.[provider] ?? "";
       const effort = config[fields[task].efforts]?.[provider]?.[model] ?? "medium";
@@ -118,7 +122,8 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
       const notVerified = provider === "api" && !!current && !usable.some(m => m.id === current.id);
       const untested = models.some(m => !m.capability);
       const empty = provider === "api" && !loading && !error && !usable.length;
-      const defaultLabel = recommended?.name ?? (!empty ? "默认模型" : untested ? "等待检测" : "无可用模型");
+      const defaultLabel = recommended ? `自动推荐（${recommended.name}）` : loading ? "正在读取推荐模型…" :
+        error ? "无法读取推荐模型" : empty ? (untested ? "等待检测" : "无可用模型") : "Agent 默认模型";
       const effortInfo = (current ?? recommended)?.effortInfo;
       const fixedEffort = effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
       const options = current && provider !== "api" && !models.some(m => m.id === current.id) ? [current, ...usable] : usable;
@@ -157,7 +162,7 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
               })}>
               <SelectTrigger className="min-w-0 w-full" aria-label={`${label}模型`} aria-busy={loading || saving}>
                 {(current ?? recommended) && <ProviderIcon provider={provider} model={current ?? recommended} size={20} />}
-                <SelectValue>{current ? `${current.name}${notVerified ? "（未通过检测）" : ""}` : loading ? "加载模型…" : defaultLabel}</SelectValue>
+                <SelectValue>{current ? `${current.name}${notVerified ? "（未通过检测）" : ""}` : defaultLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent align="start" alignItemWithTrigger={false}>
                 {!empty && <SelectItem value={AUTO} label={defaultLabel}>{defaultLabel}</SelectItem>}

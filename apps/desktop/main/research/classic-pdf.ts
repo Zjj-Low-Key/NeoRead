@@ -33,6 +33,16 @@ async function libraryResponse(library: LibraryRequest, path: string, init: Requ
 // Ignore ambiguous/missing captions rather than assigning one by page number alone.
 export function captionedAssets(blocks: Block[], digest: string, pdfUrl: string) {
   const results: PDFAsset[] = [];
+  // Some layouts keep the caption inside the image/table block itself.
+  for (const b of blocks) {
+    if (!/^p\d+-b\d+$/.test(b.id) || b.image !== `assets/${b.id}.png` || !["table","chart","image"].includes(b.label)) continue;
+    const type = b.label === "table" ? "table" : "figure";
+    const captions = [...b.text.matchAll(/(?:^|\s)(Figure|Table)\s+(\d+)\.\s+/gi)];
+    if (captions.length !== 1 || captions[0][1].toLowerCase() !== type) continue;
+    const match = captions[0];
+    results.push({ src: `/paper-media/${digest}/${b.id}.png`, type, label: `${type === "table" ? "原表" : "原图"} ${match[2]}`,
+      originalCaption: b.text.slice(match.index).trim().slice(0, 1200), pdfUrl, pdfPage: b.page });
+  }
   for (const cap of blocks.filter(b => b.label === "figure_title")) {
     const match = /^(fig(?:ure)?\.?|table)\s*(\d+)\b/i.exec(cap.text.trim());
     if (!match) continue;
@@ -49,7 +59,12 @@ export function captionedAssets(blocks: Block[], digest: string, pdfUrl: string)
     const src = `/paper-media/${digest}/${candidates[0].b.id}.png`;
     results.push({ src, type, label: `${type === "table" ? "原表" : "原图"} ${match[2]}`, originalCaption: cap.text.slice(0, 1200), pdfUrl, pdfPage: cap.page });
   }
-  return results.filter(a => results.filter(b => b.src === a.src).length === 1);
+  const bySource = new Map<string, PDFAsset | null>();
+  for (const asset of results) {
+    const previous = bySource.get(asset.src);
+    bySource.set(asset.src, previous === undefined || previous?.label === asset.label ? asset : null);
+  }
+  return [...bySource.values()].filter((a): a is PDFAsset => a !== null);
 }
 
 // Only try another candidate before an import. Once a PDF is in the library,
@@ -103,7 +118,19 @@ export async function readClassicLayout(library: LibraryRequest, id: string, pdf
     }
     await delay(pause, undefined, { signal });
   }
-  const text = blocks.filter(b => !b.image && b.text && !['header','footer','number'].includes(b.label)).map(b => `[p.${b.page}] ${b.text}`).join('\n').slice(0, 48000);
+  const pages = new Map<number, string[]>();
+  for (const block of blocks) {
+    if (!block.text || ['header','footer','number','reference','reference_content'].includes(block.label)) continue;
+    if (!pages.has(block.page)) pages.set(block.page, []);
+    pages.get(block.page)!.push(block.text);
+  }
+  const excerpts = [...pages].map(([page, lines]) => `[p.${page}] ${lines.join('\n')}`);
+  const totalChars = excerpts.reduce((sum, p) => sum + p.length, 0);
+  const text = excerpts.map(p => {
+    if (totalChars <= 60000) return p;
+    const retained = Math.floor(60000 * p.length / totalChars);
+    return `${p.slice(0, Math.ceil(retained / 2))}\n[本页中段节略]\n${p.slice(p.length - Math.floor(retained / 2))}`;
+  }).join('\n');
   if (!text.trim()) throw new Error("经典论文已入库，但未解析到正文。请先在文库完成 OCR 再重试。");
   const bytes = new Map<string, Buffer>(), assets: PDFAsset[] = [];
   let total = 0;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { StudyKind } from "../../../../packages/neoread-core/src/research-daily";
+import { generateStudyNote } from "./generate";
 import { mathSections } from "./editorial/editor.mjs";
 import { paperSections } from "./editorial/paper-standard.mjs";
 import { ResearchService } from "./service";
@@ -21,7 +22,7 @@ function draft(kind: StudyKind) {
     sections[6][1] = headings(["机制追问", "跨任务迁移", "复现与工程"]);
     sections[7][1] = headings(["贡献", "适用与边界", "速读指路"]);
   } else for (const i of [4, 5]) sections[i][1] = stepBody;
-  return { url: source(kind), title: kind === "math" ? "矩阵入门" : "相机模型经典笔记", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections, diagram: { kind: "flow", steps: ["定义观测", "代入参数", "复核结果"], caption: "从观测到验证的步骤。" } };
+  return { url: source(kind), title: kind === "math" ? "矩阵入门" : "相机模型经典笔记", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections, diagram: { kind: "custom_svg", svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 260"><path d="M20 100L80 40" stroke="#2563EB"/></svg>', caption: "偏差的平方。" } };
 }
 const read: typeof fetch = async (target, init) => {
   if (String(target) === source("classic")) return new Response("%PDF-1.5 sample");
@@ -30,6 +31,19 @@ const read: typeof fetch = async (target, init) => {
   if (query) return Response.json({ results: [{ url: source(query.includes("university lecture") ? "math" : "classic") }] });
   return Response.json({ results: (urls as string[]).map(url => ({ url, content: explanation.repeat(20) })) });
 };
+
+it.each([
+  ["explicitly blank", null, true],
+  ["omitted", undefined, true],
+  ["legacy flow", {kind:"flow",caption:"步骤",steps:["输入","输出"]}, false],
+  ["archived curve", {kind:"curve",label:"误差",caption:"平方",points:[[0,0],[1,1],[2,4]]}, false],
+  ["unknown kind", {kind:"photo"}, false],
+  ["invalid non-null plot", {kind:"curve",points:[]}, false],
+])("distinguishes %s from a malformed generated math diagram", async (_, diagram, ok) => {
+  const job = generateStudyNote({kind:"math",date:"2026-12-10",recent:[],signal:new AbortController().signal,request:read,update:()=>{},write:async()=>JSON.stringify({...draft("math"),diagram})});
+  if (ok) expect((await job).note.diagram).toBeUndefined();
+  else await expect(job).rejects.toThrow("diagram");
+});
 
 it("waits until 08:00 tomorrow, then publishes each kind independently and sends only the chosen note in Q&A", async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-12-09T03:00:00Z"));
@@ -55,11 +69,12 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
     }
     const kind = prompt.includes("kind=math") ? "math" : "classic";
     if (kind === "classic") expect(prompt).toContain("文库解析到的方法描述");
-    expect(prompt).toContain("只具备基础代数");
+    expect(prompt).toContain(kind === "math" ? "按观测几何推导" : "具备机器学习与计算机视觉基础");
     written.push(kind);
     return Response.json({ text: JSON.stringify(draft(kind)) });
   });
   try {
+    service.savePrompt("math", "按观测几何推导");
     service.saveSchedule({ enabled: true, time: "08:00", agent: "", agents: { math: "api", classic: "claude" }, startDate: day });
     expect(service.overview().nextRun).toBe(`${day}T00:00:00.000Z`);
     await vi.advanceTimersByTimeAsync(21 * 60 * 60_000 - 1);

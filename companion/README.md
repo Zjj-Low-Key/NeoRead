@@ -1,4 +1,4 @@
-# NeoRead 伴侣 0.11.2
+# NeoRead 伴侣 0.11.3
 
 Android 可把 Mac 论文库下载到手机，断网时也能阅读已解析的正文、译文和插图。手机不提供整篇原 PDF、笔记或批注的查看入口；已有笔记和批注不受影响。Mac 是书库的主副本；下载与同步本身不解析论文、不调用模型，也不需要购买服务器。
 
@@ -93,6 +93,8 @@ Mac 的图形登录会话中运行 `bash scripts/smoke-mac-dashboard.sh` 可检�
 4. 打开 `Synthetic Stale Layout` 和 `Synthetic Legacy Layout`：两者点图都应显示缩略图，不得套用旧坐标或跳到原 PDF。旧版重排应提示先在 Mac 确认现稿。原 PDF 本身只有低分辨率位图时，放大不会产生额外细节。
 
 ### 发布新版与旧更新渠道
+
+本 fork 的修复交付以公开 Release 为准：每修复一个问题，先运行相关测试，再递增版本、同步源码、发布签名安装包，并验证匿名下载及应用内更新清单。不要只推送提交或停在本机安装。
 
 两端在 `Zjj-Low-Key/NeoRead` 的 `feature/reading-workspace` 分支维护。普通 push 不发布更新。发版时递增桌面版本和内部更新序号；如修改伴侣，同步递增 Android、独立 Mac 伴侣和 npm 的版本，并保留原签名。完成构建、测试并提交源码后，在仓库根目录运行 `bash companion/scripts/publish-release.sh <安装包目录> <发布说明.txt>`。目录中应有 `NeoRead-<桌面版本>-mac-arm64.dmg`、`NeoRead-Companion-<伴侣版本>-arm64.dmg` 和 `NeoRead-Companion-<伴侣版本>-test.apk`。设置 `JAVA_HOME`、`APK_BUILD_TOOLS`；桌面 App 默认从 `release/workspace/mac-arm64/NeoRead.app` 取。命令推送当前提交和数字版本标签，生成签名清单和更新 ZIP，核验 GitHub 附件摘要后公开 Release。不要上传用户配置、书库、私钥或工具缓存。
 
