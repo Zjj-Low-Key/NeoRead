@@ -22,10 +22,20 @@ function APIAvatar({ size = 20 }: { size?: number; iconClassName?: string }) {
   );
 }
 
+function AntigravityIcon({ size = 24 }: { size?: number }) {
+  return <img src={`${import.meta.env.BASE_URL}antigravity.svg`} alt="" width={size} height={size} />;
+}
+
+function OMPIcon({ size = 24 }: { size?: number }) {
+  return <img src={`${import.meta.env.BASE_URL}omp.svg`} alt="" width={size} height={size} />;
+}
+
 const providers = {
   codex: { Icon: OpenAI, Avatar: OpenAI.Avatar, label: "ChatGPT" },
   claude: { Icon: Claude, Avatar: Claude.Avatar, label: "Claude" },
   kimi: { Icon: Kimi, Avatar: Kimi.Avatar, label: "Kimi Code" },
+  antigravity: { Icon: AntigravityIcon, Avatar: AntigravityIcon, label: "Antigravity" },
+  omp: { Icon: OMPIcon, Avatar: OMPIcon, label: "OMP" },
   "openai-api": { Icon: OpenAI, Avatar: OpenAI.Avatar, label: "OpenAI API" },
   "claude-api": { Icon: Claude, Avatar: Claude.Avatar, label: "Claude API" },
   "kimi-api": { Icon: Kimi, Avatar: Kimi.Avatar, label: "Kimi 开放平台" },

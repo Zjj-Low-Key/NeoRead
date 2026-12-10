@@ -70,7 +70,7 @@ describe("useAgentWaitNotice", () => {
   it("points an unusable agent to Agent settings", async () => {
     const open = vi.fn();
     await render([job("a", true)], open);
-    expect(lastTitle()).toBe("主 Agent 不可用");
+    expect(lastTitle()).toBe("任务 Agent 不可用");
     expect(lastOptions().description).toContain("Paper A");
     lastOptions().action.onClick();
     expect(open).toHaveBeenCalled();

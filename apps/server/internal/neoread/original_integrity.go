@@ -143,6 +143,8 @@ type originalRevision struct {
 }
 
 func (s *Store) checkOriginal(ctx context.Context, d Document) (originalRevision, error) {
+	s.publicationFileMu.RLock()
+	defer s.publicationFileMu.RUnlock()
 	var result originalRevision
 	var cachedHash, deferred string
 	read := func() error {

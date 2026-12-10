@@ -7,15 +7,20 @@ import (
 )
 
 type AgentModel struct {
-	EffortInfo      *APIEffortInfo `json:"effortInfo,omitempty"`
-	ContextWindow   int            `json:"contextWindow,omitempty"`
-	MaxOutputTokens int            `json:"maxOutputTokens,omitempty"`
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Description     string         `json:"description"`
-	Default         bool           `json:"isDefault"`
-	Aliases         []string       `json:"aliases,omitempty"`
-	RecommendedFor  []string       `json:"recommendedFor,omitempty"`
+	EffortInfo     *APIEffortInfo `json:"effortInfo,omitempty"`
+	ThoughtChoices []struct {
+		Value string `json:"value"`
+		Name  string `json:"name"`
+	} `json:"thoughtChoices,omitempty"`
+	ThoughtDefault  string   `json:"thoughtDefault,omitempty"`
+	ContextWindow   int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Default         bool     `json:"isDefault"`
+	Aliases         []string `json:"aliases,omitempty"`
+	RecommendedFor  []string `json:"recommendedFor,omitempty"`
 	// API agent only: an ID the user added, and the model's own check result.
 	Custom           bool        `json:"custom,omitempty"`
 	Capability       *Capability `json:"capability,omitempty"`
@@ -36,6 +41,21 @@ func (s *Server) agentModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("cached") == "true" {
 		ctx = context.WithValue(ctx, cachedModelsOnlyKey{}, true)
+	}
+	if isACPAgent(provider) {
+		models := []AgentModel{}
+		err := runACP(ctx, provider, struct{}{}, func(event acpResponse) error {
+			if event.Models != nil {
+				models = event.Models
+			}
+			return nil
+		})
+		if err != nil {
+			fail(w, 502, "无法读取 ACP 模型目录，请在 Agent 设置中检测连接")
+			return
+		}
+		respond(w, 200, models)
+		return
 	}
 	if provider == "api" {
 		models, err := s.apiAgentModels(ctx, s.aiConfig())

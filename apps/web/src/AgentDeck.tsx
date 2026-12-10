@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Check,
+  CircleCheck,
   ChevronLeft,
   ChevronRight,
   LoaderCircle,
@@ -21,7 +23,6 @@ import {
   DialogContent,
   DialogTitle,
 } from "@neoread/ui/components/dialog";
-import { toast } from "sonner";
 import type { RecentCall } from "./agentUsage";
 import { useDeckTick } from "./useDeckTick";
 
@@ -127,7 +128,7 @@ function CardFace({ item, detail }: { item: DeckItem; detail?: ReactNode }) {
         )}
       >
         <div className="agent-checks" data-settled={settled || undefined}>
-          {item.checks}
+          {item.checks ?? (item.status === "ready" && <span className="agent-check-icon" data-state="passed"><CircleCheck aria-label="已连接" /></span>)}
         </div>
         <div className="flex items-end gap-2">{detail}</div>
       </div>
@@ -246,29 +247,25 @@ export function AgentDeck({
   front,
   open,
   onOpenChange,
-  onPick,
+  onBrowse,
   onDetail,
   onRefresh,
   refreshing,
   loadCalls,
   panel,
   onPanelClose,
-  onFallback,
   disabled = false,
-  usable,
 }: {
   panel?: ReactNode;
   onPanelClose: () => void;
-  onFallback: (id: string) => void;
   disabled?: boolean;
-  usable: (id: string) => boolean;
   items: DeckItem[];
   /** The card on top of the closed stack. */
   front: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Handles a click; true moves the card to the middle. */
-  onPick: (id: string) => boolean;
+  /** Remember the browsed card without changing a task preference. */
+  onBrowse: (id: string) => void;
   /** Whether the card's details can open; otherwise it explains why. */
   onDetail: (id: string) => boolean;
   onRefresh: () => void;
@@ -282,23 +279,14 @@ export function AgentDeck({
     0,
     items.findIndex((item) => item.id === front),
   );
-  const selectedIndex = items.findIndex((item) => item.selected);
-  const openingIndex = selectedIndex < 0 ? frontIndex : selectedIndex;
-  const [pos, setPos] = useState({ center: frontIndex, prev: frontIndex });
   const [spread, setSpread] = useState(false);
   const [mounted, setMounted] = useState(open);
   const stackRef = useRef<HTMLDivElement>(null);
   const [origin, setOrigin] = useState({ x: 0, y: 0, width: 560 });
   const [detail, setDetail] = useState<string | null>(null);
   const [panelVisible, setPanelVisible] = useState(false);
-  const anchor = useRef(frontIndex);
-  const navigated = useRef(false);
-  const latest = useRef({ onPick, usable });
-  latest.current = { onPick, usable };
-  const hadPanel = useRef(false);
   useEffect(() => {
     if (panel) {
-      hadPanel.current = true;
       if (reducedMotion()) {
         setPanelVisible(true);
         return;
@@ -310,17 +298,6 @@ export function AgentDeck({
       return () => clearTimeout(timer);
     }
     setPanelVisible(false);
-    if (hadPanel.current) {
-      hadPanel.current = false;
-      if (!latest.current.usable(items[pos.center].id)) {
-        const timer = setTimeout(
-          () => move(anchor.current),
-          reducedMotion() ? 0 : 240,
-        );
-        return () => clearTimeout(timer);
-      }
-      anchor.current = pos.center;
-    }
   }, [!!panel]);
   const close = () => {
     if (panel) onPanelClose();
@@ -330,12 +307,7 @@ export function AgentDeck({
         wheelTimer.current = undefined;
       }
       const center = ((Math.round(motion.current.target) % n) + n) % n;
-      const item = items[center];
-      if (latest.current.usable(item.id)) selectCentered();
-      else {
-        toast.warning(`${item.title} 当前不可用，已回退到上一个 Agent`);
-        onFallback(items[anchor.current].id);
-      }
+      onBrowse(items[center].id);
       onOpenChange(false);
     }
   };
@@ -366,9 +338,6 @@ export function AgentDeck({
       return () => window.clearTimeout(timer);
     }
     setMounted(true);
-    navigated.current = false;
-    anchor.current = openingIndex;
-    setPos({ center: openingIndex, prev: openingIndex });
     // Let the portal paint the gathered cards before changing their transforms.
     // A single frame can be batched with mounting, skipping the starting pose.
     let firstFrame: number | undefined;
@@ -404,11 +373,11 @@ export function AgentDeck({
     if (open) {
       setNavigating(false);
       motion.current = {
-        value: openingIndex,
-        target: openingIndex,
+        value: frontIndex,
+        target: frontIndex,
         velocity: 0,
       };
-      setPosition(openingIndex);
+      setPosition(frontIndex);
     }
     return () => {
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
@@ -421,10 +390,6 @@ export function AgentDeck({
     setNavigating(true);
     const state = motion.current;
     state.target = target;
-    const center = ((Math.round(target) % n) + n) % n;
-    setPos((current) =>
-      current.center === center ? current : { center, prev: current.center },
-    );
     if (reducedMotion() || immediate) {
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       frame.current = undefined;
@@ -468,32 +433,10 @@ export function AgentDeck({
     const state = motion.current;
     animateTo(Math.round(state.target + offset(to, state.target)));
   };
-  useEffect(() => {
-    if (!open || selectedIndex < 0 || navigated.current || panel) return;
-    anchor.current = selectedIndex;
-    move(selectedIndex);
-  }, [selectedIndex, open]);
-  const selectCentered = () => {
-    const center = ((Math.round(motion.current.target) % n) + n) % n;
-    const item = items[center];
-    if (latest.current.usable(item.id) && latest.current.onPick(item.id))
-      anchor.current = center;
-  };
-  const pick = (i: number) => {
-    navigated.current = true;
-    scrollSound.current = false;
-    move(i);
-    if (latest.current.onPick(items[i].id)) {
-      anchor.current = i;
-      onOpenChange(false);
-    } else if (items[i].id !== "api") move(anchor.current);
-  };
   const keys = (event: KeyboardEvent) => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    navigated.current = true;
     event.preventDefault();
-    move(pos.center + (event.key === "ArrowDown" ? 1 : -1));
-    selectCentered();
+    move(Math.round(motion.current.target) + (event.key === "ArrowDown" ? 1 : -1));
   };
   const shown = items.find((item) => item.id === detail);
 
@@ -554,7 +497,6 @@ export function AgentDeck({
           onWheel={(event) => {
             if (panel || shown || !open || event.ctrlKey || !event.deltaY)
               return;
-            navigated.current = true;
             sound.unlock();
             scrollSound.current = true;
             clearTimeout(wheelTimer.current);
@@ -597,7 +539,6 @@ export function AgentDeck({
                   ? 0
                   : Math.sign(moved) * Math.max(1, Math.round(Math.abs(moved)));
               animateTo(start + cards);
-              selectCentered();
             }, 140);
           }}
           showCloseButton={false}
@@ -660,8 +601,8 @@ export function AgentDeck({
             </div>
           ) : (
             <div
-              role="radiogroup"
-              aria-label="Agent"
+              role="group"
+              aria-label="Agent 连接"
               data-tour="agent-deck"
               className="agent-deck-window pointer-events-none absolute inset-y-0 left-1/2 w-[min(560px,calc(100%-3rem))] -translate-x-1/2"
               data-spread={(spread && !panel) || undefined}
@@ -723,23 +664,11 @@ export function AgentDeck({
                     <Button
                       variant="ghost"
                       data-slot="agent-select"
-                      role="radio"
-                      aria-checked={!!item.selected}
-                      aria-disabled={item.status === "pending"}
-                      aria-label={`使用 ${item.title}`}
+                      aria-label={`浏览 ${item.title}`}
                       tabIndex={d === 0 ? 0 : -1}
                       className="absolute inset-0 h-auto rounded-2xl p-0 hover:bg-transparent dark:hover:bg-transparent"
-                      onFocus={() => {
-                        if (open && spread && !panel) {
-                          if (
-                            i !==
-                            ((Math.round(motion.current.target) % n) + n) % n
-                          )
-                            navigated.current = true;
-                          move(i);
-                        }
-                      }}
-                      onClick={() => pick(i)}
+                      onFocus={() => { if (open && spread && !panel) move(i); }}
+                      onClick={() => move(i)}
                     />
                     <CardFace
                       item={item}

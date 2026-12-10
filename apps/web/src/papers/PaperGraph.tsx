@@ -1,5 +1,12 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import {
+  Fragment,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import type { Document } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
 import { Input } from "@neoread/ui/components/input";
@@ -10,15 +17,51 @@ import {
   graphText,
   createPaperSimulation,
 } from "./graph";
-import type { PaperGraphNode, PaperGraphRelation } from "./graph";
+import type { PaperGraphEdge, PaperGraphNode, PaperGraphRelation } from "./graph";
 import "./paper-graph.css";
 import { reducedMotion, subscribeMotion } from "../motion";
 import { displayTitleTranslation } from "../library";
 
+const directions = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+} as const;
+const labelLimit = 240;
+const labelGap = 24;
+const maxAnimatedEdges = 24;
+
 function labelWidth(label: string) {
-  let width = 0;
-  for (const char of label) width += char.charCodeAt(0) > 255 ? 11 : 6;
+  let width = 16;
+  for (const char of label) {
+    width += char.charCodeAt(0) > 255 ? 14 : 8;
+    if (width >= labelLimit) return labelLimit;
+  }
   return width;
+}
+
+// A fixed-size screen grid makes placement independent of the number of dots
+// sharing a cell. In particular, fitting a dense hub never scans cell occupants.
+function labelGrid(width: number, height: number) {
+  const cell = 8;
+  const cols = Math.ceil(width / cell);
+  const rows = Math.ceil(height / cell);
+  const grid = new Uint8Array(cols * rows);
+  return (left: number, top: number, right: number, bottom: number, mark: boolean) => {
+    const firstCol = Math.max(0, Math.floor(left / cell));
+    const lastCol = Math.min(cols, Math.ceil(right / cell));
+    const firstRow = Math.max(0, Math.floor(top / cell));
+    const lastRow = Math.min(rows, Math.ceil(bottom / cell));
+    for (let row = firstRow; row < lastRow; row++) {
+      for (let col = firstCol; col < lastCol; col++) {
+        const index = row * cols + col;
+        if (mark) grid[index] = 1;
+        else if (grid[index]) return false;
+      }
+    }
+    return true;
+  };
 }
 
 const labels: Record<PaperGraphRelation | "paper", string> = {
@@ -34,34 +77,43 @@ export function PaperGraph({
   showBilingualTitles,
   onSelect,
   onOpen,
+  onDetails,
 }: {
   documents: Document[];
   selectedId: string | null;
   showBilingualTitles: boolean;
   onSelect: (doc: Document) => void;
   onOpen: (doc: Document) => void;
+  onDetails: (doc: Document) => void;
 }) {
   const [filters, setFilters] = useState(allGraphRelations);
   const [query, setQuery] = useState("");
-  const [hub, setHub] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    baseline: string | null;
+    id: string | null;
+  }>();
   const [hovered, setHovered] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
+  const [tabStop, setTabStop] = useState<string | null>(null);
   const [exploring, setExploring] = useState(false);
-  const [layoutRevision, setLayoutRevision] = useState(0);
   const graph = useMemo(
     () => buildPaperGraph(documents, filters),
     [documents, filters],
   );
   // Background job/metadata refreshes must not reset a user's dragged layout.
-  const topology = JSON.stringify([
-    graph.nodes.map(({ id, kind }) => [id, kind]),
-    graph.edges.map(({ id, source, target, kind }) => [
-      id,
-      source,
-      target,
-      kind,
-    ]),
-  ]);
+  const topology = useMemo(
+    () =>
+      JSON.stringify([
+        graph.nodes.map(({ id, kind }) => [id, kind]),
+        graph.edges.map(({ id, source, target, kind }) => [
+          id,
+          source,
+          target,
+          kind,
+        ]),
+      ]),
+    [graph],
+  );
   const layout = useMemo(() => createPaperSimulation(graph), [topology]);
   const byId = useMemo(
     () => new Map(graph.nodes.map((node) => [node.id, node])),
@@ -76,137 +128,150 @@ export function PaperGraph({
       }
     return result;
   }, [graph, showBilingualTitles]);
-  const current =
-    hub === ""
-      ? null
-      : hub && byId.has(hub)
-        ? hub
-        : selectedId
-          ? `paper:${selectedId}`
-          : null;
-  const terms = graphText(query).split(" ").filter(Boolean);
-  const matches = terms.length
-    ? graph.nodes.filter((node) => {
-        const title = graphText(node.label);
-        const translation = graphText(
-          node.document?.metadata.translatedTitle ?? "",
-        );
-        return terms.every(
-          (term) => title.includes(term) || translation.includes(term),
-        );
-      })
-    : [];
-  const focusId = hovered ?? focused ?? current;
-  const visibleLabels = useMemo(() => {
-    // Reserve every star's hit area, then place labels by priority. Crowded
-    // labels stay available through the node's name, hover and text view.
-    const occupied = new Map<string, Set<string>>();
-    const cells = (x: number, y: number, width: number, height: number) => {
-      const keys: string[] = [];
-      for (
-        let row = Math.floor(y / 32);
-        row <= Math.floor((y + height) / 32);
-        row++
-      )
-        for (
-          let col = Math.floor(x / 32);
-          col <= Math.floor((x + width) / 32);
-          col++
-        )
-          keys.push(`${col}:${row}`);
-      return keys;
-    };
-    for (const node of graph.nodes) {
-      const { x, y } = layout.positions.get(node.id)!;
-      for (const key of cells(x - 10, y - 10, 20, 20)) {
-        const owners = occupied.get(key) ?? new Set<string>();
-        owners.add(node.id);
-        occupied.set(key, owners);
-      }
-    }
-    // Focus first, then papers before hubs, best-connected first; each label
-    // tries the right of its dot, then the left.
-    const placed = new Map<string, "right" | "left">();
-    const rank = (node: PaperGraphNode) =>
-      (node.id === focusId ? 1e6 : 0) +
-      (node.kind === "paper" ? 1e5 : 0) +
-      graph.adjacency.get(node.id)!.size;
-    for (const node of [...graph.nodes].sort((a, b) => rank(b) - rank(a))) {
-      const { x, y } = layout.positions.get(node.id)!;
-      const translated = translations.get(node.id);
-      const height = translated ? 40 : 30;
-      const width = Math.min(
-        180,
-        28 + Math.max(labelWidth(node.label), labelWidth(translated ?? "")),
-      );
-      // Paper titles may pass over author and venue dots, whose own labels
-      // then yield; they never cover another label or paper.
-      const blocks = (owner: string) =>
-        owner !== node.id &&
-        (node.kind !== "paper" ||
-          placed.has(owner) ||
-          byId.get(owner)?.kind === "paper");
-      const sides = [
-        ["right", cells(x - 12, y - height / 2, width, height)],
-        ["left", cells(x + 12 - width, y - height / 2, width, height)],
-      ] as const;
-      const side =
-        node.id === focusId
-          ? sides[0]
-          : sides.find(([, keys]) =>
-              keys.every((key) =>
-                [...(occupied.get(key) ?? [])].every((owner) => !blocks(owner)),
-              ),
+  const paperNodes = useMemo(
+    () => graph.nodes.filter((node) => node.kind === "paper"),
+    [graph],
+  );
+  const selectedNodeId =
+    selection?.baseline === selectedId
+      ? selection.id
+      : selectedId && `paper:${selectedId}`;
+  const currentNode = selectedNodeId ? byId.get(selectedNodeId) : undefined;
+  const current = currentNode?.id;
+  const terms = useMemo(
+    () => graphText(query).split(" ").filter(Boolean),
+    [query],
+  );
+  const matches = useMemo(
+    () =>
+      terms.length
+        ? graph.nodes.filter((node) => {
+            const title = graphText(node.label);
+            const translation = graphText(
+              node.document?.metadata.translatedTitle ?? "",
             );
-      if (!side) continue;
-      placed.set(node.id, side[0]);
-      for (const key of side[1]) {
-        const owners = occupied.get(key) ?? new Set<string>();
-        owners.add(node.id);
-        occupied.set(key, owners);
-      }
-    }
-    return placed;
-  }, [graph, layout, focusId, layoutRevision, translations]);
-  // Hop distance from the focused node: hubs are one hop, papers sharing a
-  // hub are two. Edges flow outward along increasing distance.
-  const distance = new Map<string, number>();
-  if (focusId && byId.has(focusId)) {
-    distance.set(focusId, 0);
+            return terms.every(
+              (term) => title.includes(term) || translation.includes(term),
+            );
+          })
+        : [],
+    [graph, terms],
+  );
+  const focusId =
+    (hovered && byId.has(hovered) && hovered) ||
+    (focused && byId.has(focused) && focused) ||
+    current;
+  // Hubs are one hop from a paper; papers sharing a hub are two.
+  const distance = useMemo(() => {
+    const result = new Map<string, number>();
+    if (!focusId) return result;
+    result.set(focusId, 0);
     for (const neighbor of graph.adjacency.get(focusId)!) {
-      distance.set(neighbor, 1);
+      result.set(neighbor, 1);
       if (byId.get(neighbor)?.kind !== "paper")
         for (const paper of graph.adjacency.get(neighbor)!)
-          if (!distance.has(paper)) distance.set(paper, 2);
+          if (!result.has(paper)) result.set(paper, 2);
     }
-  }
-  const highlighted = new Set<string>(distance.keys());
-  if (terms.length) for (const match of matches) highlighted.add(match.id);
-  const currentNode = current ? byId.get(current) : undefined;
-  const related = new Map<string, Set<string>>();
-  if (currentNode)
+    return result;
+  }, [focusId, graph, byId]);
+  const highlighted = useMemo(() => {
+    const result = new Set(distance.keys());
+    for (const match of matches) result.add(match.id);
+    return result;
+  }, [distance, matches]);
+  const flowIds = useMemo(() => {
+    const result = new Set<string>();
+    if (!focusId) return result;
+    // Keep every active edge visible, but bound the animated subset and favor
+    // the links that originate directly at the focused node.
+    for (const direct of [true, false])
+      for (const { id, source, target } of graph.edges) {
+        if (
+          distance.has(source) &&
+          distance.has(target) &&
+          (source === focusId || target === focusId) === direct
+        )
+          result.add(id);
+        if (result.size === maxAnimatedEdges) return result;
+      }
+    return result;
+  }, [distance, focusId, graph]);
+  const related = useMemo(() => {
+    const result = new Map<string, Set<string>>();
+    if (!currentNode) return result;
+    const add = (id: string, relation: string) => {
+      const descriptions = result.get(id);
+      if (descriptions) descriptions.add(relation);
+      else result.set(id, new Set([relation]));
+    };
     for (const id of graph.adjacency.get(currentNode.id)!) {
       const node = byId.get(id)!;
-      if (node.kind === "paper") {
-        const descriptions = related.get(id) ?? new Set<string>();
-        descriptions.add(
-          currentNode.kind === "paper"
-            ? labels.manual
-            : labels[currentNode.kind],
+      if (node.kind === "paper")
+        add(
+          id,
+          currentNode.kind === "paper" ? labels.manual : labels[currentNode.kind],
         );
-        related.set(id, descriptions);
-      } else
-        for (const paper of graph.adjacency.get(id)!) {
-          if (paper === currentNode.id) continue;
-          const descriptions = related.get(paper) ?? new Set<string>();
-          descriptions.add(`${labels[node.kind]} · ${node.label}`);
-          related.set(paper, descriptions);
-        }
+      else {
+        const relation = `${labels[node.kind]} · ${node.label}`;
+        for (const paper of graph.adjacency.get(id)!)
+          if (paper !== currentNode.id) add(paper, relation);
+      }
     }
+    return result;
+  }, [byId, currentNode, graph]);
+  const incident = useMemo(() => {
+    const result = new Map<string, PaperGraphEdge[]>();
+    for (const edge of graph.edges)
+      for (const id of [edge.source, edge.target]) {
+        const links = result.get(id);
+        if (links) links.push(edge);
+        else result.set(id, [edge]);
+      }
+    return result;
+  }, [graph]);
+  const labelOrder = useMemo(() => {
+    const { adjacency } = graph;
+    return [...graph.nodes].sort((a, b) => {
+      if ((a.kind === "paper") !== (b.kind === "paper"))
+        return a.kind === "paper" ? -1 : 1;
+      return adjacency.get(b.id)!.size - adjacency.get(a.id)!.size;
+    });
+  }, [graph]);
+  const nodeSizes = useMemo(() => {
+    const maxDegree = { paper: 1, author: 1, venue: 1 };
+    for (const node of graph.nodes)
+      maxDegree[node.kind] = Math.max(
+        maxDegree[node.kind],
+        graph.adjacency.get(node.id)!.size,
+      );
+    return new Map(
+      graph.nodes.map((node) => {
+        const strength = Math.sqrt(
+          graph.adjacency.get(node.id)!.size / maxDegree[node.kind],
+        );
+        return [
+          node.id,
+          node.kind === "paper" ? 14 + strength * 9 : 13 + strength * 7,
+        ];
+      }),
+    );
+  }, [graph]);
   const viewport = useRef<HTMLDivElement>(null);
   const scene = useRef<HTMLDivElement>(null);
   const zoomOutput = useRef<HTMLOutputElement>(null);
-  const view = useRef({ x: 0, y: 0, scale: 1, fit: 1 });
+  const paintedScale = useRef(0);
+  const inspector = useRef<HTMLElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const view = useRef({
+    x: 0,
+    y: 0,
+    scale: 1,
+    fit: 1,
+    width: 0,
+    height: 0,
+    edited: false,
+  });
   const drag = useRef<{
     id: number;
     x: number;
@@ -223,47 +288,157 @@ export function PaperGraph({
   const edges = useRef(new Map<string, SVGPathElement>());
   const flows = useRef(new Map<string, SVGPathElement>());
   const animation = useRef(0);
+  const systemMotion = useRef<MediaQueryList | null>(null);
+  const shownLabels = useRef(new Set<HTMLButtonElement>());
+  const refreshLabels = useRef<() => void>(() => {});
+  const labelsTimer = useRef<number | undefined>(undefined);
   const suppressClick = useRef<string | null>(null);
   const inputId = useId();
   const hintId = useId();
-  function paint() {
-    const { x, y, scale } = view.current;
-    if (scene.current)
+  const inspectorId = useId();
+  const inspectorOpen = exploring || !!currentNode;
+  const tabbableId =
+    tabStop && byId.has(tabStop) ? tabStop : current ?? paperNodes[0]?.id;
+
+  useLayoutEffect(() => {
+    if (exploring) searchInput.current?.focus();
+  }, [exploring]);
+
+  useLayoutEffect(() => {
+    refreshLabels.current = () => {
+      const element = viewport.current;
+      if (!element) return;
+      const { clientWidth: width, clientHeight: height } = element;
+      if (!width || !height) return;
+      const { x, y, scale } = view.current;
+      const occupied = labelGrid(width, height);
+      for (const point of layout.positions.values()) {
+        const left = x + point.x * scale;
+        const top = y + point.y * scale;
+        occupied(left - 16, top - 16, left + 16, top + 16, true);
+      }
+      const shown = new Set<HTMLButtonElement>();
+      const limit = Math.min(60, Math.max(1, Math.floor((width * height) / 5600)));
+      const place = (id: string, priority: boolean) => {
+        const element = nodes.current.get(id);
+        const point = layout.positions.get(id);
+        if (!element || !point || shown.has(element)) return;
+        const left = x + point.x * scale;
+        const top = y + point.y * scale;
+        if (left < 0 || left > width || top < 0 || top > height) return;
+        const translated = translations.get(id);
+        const labelHeight = translated ? 43 : 27;
+        const limitWidth = Math.max(
+          labelWidth(byId.get(id)!.label),
+          translated ? labelWidth(translated) : 0,
+        );
+        const roomRight = width - left - labelGap - 4;
+        const roomLeft = left - labelGap - 4;
+        const labelY = Math.max(4, Math.min(height - labelHeight - 4, top - labelHeight / 2));
+        // Prefer a side fitting the full title, then the roomier clipped side.
+        const preferRight = roomRight >= limitWidth || roomRight >= roomLeft;
+        for (const right of [preferRight, !preferRight]) {
+          const labelSize = Math.floor(Math.min(limitWidth, right ? roomRight : roomLeft));
+          if (labelSize < Math.min(limitWidth, priority ? 40 : 72)) continue;
+          const labelX = right ? left + labelGap : left - labelGap - labelSize;
+          const endX = labelX + labelSize;
+          const endY = labelY + labelHeight;
+          if (!priority && !occupied(labelX, labelY, endX, endY, false)) continue;
+          occupied(labelX, labelY, endX, endY, true);
+          element.dataset.labelled = right ? "right" : "left";
+          element.style.setProperty("--graph-label-width", `${labelSize}px`);
+          element.style.setProperty("--graph-label-y", `${labelY - top}px`);
+          shown.add(element);
+          break;
+        }
+      };
+      if (focusId) place(focusId, true);
+      if (current && current !== focusId) place(current, false);
+      for (const match of matches) {
+        if (shown.size >= limit) break;
+        place(match.id, false);
+      }
+      if (focusId) {
+        for (const id of distance.keys()) {
+          if (shown.size >= limit) break;
+          place(id, false);
+        }
+      } else if (!matches.length) {
+        for (const node of labelOrder) {
+          if (shown.size >= limit) break;
+          place(node.id, false);
+        }
+      }
+      for (const element of shownLabels.current)
+        if (!shown.has(element)) delete element.dataset.labelled;
+      shownLabels.current = shown;
+    };
+    refreshLabels.current();
+  }, [byId, current, distance, focusId, labelOrder, layout, matches, translations]);
+
+  function paint(deferLabels = false) {
+    const { x, y, scale, fit } = view.current;
+    if (scene.current) {
       scene.current.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    if (zoomOutput.current)
-      zoomOutput.current.textContent = `${Math.round((scale / view.current.fit) * 100)}%`;
-  }
-  function paintGraph() {
-    for (const [id, point] of layout.positions) {
-      const element = nodes.current.get(id);
-      if (element) {
-        element.style.left = `${point.x}px`;
-        element.style.top = `${point.y}px`;
+      if (paintedScale.current !== scale) {
+        paintedScale.current = scale;
+        scene.current.style.setProperty(
+          "--graph-inverse-scale",
+          String(1 / scale),
+        );
       }
     }
-    for (const edge of graph.edges) {
-      const a = layout.positions.get(edge.source)!,
-        b = layout.positions.get(edge.target)!;
-      const d = `M${a.x},${a.y} L${b.x},${b.y}`;
-      edges.current.get(edge.id)?.setAttribute("d", d);
-      flows.current.get(edge.id)?.setAttribute("d", d);
+    if (zoomOutput.current) {
+      const text = `${Math.round((scale / fit) * 100)}%`;
+      if (zoomOutput.current.textContent !== text)
+        zoomOutput.current.textContent = text;
+    }
+    window.clearTimeout(labelsTimer.current);
+    if (deferLabels)
+      labelsTimer.current = window.setTimeout(() => refreshLabels.current(), 80);
+    else refreshLabels.current();
+  }
+  function paintNode(id: string, point = layout.positions.get(id)!) {
+    const element = nodes.current.get(id);
+    if (element) {
+      element.style.left = `${point.x}px`;
+      element.style.top = `${point.y}px`;
     }
   }
+  function paintEdge(edge: PaperGraphEdge) {
+    const a = layout.positions.get(edge.source)!;
+    const b = layout.positions.get(edge.target)!;
+    const d = `M${a.x},${a.y} L${b.x},${b.y}`;
+    edges.current.get(edge.id)?.setAttribute("d", d);
+    flows.current.get(edge.id)?.setAttribute("d", d);
+  }
+  function paintMoved(id: string) {
+    paintNode(id);
+    const links = incident.get(id);
+    if (links) for (const edge of links) paintEdge(edge);
+  }
+  function stopAnimation() {
+    if (animation.current) cancelAnimationFrame(animation.current);
+    animation.current = 0;
+    layout.dispose();
+    viewport.current?.removeAttribute("data-rearranging");
+  }
   function animateLayout() {
-    if (animation.current) return;
-    if (reducedMotion()) {
-      for (let i = 0; i < 160 && layout.tick(); i++) {}
-      paintGraph();
-      setLayoutRevision((value) => value + 1);
+    if (animation.current || reducedMotion() || systemMotion.current?.matches)
       return;
-    }
+    // Large graphs keep direct manipulation responsive without re-running the
+    // global forces or repainting every edge for each dragged frame.
+    if (layout.positions.size > 600 || graph.edges.length > 2400) return;
+    viewport.current?.setAttribute("data-rearranging", "");
     const step = () => {
       const active = layout.tick();
-      paintGraph();
+      for (const [id, point] of layout.positions) paintNode(id, point);
+      for (const edge of graph.edges) paintEdge(edge);
       if (active) animation.current = requestAnimationFrame(step);
       else {
         animation.current = 0;
-        setLayoutRevision((value) => value + 1);
+        viewport.current?.removeAttribute("data-rearranging");
+        refreshLabels.current();
       }
     };
     animation.current = requestAnimationFrame(step);
@@ -276,66 +451,107 @@ export function PaperGraph({
     viewport.current?.removeAttribute("data-panning");
     if (previous.capture.hasPointerCapture?.(previous.id))
       previous.capture.releasePointerCapture(previous.id);
-    if (previous.nodeId && previous.moved) {
+    if (!previous.moved) return;
+    if (previous.nodeId) {
       suppressClick.current = previous.nodeId;
       layout.release(previous.nodeId);
       animateLayout();
+      if (!animation.current) layout.dispose();
     }
+    refreshLabels.current();
   }
   function reset() {
     const element = viewport.current;
     if (!element) return;
-    let minX = 0,
-      minY = 0,
-      maxX = layout.width,
-      maxY = layout.height;
-    if (layout.positions.size) {
-      minX = Infinity;
-      minY = Infinity;
-      maxX = -Infinity;
+    const { clientWidth: width, clientHeight: height } = element;
+    if (!width || !height) return;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
       maxY = -Infinity;
-      for (const { x, y } of layout.positions.values()) {
-        minX = Math.min(minX, x - 40);
-        minY = Math.min(minY, y - 40);
-        maxX = Math.max(maxX, x + 180);
-        maxY = Math.max(maxY, y + 40);
-      }
+    for (const { x, y } of layout.positions.values()) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
-    const width = maxX - minX,
-      height = maxY - minY;
-    const fit = Math.max(
-      0.001,
-      Math.min(element.clientWidth / width, element.clientHeight / height, 1),
-    );
+    const fit = layout.positions.size
+      ? Math.min(
+          1,
+          Math.max(1, width - 52) / Math.max(1, maxX - minX),
+          Math.max(1, height - 52) / Math.max(1, maxY - minY),
+        )
+      : 1;
     view.current = {
-      x: (element.clientWidth - width * fit) / 2 - minX * fit,
-      y: (element.clientHeight - height * fit) / 2 - minY * fit,
+      x: layout.positions.size ? (width - (minX + maxX) * fit) / 2 : 0,
+      y: layout.positions.size ? (height - (minY + maxY) * fit) / 2 : 0,
       scale: fit,
       fit,
+      width,
+      height,
+      edited: false,
     };
     paint();
   }
-  function zoom(factor: number, x?: number, y?: number) {
+  function pan(dx: number, dy: number, deferLabels = false) {
+    const v = view.current;
+    v.x += dx;
+    v.y += dy;
+    v.edited = true;
+    paint(deferLabels);
+  }
+  function zoom(factor: number, x?: number, y?: number, deferLabels = false) {
     const element = viewport.current;
     if (!element) return;
     const v = view.current;
-    const next = Math.min(v.fit * 8, Math.max(v.fit * 0.35, v.scale * factor));
+    const next = Math.min(8, Math.max(v.fit * 0.35, v.scale * factor));
+    if (next === v.scale) return;
     const ratio = next / v.scale;
-    const cx = x ?? element.clientWidth / 2,
-      cy = y ?? element.clientHeight / 2;
+    const cx = x ?? element.clientWidth / 2;
+    const cy = y ?? element.clientHeight / 2;
     v.x = cx - (cx - v.x) * ratio;
     v.y = cy - (cy - v.y) * ratio;
     v.scale = next;
-    paint();
+    v.edited = true;
+    paint(deferLabels);
   }
-  useEffect(() => {
+  function reveal(id: string) {
+    const point = layout.positions.get(id)!;
+    const element = viewport.current;
+    if (!element?.clientWidth || !element.clientHeight) return;
+    const { x, y, scale } = view.current;
+    const left = x + point.x * scale;
+    const top = y + point.y * scale;
+    const insetX = Math.min(32, element.clientWidth / 2);
+    const insetY = Math.min(32, element.clientHeight / 2);
+    const dx =
+      Math.max(insetX, Math.min(element.clientWidth - insetX, left)) - left;
+    const dy =
+      Math.max(insetY, Math.min(element.clientHeight - insetY, top)) - top;
+    if (dx || dy) pan(dx, dy);
+  }
+  useLayoutEffect(() => {
     reset();
     const element = viewport.current;
     if (!element) return;
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(() => reset());
+        : new ResizeObserver(() => {
+            const v = view.current;
+            const { clientWidth: width, clientHeight: height } = element;
+            if (!width || !height || (v.width === width && v.height === height))
+              return;
+            if (!v.edited) {
+              reset();
+              return;
+            }
+            v.x += (width - v.width) / 2;
+            v.y += (height - v.height) / 2;
+            v.width = width;
+            v.height = height;
+            paint();
+          });
     observer?.observe(element);
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
@@ -344,73 +560,142 @@ export function PaperGraph({
         Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * 0.003),
         event.clientX - rect.left,
         event.clientY - rect.top,
+        true,
       );
     };
     element.addEventListener("wheel", wheel, { passive: false });
-    const unsubscribe = subscribeMotion(() => {
-      if (!reducedMotion()) return;
-      cancelAnimationFrame(animation.current);
-      animation.current = 0;
-      animateLayout();
-    });
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    systemMotion.current = media ?? null;
+    const updateMotion = () => {
+      if (!reducedMotion() && !media?.matches) return;
+      stopAnimation();
+      refreshLabels.current();
+    };
+    media?.addEventListener("change", updateMotion);
+    const unsubscribe = subscribeMotion(updateMotion);
     return () => {
       observer?.disconnect();
       element.removeEventListener("wheel", wheel);
       unsubscribe();
-      cancelAnimationFrame(animation.current);
-      animation.current = 0;
-      layout.dispose();
-      drag.current = null;
+      media?.removeEventListener("change", updateMotion);
+      systemMotion.current = null;
+      window.clearTimeout(labelsTimer.current);
+      stopAnimation();
+      if (drag.current) {
+        const { capture, id } = drag.current;
+        drag.current = null;
+        capture.removeAttribute("data-dragging");
+        element.removeAttribute("data-panning");
+        if (capture.hasPointerCapture?.(id)) capture.releasePointerCapture(id);
+      }
     };
   }, [layout]); // Only graph/layout changes reset the viewport; selection does not.
   function choose(node: PaperGraphNode) {
-    setHub(node.kind === "paper" ? null : node.id);
+    setSelection({ baseline: selectedId, id: node.id });
     if (node.document) onSelect(node.document);
+  }
+  function clearSelection() {
+    const panel = inspector.current;
+    if (panel?.contains(panel.ownerDocument.activeElement))
+      searchButton.current?.focus({ preventScroll: true });
+    setSelection({ baseline: selectedId, id: null });
+    setQuery("");
+    setFocused(null);
+    setHovered(null);
+    setExploring(false);
   }
   function center(node: PaperGraphNode) {
     const point = layout.positions.get(node.id)!;
     const element = viewport.current;
     if (!element) return;
-    view.current.x = element.clientWidth / 2 - point.x * view.current.scale;
-    view.current.y = element.clientHeight / 2 - point.y * view.current.scale;
+    const v = view.current;
+    v.scale = Math.max(v.scale, 0.85);
+    v.x = element.clientWidth / 2 - point.x * v.scale;
+    v.y = element.clientHeight / 2 - point.y * v.scale;
+    v.edited = true;
     paint();
     choose(node);
   }
-  // Scale each kind independently; square root keeps small differences visible.
-  const maxDegree = { paper: 1, author: 1, venue: 1 };
-  for (const node of graph.nodes)
-    maxDegree[node.kind] = Math.max(
-      maxDegree[node.kind],
-      graph.adjacency.get(node.id)!.size,
-    );
-  const nodeSize = (node: PaperGraphNode) => {
-    const strength = Math.sqrt(
-      graph.adjacency.get(node.id)!.size / maxDegree[node.kind],
-    );
-    return node.kind === "paper" ? 7 + strength * 11 : 6 + strength * 7;
-  };
-  const list = terms.length
-    ? matches
-    : currentNode
-      ? [...related.keys()].map((id) => byId.get(id)!)
-      : graph.nodes.filter((node) => node.kind === "paper");
+  function cameraKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction = directions[event.key as keyof typeof directions];
+    if (event.key === "+" || event.key === "=") zoom(1.25);
+    else if (event.key === "-") zoom(1 / 1.25);
+    else if (event.key === "0") reset();
+    else if (event.key === "Escape" && inspectorOpen) clearSelection();
+    else if (direction && event.target === event.currentTarget) {
+      const step = event.shiftKey ? 160 : 64;
+      pan(-direction[0] * step, -direction[1] * step);
+    } else return;
+    event.preventDefault();
+  }
+  function nodeKey(event: KeyboardEvent<HTMLButtonElement>, id: string) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction = directions[event.key as keyof typeof directions];
+    if (!direction) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const point = layout.positions.get(id)!;
+    if (event.shiftKey) {
+      const step = 20 / view.current.scale;
+      layout.pin(id, point.x + direction[0] * step, point.y + direction[1] * step);
+      paintMoved(id);
+      layout.release(id);
+      animateLayout();
+      if (!animation.current) {
+        layout.dispose();
+        refreshLabels.current();
+      }
+      reveal(id);
+      return;
+    }
+    setHovered(null);
+    let next: string | undefined;
+    let best = Infinity;
+    for (const [candidate, neighbor] of layout.positions) {
+      const dx = neighbor.x - point.x;
+      const dy = neighbor.y - point.y;
+      const along = dx * direction[0] + dy * direction[1];
+      if (along <= 0) continue;
+      const across = Math.abs(dx * direction[1] - dy * direction[0]);
+      const score = along + 2 * across;
+      if (score < best) {
+        best = score;
+        next = candidate;
+      }
+    }
+    if (next) nodes.current.get(next)?.focus({ preventScroll: true });
+  }
+  const list = useMemo(
+    () =>
+      terms.length
+        ? matches
+        : currentNode
+          ? [...related.keys()].map((id) => byId.get(id)!)
+          : paperNodes,
+    [byId, currentNode, matches, paperNodes, related, terms],
+  );
   return (
     <div
       className="paper-graph"
-      data-exploring={exploring || !!currentNode || undefined}
+      data-exploring={inspectorOpen || undefined}
     >
       <div className="paper-graph-toolbar">
+        <span className="paper-graph-gesture-hint" aria-hidden="true">
+          拖动空白平移 · 滚轮缩放
+        </span>
         <div className="paper-graph-zoom">
           <Button
+            ref={searchButton}
             variant="ghost"
             size="icon-sm"
             aria-label="搜索图谱"
-            aria-expanded={exploring || !!currentNode}
+            title="搜索和文字视图"
+            aria-controls={inspectorId}
+            aria-expanded={inspectorOpen}
             onClick={() => {
-              if (exploring || currentNode) {
-                setExploring(false);
-                setHub("");
-              } else setExploring(true);
+              if (inspectorOpen) clearSelection();
+              else setExploring(true);
             }}
           >
             <Search aria-hidden="true" />
@@ -419,17 +704,19 @@ export function PaperGraph({
             variant="ghost"
             size="icon-sm"
             aria-label="缩小图谱"
+            title="缩小（−）"
             onClick={() => zoom(1 / 1.25)}
           >
             <Minus aria-hidden="true" />
           </Button>
-          <output ref={zoomOutput} aria-label="图谱缩放">
+          <output ref={zoomOutput} aria-label="图谱缩放" aria-live="off">
             100%
           </output>
           <Button
             variant="ghost"
             size="icon-sm"
             aria-label="放大图谱"
+            title="放大（+）"
             onClick={() => zoom(1.25)}
           >
             <Plus aria-hidden="true" />
@@ -438,16 +725,69 @@ export function PaperGraph({
             variant="ghost"
             size="icon-sm"
             aria-label="复位图谱"
+            title="适应画布（0）"
             onClick={reset}
           >
             <Maximize aria-hidden="true" />
           </Button>
         </div>
       </div>
+      <div className="paper-graph-caption">
+        <span id={hintId}>
+          {paperNodes.length} 篇论文 ·{" "}
+          {graph.edges.length} 条关系
+          <span className="sr-only">
+            。拖动空白平移，滚轮缩放。画布方向键平移，加号与减号缩放，0 适应画布。
+            节点上按方向键切换，按 Shift 与方向键移动节点，按回车选择。
+          </span>
+        </span>
+        <span className="paper-graph-legend">
+          <span
+            className="paper-graph-legend-mark"
+            data-kind="paper"
+            aria-hidden="true"
+          />
+          论文 · 关联越多越大
+        </span>
+        <div
+          className="paper-graph-legend-toggles"
+          role="group"
+          aria-label="图谱关系类型"
+        >
+          {(["author", "venue", "manual"] as const).map((kind) => (
+            <Button
+              key={kind}
+              data-kind={kind}
+              variant="ghost"
+              size="xs"
+              className="paper-graph-legend-toggle"
+              aria-pressed={filters[kind]}
+              title={`${filters[kind] ? "隐藏" : "显示"}${labels[kind]}关系`}
+              onClick={() =>
+                setFilters((previous) => ({
+                  ...previous,
+                  [kind]: !previous[kind],
+                }))
+              }
+            >
+              <span
+                className="paper-graph-legend-mark"
+                data-kind={kind}
+                aria-hidden="true"
+              />
+              {labels[kind]}
+            </Button>
+          ))}
+        </div>
+      </div>
       <div className="paper-graph-body">
         <div
           className="paper-graph-viewport"
           ref={viewport}
+          role="group"
+          tabIndex={0}
+          aria-label="图谱画布"
+          onKeyDown={cameraKey}
           aria-describedby={hintId}
           onPointerDown={(event) => {
             if (
@@ -484,12 +824,10 @@ export function PaperGraph({
                 previous.originX + dx / view.current.scale,
                 previous.originY + dy / view.current.scale,
               );
-              paintGraph();
+              paintMoved(previous.nodeId);
               animateLayout();
             } else {
-              view.current.x += event.clientX - previous.x;
-              view.current.y += event.clientY - previous.y;
-              paint();
+              pan(event.clientX - previous.x, event.clientY - previous.y, true);
             }
             previous.x = event.clientX;
             previous.y = event.clientY;
@@ -538,7 +876,7 @@ export function PaperGraph({
                       data-active={near || undefined}
                       d={line}
                     />
-                    {near && (
+                    {flowIds.has(edge.id) && (
                       <path
                         className="paper-graph-flow"
                         ref={(element) => {
@@ -561,13 +899,13 @@ export function PaperGraph({
               const point = layout.positions.get(node.id)!;
               const translated = translations.get(node.id);
               return (
-                <Button
+                <button
                   key={node.id}
                   ref={(element) => {
                     if (element) nodes.current.set(node.id, element);
                     else nodes.current.delete(node.id);
                   }}
-                  variant="ghost"
+                  type="button"
                   className="paper-graph-node"
                   data-kind={node.kind}
                   data-selected={current === node.id || undefined}
@@ -579,18 +917,21 @@ export function PaperGraph({
                     {
                       left: point.x,
                       top: point.y,
-                      "--node-size": `${nodeSize(node)}px`,
+                      "--node-size": `${nodeSizes.get(node.id)}px`,
                     } as CSSProperties
                   }
                   title={translated ? `${node.label}\n${translated}` : node.label}
                   aria-label={`${labels[node.kind]}：${node.label}${translated ? `，译名：${translated}` : ""}`}
-                  data-bilingual={!!translated || undefined}
+                  tabIndex={tabbableId === node.id ? 0 : -1}
                   aria-pressed={current === node.id}
-                  data-labelled={visibleLabels.get(node.id)}
                   data-focus={focusId === node.id || undefined}
                   onMouseEnter={() => setHovered(node.id)}
                   onMouseLeave={() => setHovered(null)}
-                  onFocus={() => setFocused(node.id)}
+                  onFocus={() => {
+                    setTabStop(node.id);
+                    setFocused(node.id);
+                    if (!drag.current) reveal(node.id);
+                  }}
                   onBlur={() => setFocused(null)}
                   onPointerDown={(event) => {
                     if (event.button !== 0 || drag.current) return;
@@ -611,35 +952,14 @@ export function PaperGraph({
                     };
                     event.currentTarget.setPointerCapture(event.pointerId);
                   }}
-                  onClick={() => {
+                  onClick={(event) => {
                     if (suppressClick.current === node.id) {
                       suppressClick.current = null;
-                      return;
+                      if (event.detail !== 0) return;
                     }
                     choose(node);
                   }}
-                  onKeyDown={(event) => {
-                    const delta = {
-                      ArrowLeft: [-1, 0],
-                      ArrowRight: [1, 0],
-                      ArrowUp: [0, -1],
-                      ArrowDown: [0, 1],
-                    }[event.key];
-                    if (!delta) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const point = layout.positions.get(node.id)!;
-                    const step =
-                      (event.shiftKey ? 80 : 20) / view.current.scale;
-                    layout.pin(
-                      node.id,
-                      point.x + delta[0] * step,
-                      point.y + delta[1] * step,
-                    );
-                    paintGraph();
-                    layout.release(node.id);
-                    animateLayout();
-                  }}
+                  onKeyDown={(event) => nodeKey(event, node.id)}
                   onDoubleClick={() => {
                     if (node.document) onOpen(node.document);
                   }}
@@ -653,7 +973,7 @@ export function PaperGraph({
                       </span>
                     )}
                   </span>
-                </Button>
+                </button>
               );
             })}
           </div>
@@ -661,9 +981,15 @@ export function PaperGraph({
             <p className="paper-graph-empty">当前筛选中没有论文</p>
           )}
         </div>
-        <aside className="paper-graph-inspector" aria-label="图谱文字视图">
+        <aside
+          ref={inspector}
+          id={inspectorId}
+          className="paper-graph-inspector"
+          aria-label="图谱文字视图"
+        >
           <label htmlFor={inputId}>搜索图谱</label>
           <Input
+            ref={searchInput}
             id={inputId}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -683,15 +1009,27 @@ export function PaperGraph({
                 variant="ghost"
                 size="icon-sm"
                 aria-label="清除图谱聚焦"
-                onClick={() => {
-                  setHub("");
-                  setQuery("");
-                  setFocused(null);
-                  setHovered(null);
-                  setExploring(false);
-                }}
+                onClick={clearSelection}
               >
                 <X aria-hidden="true" />
+              </Button>
+            </div>
+          )}
+          {currentNode?.document && (
+            <div className="paper-graph-inspector-actions">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onDetails(currentNode.document!)}
+              >
+                论文详情
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpen(currentNode.document!)}
+              >
+                打开选中论文
               </Button>
             </div>
           )}
@@ -744,63 +1082,7 @@ export function PaperGraph({
                   : "暂无论文"}
             </p>
           )}
-          {currentNode?.document && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onOpen(currentNode.document!)}
-            >
-              打开选中论文
-            </Button>
-          )}
         </aside>
-      </div>
-      <div className="paper-graph-caption">
-        <span id={hintId}>
-          {graph.nodes.filter((node) => node.kind === "paper").length} 篇论文 ·{" "}
-          {graph.edges.length} 条关系
-          <span className="sr-only">
-            。拖动节点调整关系，拖动空白平移，滚轮缩放，方向键移动聚焦节点
-          </span>
-        </span>
-        <span className="paper-graph-legend">
-          <span
-            className="paper-graph-legend-mark"
-            data-kind="paper"
-            aria-hidden="true"
-          />
-          论文 · 关联越多越大
-        </span>
-        <div
-          className="paper-graph-legend-toggles"
-          role="group"
-          aria-label="图谱关系类型"
-        >
-          {(["author", "venue", "manual"] as const).map((kind) => (
-            <Button
-              key={kind}
-              data-kind={kind}
-              variant="ghost"
-              size="xs"
-              className="paper-graph-legend-toggle"
-              aria-pressed={filters[kind]}
-              title={`${filters[kind] ? "隐藏" : "显示"}${labels[kind]}关系`}
-              onClick={() =>
-                setFilters((previous) => ({
-                  ...previous,
-                  [kind]: !previous[kind],
-                }))
-              }
-            >
-              <span
-                className="paper-graph-legend-mark"
-                data-kind={kind}
-                aria-hidden="true"
-              />
-              {labels[kind]}
-            </Button>
-          ))}
-        </div>
       </div>
     </div>
   );

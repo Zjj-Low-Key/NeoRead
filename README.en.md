@@ -5,7 +5,7 @@
 <h1 align="center">NeoRead</h1>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://neoread.app/">Website</a> · <a href="https://github.com/cynicalight/NeoRead/releases/latest">Download</a>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://neoread.app/">Website</a> · <a href="https://github.com/Zjj-Low-Key/NeoRead/releases/latest">Download this fork (Mac / Android)</a> · <a href="companion/">Android source</a>
 </p>
 
 > The name NeoRead is inspired entirely by NeoVim — a tribute to the classic editor slowly drifting further away from me.

@@ -225,6 +225,9 @@ func (s *Server) chatDocument(w http.ResponseWriter, r *http.Request, document D
 	}
 	config := s.aiConfig()
 	config.Primary = provider
+	if isACPAgent(provider) && len(images) == 0 {
+		search = []bool{false}
+	}
 	webSearch := webSearchEnabled(config, provider)
 	if len(search) > 0 {
 		webSearch = search[0]

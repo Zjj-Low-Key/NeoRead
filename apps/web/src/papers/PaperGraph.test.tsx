@@ -15,7 +15,9 @@ let host: HTMLDivElement;
 let root: Root;
 const select = vi.fn();
 const open = vi.fn();
+const details = vi.fn();
 const disconnect = vi.fn();
+let resizeGraph: () => void;
 const docs = [
   paper({
     id: "a",
@@ -45,15 +47,16 @@ function button(name: string) {
 async function click(element: HTMLElement) {
   await act(async () => element.click());
 }
-async function render(selectedId: string | null = null) {
+async function render(selectedId: string | null = null, documents = docs) {
   await act(async () =>
     root.render(
       <PaperGraph
-        documents={docs}
+        documents={documents}
         selectedId={selectedId}
         showBilingualTitles={false}
         onSelect={select}
         onOpen={open}
+        onDetails={details}
       />,
     ),
   );
@@ -64,6 +67,9 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(callback: () => void) {
+        resizeGraph = callback;
+      }
       observe() {}
       disconnect() {
         disconnect();
@@ -72,6 +78,7 @@ beforeEach(() => {
   );
   select.mockClear();
   open.mockClear();
+  details.mockClear();
   disconnect.mockClear();
   host = document.createElement("div");
   document.body.append(host);
@@ -96,10 +103,15 @@ it("exposes native keyboard-operable paper controls, selects without opening, an
   });
   expect(select).toHaveBeenLastCalledWith(docs[0]);
   expect(open).not.toHaveBeenCalled();
+  expect(node.getAttribute("aria-pressed")).toBe("true");
+  expect(details).not.toHaveBeenCalled();
+  await click(button("论文详情"));
+  expect(details).toHaveBeenLastCalledWith(docs[0]);
   await act(async () => {
     node.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   });
   expect(open).toHaveBeenLastCalledWith(docs[0]);
+  await click(button("清除图谱聚焦"));
   await click(button("打开论文：Isolated Paper"));
   expect(open).toHaveBeenLastCalledWith(docs[2]);
 });
@@ -220,6 +232,83 @@ it("zooms and resets imperatively, ignores secondary drag pointers, and cleans u
   root = createRoot(host);
 });
 
+it("pans and zooms from the keyboard, and switches graph nodes without selecting a paper", async () => {
+  await render();
+  const viewport = host.querySelector<HTMLDivElement>(".paper-graph-viewport")!;
+  const scene = host.querySelector<HTMLDivElement>(".paper-graph-scene")!;
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 720 },
+    clientHeight: { value: 460 },
+  });
+  await act(async () => {
+    resizeGraph();
+    viewport.focus();
+  });
+  const overview = scene.style.transform;
+  const key = (target: HTMLElement, value: string) =>
+    act(async () =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })),
+    );
+  await key(viewport, "ArrowRight");
+  expect(scene.style.transform).not.toBe(overview);
+  await key(viewport, "+");
+  expect(host.querySelector("output")?.textContent).toBe("125%");
+  await key(viewport, "0");
+  expect(scene.style.transform).toBe(overview);
+
+  const leftmost = [...host.querySelectorAll<HTMLButtonElement>(".paper-graph-node")]
+    .sort((left, right) => parseFloat(left.style.left) - parseFloat(right.style.left))[0];
+  await act(async () => leftmost.focus());
+  await key(leftmost, "ArrowRight");
+  const focused = document.activeElement as HTMLButtonElement;
+  expect(focused.matches(".paper-graph-node")).toBe(true);
+  expect(parseFloat(focused.style.left)).toBeGreaterThan(parseFloat(leftmost.style.left));
+  expect(focused.tabIndex).toBe(0);
+  expect(leftmost.tabIndex).toBe(-1);
+  expect(select).not.toHaveBeenCalled();
+
+  await click(button("搜索图谱"));
+  expect(document.activeElement).toBe(host.querySelector("input"));
+});
+
+it("keeps the world center on narrow-pane resize and puts the hovered edge label back inside the canvas", async () => {
+  await render();
+  const viewport = host.querySelector<HTMLDivElement>(".paper-graph-viewport")!;
+  const scene = host.querySelector<HTMLDivElement>(".paper-graph-scene")!;
+  let width = 720;
+  let height = 460;
+  Object.defineProperties(viewport, {
+    clientWidth: { get: () => width },
+    clientHeight: { get: () => height },
+  });
+  await act(async () => resizeGraph());
+  await click(button("放大图谱"));
+  const camera = () =>
+    scene.style.transform
+      .match(/translate\(([^,]+)px, ([^)]+)px\) scale\(([^)]+)\)/)!
+      .slice(1)
+      .map(Number);
+  const [x, y, scale] = camera();
+  width = 240;
+  height = 400;
+  await act(async () => resizeGraph());
+  const [resizedX, resizedY, resizedScale] = camera();
+  expect(resizedScale).toBe(scale);
+  expect(width / 2 - resizedX).toBeCloseTo(720 / 2 - x);
+  expect(height / 2 - resizedY).toBeCloseTo(460 / 2 - y);
+  await click(button("复位图谱"));
+
+  const rightmost = [...host.querySelectorAll<HTMLButtonElement>(".paper-graph-node")]
+    .sort((left, right) => parseFloat(right.style.left) - parseFloat(left.style.left))[0];
+  await act(async () =>
+    rightmost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })),
+  );
+  const [fitX, , fitScale] = camera();
+  const rightmostX = fitX + fitScale * parseFloat(rightmost.style.left);
+  expect(rightmostX).toBeLessThan(width);
+  expect(rightmost.getAttribute("data-labelled")).toBe("left");
+});
+
 it("drags a node at the current zoom, pulls its neighbors, and does not select or pan on release", async () => {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
@@ -288,7 +377,9 @@ it("drags a node at the current zoom, pulls its neighbors, and does not select o
   expect(neighbor.style.cssText).not.toBe(neighborBefore);
   expect(scene.style.transform).toBe(camera);
   await pointer(viewport, "pointerup", 1, 180, 140);
-  await click(node);
+  await act(async () =>
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })),
+  );
   expect(select).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
   await act(async () => {
@@ -305,7 +396,7 @@ it("drags a node at the current zoom, pulls its neighbors, and does not select o
   expect(select).toHaveBeenCalledExactlyOnceWith(docs[0]);
   await act(async () =>
     node.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }),
     ),
   );
   expect(frames.size).toBeGreaterThan(0);
@@ -314,8 +405,12 @@ it("drags a node at the current zoom, pulls its neighbors, and does not select o
   root = createRoot(host);
 });
 
-it("moves nodes with the keyboard without autonomous animation when reduced motion is enabled", async () => {
-  motion.reduced = true;
+it.each(["app", "system"])("moves nodes directly when %s reduced motion is enabled", async (source) => {
+  motion.reduced = source === "app";
+  if (source === "system")
+    vi.stubGlobal("matchMedia", () =>
+      Object.assign(new EventTarget(), { matches: true }),
+    );
   const requestFrame = vi.fn();
   vi.stubGlobal("requestAnimationFrame", requestFrame);
   await render();
@@ -323,7 +418,7 @@ it("moves nodes with the keyboard without autonomous animation when reduced moti
   const before = node.style.left;
   await act(async () =>
     node.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }),
     ),
   );
   expect(node.style.left).not.toBe(before);
@@ -342,7 +437,7 @@ it("retains moved positions and zoom when metadata and title display change with
   const node = button("论文：First Paper");
   await act(async () =>
     node.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }),
     ),
   );
   const position = { left: node.style.left, top: node.style.top };
@@ -359,6 +454,7 @@ it("retains moved positions and zoom when metadata and title display change with
         showBilingualTitles
         onSelect={select}
         onOpen={open}
+        onDetails={details}
       />,
     ),
   );
@@ -392,7 +488,7 @@ it("flows only along the focused node's relations, outward, and follows a drag",
   const before = flows().map((path) => path.getAttribute("d"));
   await act(async () =>
     first.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }),
     ),
   );
   expect(flows().map((path) => path.getAttribute("d"))).not.toEqual(before);
@@ -408,4 +504,21 @@ it("flows only along the focused node's relations, outward, and follows a drag",
   const reversed = flows().filter((path) => path.hasAttribute("data-reverse"));
   expect(reversed).toHaveLength(1);
   expect(reversed[0].getAttribute("data-kind")).toBe("manual");
+});
+
+it("keeps every relation visible when a dense hub exceeds the animation budget", async () => {
+  const documents = Array.from({ length: 48 }, (_, i) =>
+    paper({ id: `paper-${i}`, title: `Paper ${i}`, author: "Shared Author" }),
+  );
+  await render(null, documents);
+  await click(button("作者：Shared Author"));
+  expect(host.querySelectorAll(".paper-graph-results li")).toHaveLength(
+    documents.length,
+  );
+  expect(host.querySelectorAll(".paper-graph-edge[data-active]")).toHaveLength(
+    documents.length,
+  );
+  expect(host.querySelectorAll(".paper-graph-flow").length).toBeLessThan(
+    documents.length,
+  );
 });

@@ -1,6 +1,7 @@
 import { stage } from "./diagnostics";
 import { createCanvas, DOMMatrix, ImageData, Path2D } from "@napi-rs/canvas";
 import * as ort from "onnxruntime-node";
+import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, rename, readdir } from "node:fs/promises";
 import { resolve, join, dirname } from "node:path";
 import { createRequire } from "node:module";
@@ -13,7 +14,7 @@ import {
   type ReadingRegion,
 } from "./layout";
 import { extractTextSpans } from "./text";
-import { digest, model, resolveModel } from "./model";
+import { model, resolveModel } from "./model";
 import { renderPage } from "./render-page";
 import { addScanText, hasScanImage, missingScanText } from "./scan-page";
 import type { TextSpan } from "./layout";
@@ -90,6 +91,8 @@ const session = await ort.InferenceSession.create(modelPath, {
 stage("pdf_read");
 const file = await readFile(input);
 if (file.byteLength > 512 * 1024 * 1024) throw new Error("PDF 超过 512 MB");
+// Tie layout coordinates to the bytes handed to PDF.js, not a later read of the path.
+const inputSHA256 = probe ? undefined : createHash("sha256").update(file).digest("hex");
 stage("pdf_open");
 const loading = getDocument({
   data: new Uint8Array(file),
@@ -294,7 +297,7 @@ async function processPages() {
     schemaVersion: 1,
     scanDetectionVersion: 1,
     textExtractionVersion: 2,
-    inputSHA256: await digest(input),
+    inputSHA256,
     model,
     pages: pdf.numPages,
     // Present only for a page range; a full parse covers every page.

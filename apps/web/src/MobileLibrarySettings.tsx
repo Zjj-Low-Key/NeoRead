@@ -67,7 +67,7 @@ export function MobileLibrarySettings({ open }: { open: boolean }) {
       {state.phase === "running" && (
         <div className="mt-4 space-y-2">
           <p className="text-xs leading-5 text-muted-foreground">
-            扫码将允许这台手机下载论文原始 PDF、重排正文、已有译文和图片，以及已保存的论文笔记和批注。二维码仅可使用一次，2 分钟后失效，请勿转发。
+            扫码将允许这台手机下载论文原始 PDF、重排正文、已有译文和图片、已保存的论文笔记和批注，以及数学知识与经典论文的研习笔记。二维码仅可使用一次，2 分钟后失效，请勿转发。
             手机也可以主动向电脑请求处理论文或问答。
             移除设备只会阻止今后访问，无法撤回已下载的副本；请在手机上选择「忘记配对」清除本地书库。
           </p>

@@ -1,4 +1,5 @@
 import { subscribeModelCatalog } from "./model-catalog";
+import { useHiddenModels } from "./model-visibility";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api } from "@neoread/api";
 import type {
@@ -26,12 +27,9 @@ import {
 import { useReaderStore } from "./store";
 import { ProviderIcon } from "./ProviderIdentity";
 import { toast } from "sonner";
+import { isResearchACPAgent } from "../../../packages/neoread-core/src/research-daily";
 
 export const efforts: ReasoningEffort[] = ["low", "medium", "high", "max"];
-// Base UI emits a scalar for a single-thumb pointer interaction, even when
-// the controlled value is a one-element array. Keyboard input can emit an array.
-const effortFromSlider = (value: number | readonly number[]) =>
-  efforts[typeof value === "number" ? value : value[0]!]!;
 export const effortLabel = (value: ReasoningEffort) =>
   value[0]!.toUpperCase() + value.slice(1);
 // Use the same GPT label before and after the SDK catalog arrives.
@@ -76,6 +74,8 @@ export function ModelSelector({
     setAIModelSaving,
   } = useReaderStore();
   const provider = config?.primary ?? "";
+  const study = window.neoreadDesktop?.study;
+  const acp = isResearchACPAgent(provider);
   const revision = catalogRevision(config);
   const [catalog, setCatalog] = useState<{
     provider: string;
@@ -90,6 +90,22 @@ export function ModelSelector({
   const [animateEffort, setAnimateEffort] = useState(true);
   const effortQueue = useRef<ReasoningEffort | null>(null);
   const effortSaveRunning = useRef(false);
+  const hidden = useHiddenModels();
+  const [otherModels, setOtherModels] = useState<{ owner: string; model: AgentModel }[]>([]);
+  useEffect(() => {
+    if (!open || !config) return;
+    const controller = new AbortController();
+    const candidates = ["codex", "claude", "kimi", "api", ...(study ? ["antigravity", "omp"] : [])]
+      .filter(id => id !== provider && (isResearchACPAgent(id) || config.capabilities[id]?.text));
+    if (acp) setRetry(value => value + 1);
+    void Promise.all(candidates.map(async owner => {
+      try {
+        return usableModels(owner, await api.agentModels(owner, controller.signal, false, true), "chat")
+          .map(model => ({ owner, model: { ...model, name: modelDisplayName(model.id, model.name) } }));
+      } catch { return []; }
+    })).then(rows => { if (!controller.signal.aborted) setOtherModels(rows.flat()); });
+    return () => controller.abort();
+  }, [open, provider, revision, acp, study]);
   const [draftEffort, setDraftEffort] = useState<ReasoningEffort | null>(null);
   useEffect(() => {
     if (!provider) {
@@ -146,11 +162,17 @@ export function ModelSelector({
     ? selectedAgentModel(models, configuredModel)
     : selectedAgentModel(usable, "");
   const effortInfo = current?.effortInfo;
-  const fixedEffort =
-    effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
-  const currentEffort =
-    config?.efforts?.[provider]?.[configuredModel] ?? "medium";
-  const effort = draftEffort ?? currentEffort;
+  const currentEffort = config?.efforts?.[provider]?.[configuredModel] ?? (current?.thoughtDefault as ReasoningEffort | undefined) ?? "medium";
+  const thought = current?.thoughtChoices ?? [];
+  const fixedEffort = acp ? thought.length < 2 : effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
+  const levels = acp ? thought.map(choice => choice.value as ReasoningEffort) :
+    efforts.filter(level => !effortInfo?.mappings || !!effortInfo.mappings[level]);
+  const labelEffort = (value: ReasoningEffort) => acp ? thought.find(choice => choice.value === value)?.name ?? "自动" : effortLabel(value);
+  const fallbackEffort = acp && levels.includes(current?.thoughtDefault as ReasoningEffort)
+    ? current!.thoughtDefault as ReasoningEffort : levels.includes("medium") ? "medium" : levels[0] ?? "medium";
+  const requestedEffort = draftEffort ?? currentEffort;
+  const effort = levels.includes(requestedEffort) ? requestedEffort : fallbackEffort;
+  const effortFromSlider = (value: number | readonly number[]) => levels[typeof value === "number" ? value : value[0]!] ?? fallbackEffort;
   useEffect(() => {
     setDraftEffort(null);
   }, [provider, configuredModel]);
@@ -161,11 +183,15 @@ export function ModelSelector({
     !models.some((model) => model.id === current.id)
       ? [current, ...usable]
       : usable;
+  const allOptions = [...options.map(model => ({ owner: provider, model })), ...otherModels.filter(row => row.owner !== provider)]
+    .filter(({ owner, model }) => !hidden[owner]?.includes(model.id));
 
   const choose = async (value: string | null) => {
+    if (!value) return;
+    const separator = value.indexOf(":");
+    const owner = value.slice(0, separator), model = value.slice(separator + 1);
     if (
-      !value ||
-      value === current?.id ||
+      (owner === provider && model === current?.id) ||
       useReaderStore.getState().aiModelSaving
     )
       return;
@@ -176,10 +202,15 @@ export function ModelSelector({
         setAIConfig(latest);
         throw new Error("Agent SDK 已改变，请重新选择模型");
       }
+      if (study && isResearchACPAgent(owner)) {
+        await study.saveAgentOptions(owner, { model, thought: latest.efforts?.[owner]?.[model] ?? "" }, "chat");
+        setRetry(value => value + 1);
+      }
       setAIConfig(
         await api.saveAIConfig({
           ...latest,
-          models: { ...latest.models, [provider]: value },
+          primary: owner,
+          models: { ...latest.models, [owner]: model },
         }),
       );
     } catch (error) {
@@ -267,7 +298,7 @@ export function ModelSelector({
           {current?.name ?? (loading ? "加载模型…" : "选择模型")}
         </span>
         <span className="model-trigger-effort">
-          {fixedEffort ? "自动" : effortLabel(currentEffort)}
+          {fixedEffort ? "自动" : labelEffort(effort)}
         </span>
       </PopoverTrigger>
       <PopoverContent
@@ -279,29 +310,29 @@ export function ModelSelector({
         <div className="effort-heading">
           <Zap size={16} className="effort-symbol" aria-hidden="true" />
           <PopoverTitle className="effort-title" aria-live="polite">
-            {fixedEffort ? "自动" : effortLabel(effort)}
+            {fixedEffort ? "自动" : labelEffort(effort)}
           </PopoverTitle>
           <Button
             variant="ghost"
             size="icon"
             className="effort-reset"
             aria-label="恢复默认 Effort"
-            title="恢复默认 Effort（Medium）"
+            title={`恢复默认 Effort（${labelEffort(fallbackEffort)}）`}
             disabled={
               disabled ||
               fixedEffort ||
               (saving && !effortSaving) ||
-              effort === "medium"
+              effort === fallbackEffort
             }
             onClick={() => {
               setAnimateEffort(true);
-              void chooseEffort("medium");
+              void chooseEffort(fallbackEffort);
             }}
           >
             <RotateCcw size={16} />
           </Button>
           <Select
-            value={current?.id ?? null}
+            value={current ? `${provider}:${current.id}` : null}
             disabled={disabled || saving}
             onValueChange={(value) => void choose(value)}
           >
@@ -324,14 +355,14 @@ export function ModelSelector({
               sideOffset={8}
               alignItemWithTrigger={false}
             >
-              {options.map((model) => (
+              {allOptions.map(({ owner, model }) => (
                 <SelectItem
-                  key={model.id}
-                  value={model.id}
+                  key={`${owner}:${model.id}`}
+                  value={`${owner}:${model.id}`}
                   label={model.name}
                   className="model-select-option"
                 >
-                  <ProviderIcon provider={provider} model={model} size={20} />
+                  <ProviderIcon provider={owner} model={model} size={20} />
                   <span className="model-select-name">{model.name}</span>
                 </SelectItem>
               ))}
@@ -345,28 +376,29 @@ export function ModelSelector({
                   {error}。关闭后重新打开可重试。
                 </div>
               )}
-              {!loading && !error && options.length === 0 && (
+              {!loading && !error && allOptions.length === 0 && (
                 <div className="model-select-status">暂无可用模型</div>
               )}
             </SelectContent>
           </Select>
         </div>
+        {!fixedEffort && levels.length > 1 &&
         <div className="effort-slider-wrap">
           <Slider
             className="effort-slider"
             min={0}
-            max={3}
+            max={levels.length - 1}
             step={1}
-            value={[efforts.indexOf(effort)]}
+            value={[levels.indexOf(effort)]}
             disabled={disabled || fixedEffort || (saving && !effortSaving)}
             data-instant={!animateEffort || undefined}
             style={
               {
-                "--effort-position": efforts.indexOf(effort) / 3,
+                "--effort-position": levels.indexOf(effort) / (levels.length - 1),
               } as CSSProperties
             }
             thumbLabel="Effort"
-            getAriaValueText={(_, value) => effortLabel(efforts[value]!)}
+            getAriaValueText={(_, value) => labelEffort(levels[value]!)}
             onValueChange={(value, details) => {
               setAnimateEffort(details.reason !== "keyboard");
               setDraftEffort(effortFromSlider(value));
@@ -376,11 +408,11 @@ export function ModelSelector({
             }
           />
           <div className="effort-ticks" aria-hidden="true">
-            {efforts.map((value) => (
+            {levels.map((value) => (
               <span key={value} />
             ))}
           </div>
-        </div>
+        </div>}
       </PopoverContent>
     </Popover>
   );

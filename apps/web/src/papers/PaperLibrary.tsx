@@ -276,6 +276,7 @@ export function PaperLibrary({
   const layout = prefs.layout ?? "table";
   const table = layout === "table" && view !== "duplicates";
   const graph = layout === "graph" && view !== "duplicates";
+  const [graphDetailId, setGraphDetailId] = useState<string | null>(null);
   const showAuthors = prefs.showAuthors !== false;
   const showBilingualTitles = useReaderStore(
     (state) => state.libraryPreferences.showBilingualTitles === true,
@@ -388,10 +389,12 @@ export function PaperLibrary({
       if (
         e.button === 0 &&
         !(e.target as Element).closest(
-          '[data-base-ui-portal], [data-paper-id], [data-attachment-row], .detail-sheet, button, a, input, textarea, select, label, [role="button"], [role="separator"], [role="tab"], [contenteditable="true"]',
+          '[data-base-ui-portal], [data-paper-id], [data-attachment-row], .detail-sheet, .paper-graph, button, a, input, textarea, select, label, [role="button"], [role="separator"], [role="tab"], [contenteditable="true"]',
         )
-      )
+      ) {
+        setGraphDetailId(null);
         ui.select(null);
+      }
     };
     main.addEventListener("pointerdown", away);
     return () => main.removeEventListener("pointerdown", away);
@@ -867,6 +870,7 @@ export function PaperLibrary({
             <Tabs
               value={layout}
               onValueChange={(value) => {
+                setGraphDetailId(null);
                 if (value === "graph") ui.stopPicking();
                 void savePaperPreferences((p) => ({
                   ...p,
@@ -915,10 +919,12 @@ export function PaperLibrary({
                   selectedId={selectedId}
                   showBilingualTitles={showBilingualTitles}
                   onSelect={(doc) => {
+                    setGraphDetailId(null);
                     useAttachments.setState({ selected: null });
                     ui.select(doc.id);
                   }}
                   onOpen={openDocument}
+                  onDetails={(doc) => setGraphDetailId(doc.id)}
                 />
               </Suspense>
             ) : visible.length || table ? (
@@ -1272,8 +1278,13 @@ export function PaperLibrary({
             </div>
           )}
           <DetailSheet
-            open={!!selected && !picking}
-            onClose={() => ui.select(null)}
+            open={
+              !!selected && !picking && (!graph || graphDetailId === selected.id)
+            }
+            onClose={() => {
+              if (graph) setGraphDetailId(null);
+              else ui.select(null);
+            }}
             container={libraryBody}
             label="论文详情"
             width={prefs.detailWidth}
@@ -1841,6 +1852,8 @@ function PaperRow({
                       id={doc.id}
                       venue={doc.metadata.venue || ""}
                       venueShort={doc.metadata.venueShort}
+                      doi={doc.metadata.doi}
+                      url={doc.metadata.url}
                       config={journalRankConfig}
                     />
                   </div>
@@ -1937,6 +1950,8 @@ function PaperRow({
                 id={doc.id}
                 venue={doc.metadata.venue || ""}
                 venueShort={doc.metadata.venueShort}
+                doi={doc.metadata.doi}
+                url={doc.metadata.url}
                 config={journalRankConfig}
               />
             </div>

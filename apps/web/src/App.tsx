@@ -16,9 +16,12 @@ import {
   X,
   Tags,
   CirclePlus,
+  BookOpenCheck,
   Info,
   Trash2,
   BookOpenText,
+  Globe,
+  Sigma,
 } from "lucide-react";
 import { version } from "../../desktop/package.json";
 import { api, RequestError } from "@neoread/api";
@@ -63,6 +66,7 @@ import { LibrarySidebarResizer } from "./LibrarySidebarResizer";
 import { LibraryBatchButton } from "./LibraryBatchButton";
 import { usePaperUI } from "./papers/state";
 import { ImportPaperDialog } from "./papers/ImportPaperDialog";
+import { PublicationReviewDialog } from "./papers/PublicationReviewDialog";
 import { LibraryModeSwitcher, libraryModes } from "./LibraryModeSwitcher";
 import { Settings } from "./Settings";
 import {
@@ -92,6 +96,9 @@ import { filterDocuments, initialFilters } from "./library";
 import { GuideHost } from "./guide/GuideHost";
 import { SearchInput } from "./SearchInput";
 import { openExternalLink } from "./reading-links";
+import { StudyPage } from "./research/StudyPage";
+import { studyKinds, studyLabels, type StudyKind } from "../../../packages/neoread-core/src/research-daily";
+import { ScholarPage } from "./research/ScholarPage";
 // Scan detection may finish without changing processing rows, so every poll
 // re-reads OCR notices; refreshOCR coalesces the requests.
 const pollOCR = () => void refreshOCR();
@@ -103,6 +110,7 @@ const onEmptyLibrary = (target: EventTarget) =>
     '.book-card, .detail-sheet, button, a, input, textarea, select, label, [role="button"], [role="separator"], [role="menu"], [role="dialog"]',
   );
 export function App() {
+  const personalBuild = window.neoreadDesktop?.personalBuild;
   const {
     documents: allDocuments,
     active,
@@ -131,6 +139,9 @@ export function App() {
     () => new Map(jobs.map((job) => [job.documentId, job])),
     [jobs],
   );
+  const [researchView, setResearchView] = useState<"" | StudyKind | "scholar">("");
+  const study = window.neoreadDesktop?.study;
+  const scholarInbox = window.neoreadDesktop?.scholarInbox;
   const [settings, setSettings] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>();
   const openSettings = (target?: SettingsTarget) => {
@@ -182,6 +193,7 @@ export function App() {
   const [error, setError] = useState("");
   const [command, setCommand] = useState(false);
   const [importingPaper, setImportingPaper] = useState(false);
+  const [reviewingPublications, setReviewingPublications] = useState(false);
   const [nav, setNav] = useState(true);
   useShortcut("libraryLeft", () => setNav((value) => !value), !active);
   useShortcut("search", () => setCommand(true), !active);
@@ -435,6 +447,7 @@ export function App() {
     }
   };
   const switchMode = (next: LibraryMode) => {
+    setResearchView("");
     if (next === mode) return;
     setFilter("all");
     setFilters(initialFilters);
@@ -603,6 +616,11 @@ export function App() {
             <aside
               className={`library-sidebar ${nav ? "" : "collapsed"}`}
               inert={!nav}
+              onClickCapture={({ target }) => {
+                if (researchView && target instanceof Element &&
+                    target.closest("nav, .library-sidebar-header, [role=menuitem]") &&
+                    !target.closest("[data-research-navigation]")) setResearchView("");
+              }}
             >
               <div className="window-drag-handle" aria-hidden="true" />
               <div className="library-sidebar-header">
@@ -617,6 +635,21 @@ export function App() {
                   <Search className="size-4.5" />
                 </Button>
               </div>
+              {(study || scholarInbox) && (
+                <nav className="space-y-1" aria-label="研究工作台" data-research-navigation>
+                  {study && studyKinds.map(kind => {
+                    const Icon = kind === "math" ? Sigma : BookOpenText;
+                    return <Button key={kind} variant="ghost" className={`nav-item ${researchView === kind ? "active" : ""}`}
+                      aria-current={researchView === kind ? "page" : undefined} onClick={() => setResearchView(kind)}>
+                      <Icon className="size-4" />{studyLabels[kind]}
+                    </Button>;
+                  })}
+                  {scholarInbox && <Button variant="ghost" className={`nav-item ${researchView === "scholar" ? "active" : ""}`}
+                    aria-current={researchView === "scholar" ? "page" : undefined} onClick={() => setResearchView("scholar")}>
+                    <Globe className="size-4" />Scholar Inbox
+                  </Button>}
+                </nav>
+              )}
               {papers ? (
                 <PaperSidebar
                   documents={documents}
@@ -711,6 +744,16 @@ export function App() {
                     {busy ? "导入中…" : papers ? "导入论文" : "导入文档"}
                   </span>
                 </Button>
+                {papers && (
+                  <Button
+                    variant="ghost"
+                    className="nav-item"
+                    onClick={() => setReviewingPublications(true)}
+                  >
+                    <BookOpenCheck className="size-4" />
+                    检查正式发表来源
+                  </Button>
+                )}
                 <Button
                   data-tour="open-settings"
                   variant="ghost"
@@ -738,14 +781,21 @@ export function App() {
                   <span>
                     关于{" "}
                     <span className="text-muted-foreground/70">
-                      ({version})
+                      ({personalBuild ? `个人构建 ${personalBuild}` : version})
                     </span>
                   </span>
                 </Button>
               </div>
             </aside>
             {nav && <LibrarySidebarResizer />}
-            {papers ? (
+            {(researchView === "math" || researchView === "classic") && study ? (
+              <StudyPage key={researchView} kind={researchView} bridge={study} navOpen={nav} toggleNav={() => setNav(!nav)}
+                openPaper={id => { const doc = documents.find(d => d.id === id); if (doc) openDocument(doc); else toast.error("当前文库中未找到原文，请检查书库位置或回收站。"); }}
+                openSettings={() => openSettings({ tab: "agent", anchor: "settings-task-models" })} />
+            ) : researchView === "scholar" && scholarInbox ? (
+              <ScholarPage bridge={scholarInbox} navOpen={nav} toggleNav={() => setNav(!nav)} openDocument={openDocument}
+                suspended={settings || command || about || guide || importingPaper || reviewingPublications || !!overviewDocument || !!usageDocument} />
+            ) : papers ? (
               <PaperLibrary
                 openDocuments={theme.documentTabs ? openDocuments : undefined}
                 documents={documents}
@@ -1020,6 +1070,12 @@ export function App() {
           onOpenChange={setImportingPaper}
           onChooseFiles={(folder) => chooseFiles(folder)}
         />
+        {papers && reviewingPublications && (
+          <PublicationReviewDialog
+            papers={documents}
+            onClose={() => setReviewingPublications(false)}
+          />
+        )}
         <GuideHost
           ready={!loading && !error}
           version={version}
@@ -1041,7 +1097,7 @@ export function App() {
             <dl className="space-y-2 text-sm">
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">版本</dt>
-                <dd>{version}</dd>
+                <dd>{personalBuild ? `${version} · 个人构建 ${personalBuild}` : version}</dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">官网</dt>

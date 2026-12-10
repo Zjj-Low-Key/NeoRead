@@ -241,3 +241,82 @@ it("reloads cached ratings when only the venue abbreviation changes and ignores 
   expect(host.textContent).not.toContain("CCF C");
   await act(async () => root.unmount());
 });
+
+it("displays CVPR CCF only when enabled by the selected indicators", async () => {
+  vi.mocked(api.documentJournalRank).mockResolvedValue({
+    status: "found",
+    badges: [
+      { key: "ccf", name: "CCF", value: "A" },
+      { key: "eii", name: "EI", value: "EI" },
+    ],
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    for (const { filterMode, selected, visible } of [
+      { filterMode: "include", selected: ["eii"], visible: false },
+      { filterMode: "include", selected: ["ccf", "eii"], visible: true },
+      { filterMode: "exclude", selected: ["ccf"], visible: false },
+      { filterMode: "exclude", selected: [], visible: true },
+    ] as const) {
+      await act(async () =>
+        root.render(
+          <JournalRankBadges
+            id="cvpr"
+            venue="CVPR 2024"
+            config={{
+              enabled: true,
+              hasKey: true,
+              filterMode,
+              selected: [...selected],
+              available: [],
+            }}
+          />,
+        ),
+      );
+      expect(host.textContent?.includes("CCF A")).toBe(visible);
+      expect(host.textContent).toContain("EI EI");
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("removes the main conference badge when workshop metadata arrives", async () => {
+  vi.mocked(api.documentJournalRank)
+    .mockResolvedValueOnce({
+      status: "found",
+      badges: [{ key: "ccf", name: "CCF", value: "A" }],
+    })
+    .mockResolvedValueOnce({ status: "notFound", badges: [] });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const config = {
+    enabled: true,
+    hasKey: true,
+    filterMode: "include" as const,
+    selected: ["ccf"],
+    available: [],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <JournalRankBadges id="cvpr" venue="CVPR 2024" config={config} />,
+      ),
+    );
+    expect(host.textContent).toContain("CCF A");
+    await act(async () =>
+      root.render(
+        <JournalRankBadges
+          id="cvpr"
+          venue="CVPR 2024"
+          doi="10.1109/CVPRW63382.2024.00651"
+          config={config}
+        />,
+      ),
+    );
+    expect(host.textContent).not.toContain("CCF A");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

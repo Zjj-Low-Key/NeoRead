@@ -381,15 +381,14 @@ func (a piProviderAdapter) resolve(ctx context.Context, vision bool) (APIConnect
 	if err != nil {
 		return c, completionRequest{}, generationError(ErrorModel, "无法读取已连接账号的模型")
 	}
-	selected, efforts, task := a.config.Models[a.provider], a.config.Efforts[a.provider], a.task
-	if task == taskTranslation {
-		selected, efforts = a.config.TranslationModels[a.provider], a.config.TranslationEfforts[a.provider]
-	}
+	task := a.task
+	modelsByProvider, effortsByProvider := a.config.taskModels(task)
+	selected, efforts := modelsByProvider[a.provider], effortsByProvider[a.provider]
 	if vision && a.config.VisionModels[a.provider] != "" {
 		selected, efforts, task = a.config.VisionModels[a.provider], a.config.VisionEfforts[a.provider], taskVision
 	}
 	if selected == "" {
-		selected = defaultTaskModel(task, a.provider, models)
+		selected = defaultTaskModel(recommendationTask(task), a.provider, models)
 		if selected == "" && len(models) > 0 {
 			selected = models[0].ID
 		}

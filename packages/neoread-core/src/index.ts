@@ -920,10 +920,14 @@ export interface AIConfig {
   primary: string;
   models: Record<string, string>;
   efforts?: Record<string, Record<string, ReasoningEffort>>;
+  /** Omitted or empty follows the configured chat Agent. */
+  translationAgent?: string;
   translationModels?: Record<string, string>;
   translationEfforts?: Record<string, Record<string, ReasoningEffort>>;
   /** Translation style and terminology preferences. Empty uses the default. */
   translationPrompt?: string;
+  researchModels?: Record<string, string>;
+  researchEfforts?: Record<string, Record<string, ReasoningEffort>>;
   /** Image-input model of the "api" agent; other agents use their chat model. */
   visionModels?: Record<string, string>;
   visionEfforts?: Record<string, Record<string, ReasoningEffort>>;
@@ -941,6 +945,8 @@ export interface AIConfig {
 export interface AgentModel {
   contextWindow?: number;
   maxOutputTokens?: number;
+  thoughtChoices?: { value: string; name: string }[];
+  thoughtDefault?: string;
   effortInfo?: {
     mode: "levels" | "budget" | "fixed" | "unknown";
     note: string;

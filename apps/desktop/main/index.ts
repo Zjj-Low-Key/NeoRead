@@ -1,4 +1,5 @@
 import { renderMarkdownPDF, cancelMarkdownPDF } from "./markdown-pdf";
+import { registerResearchDesktop } from "./research/ipc";
 import { saveExportFile } from "./export-file";
 import { confirmReaderMigration } from "./migration-confirmation";
 import { startupAppearanceArgument } from "../startup-appearance";
@@ -171,6 +172,7 @@ let pendingLibraryMove:
     }
   | undefined;
 const root = resolve(__dirname, "../..");
+const layoutWorker = () => app.isPackaged ? join(process.resourcesPath, "processor", "main.mjs") : join(root, "processor", "dist", "main.mjs");
 /** Word template and WPS add-in files (apps/cite-plugins in development). */
 const citePluginsDirectory = () =>
   app.isPackaged
@@ -233,12 +235,12 @@ async function startServer() {
         ...childEnv,
         NEOREAD_TOKEN: serverToken,
         NEOREAD_NODE: process.execPath,
+        NEOREAD_ACP_WORKER: join(__dirname, "question-worker.cjs"),
+        NEOREAD_ACP_DB: join(app.getPath("userData"), "research-daily.sqlite"),
         NEOREAD_AGENT: app.isPackaged
           ? join(process.resourcesPath, "agent.asar", "dist", "main.mjs")
           : join(root, "agent", "dist", "main.mjs"),
-        NEOREAD_PROCESSOR: app.isPackaged
-          ? join(process.resourcesPath, "processor", "main.mjs")
-          : join(root, "processor", "dist", "main.mjs"),
+        NEOREAD_PROCESSOR: layoutWorker(),
       },
       stdio: ["pipe", "pipe", "pipe"],
     },
@@ -710,7 +712,7 @@ app
         backgroundColor: nativeWindowTone(palette, nativeTheme.shouldUseDarkColors).background,
         webPreferences: {
           preload: join(__dirname, "preload.cjs"),
-          additionalArguments: [startupAppearanceArgument(preferences)],
+          additionalArguments: [startupAppearanceArgument(preferences), ...(app.isPackaged && isolation.workspace ? ["--neoread-personal-build"] : [])],
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
@@ -986,6 +988,16 @@ app
       )
         throw new Error("Invalid sender");
     };
+    const stopResearch = registerResearchDesktop(event => {
+      if (event) settingsSender(event);
+      return window;
+    }, recoveryServer ? undefined : (path, init) => {
+      const crop = /^\/asset\/([a-f0-9]{32})\/(p\d+-b\d+\.png)$/.exec(path);
+      return fetch(`${url}${crop ? `/pub/${serverToken}/${crop[1]}/assets/${crop[2]}` : path}`, {
+        ...init, redirect: "error", headers: { ...init.headers, Authorization: `Bearer ${serverToken}` },
+      });
+    });
+    runtimeController.signal.addEventListener("abort", stopResearch, { once: true });
     const mobileOwner = (event: Electron.IpcMainInvokeEvent) => {
       settingsSender(event);
       if (!mobileLibrary || quitting || closing) throw new Error("手机书库服务不可用");

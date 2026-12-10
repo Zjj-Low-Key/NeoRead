@@ -54,9 +54,12 @@ type AIConfig struct {
 	Efforts       map[string]map[string]string `json:"efforts,omitempty"`
 	// Translation choices are independent of chat. An empty model means
 	// NeoRead picks the fast tier from the live catalog.
+	TranslationAgent   *string                      `json:"translationAgent,omitempty"`
 	TranslationModels  map[string]string            `json:"translationModels,omitempty"`
 	TranslationEfforts map[string]map[string]string `json:"translationEfforts,omitempty"`
 	TranslationPrompt  *string                      `json:"translationPrompt,omitempty"`
+	ResearchModels     map[string]string            `json:"researchModels,omitempty"`
+	ResearchEfforts    map[string]map[string]string `json:"researchEfforts,omitempty"`
 	// The API agent also picks a model for image input. Other agents send
 	// images to their chat model.
 	VisionModels  map[string]string            `json:"visionModels,omitempty"`
@@ -108,7 +111,7 @@ type AIResult struct {
 
 func validAgent(p string) bool {
 	_, ok := piProviders[p]
-	return p == "api" || ok
+	return p == "api" || ok || isACPAgent(p) && acpAvailable()
 }
 func (s *Server) aiConfig() AIConfig {
 	s.configMu.Lock()
@@ -341,6 +344,10 @@ func (s *Server) putAIConfig(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请选择主 Agent")
 		return
 	}
+	if c.TranslationAgent != nil && *c.TranslationAgent != "" && (!validAgent(*c.TranslationAgent) || isACPAgent(*c.TranslationAgent)) {
+		fail(w, 400, "请选择可用于翻译的 Agent")
+		return
+	}
 	if c.TranslationPrompt != nil {
 		value := strings.TrimSpace(*c.TranslationPrompt)
 		if utf8.RuneCountInString(value) > 6000 {
@@ -349,11 +356,11 @@ func (s *Server) putAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		c.TranslationPrompt = &value
 	}
-	for _, efforts := range []map[string]map[string]string{c.Efforts, c.TranslationEfforts, c.VisionEfforts} {
+	for _, efforts := range []map[string]map[string]string{c.Efforts, c.TranslationEfforts, c.ResearchEfforts, c.VisionEfforts} {
 		for provider, models := range efforts {
 			// Preserve settings from providers unavailable in this build when
 			// clients round-trip the shared configuration.
-			if !validAgent(provider) {
+			if !validAgent(provider) || isACPAgent(provider) {
 				continue
 			}
 			for _, effort := range models {
@@ -375,6 +382,12 @@ func (s *Server) putAIConfig(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
+	if c.TranslationAgent == nil {
+		c.TranslationAgent = old.TranslationAgent
+	}
+	if isACPAgent(c.Primary) && !isACPAgent(old.Primary) && old.Primary != "" && (c.TranslationAgent == nil || *c.TranslationAgent == "") {
+		c.TranslationAgent = &old.Primary
+	}
 	if c.TranslationPrompt == nil {
 		c.TranslationPrompt = old.TranslationPrompt
 	}
@@ -386,6 +399,12 @@ func (s *Server) putAIConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.TranslationEfforts == nil {
 		c.TranslationEfforts = old.TranslationEfforts
+	}
+	if c.ResearchModels == nil {
+		c.ResearchModels = old.ResearchModels
+	}
+	if c.ResearchEfforts == nil {
+		c.ResearchEfforts = old.ResearchEfforts
 	}
 	if c.VisionModels == nil {
 		c.VisionModels = old.VisionModels
@@ -457,7 +476,7 @@ func (s *Server) putAIConfig(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	p := r.PathValue("provider")
-	if !validAgent(p) && p != "text-api" && p != "image-api" {
+	if isACPAgent(p) || !validAgent(p) && p != "text-api" && p != "image-api" {
 		fail(w, 400, "未知连接")
 		return
 	}

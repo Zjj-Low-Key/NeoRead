@@ -69,3 +69,11 @@ await build({
   outfile: "dist/migration-preload.cjs",
   external: ["electron"],
 });
+
+await build({
+  entryPoints: ["main/research/question-worker.ts"],
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  outfile: "dist/question-worker.cjs",
+});

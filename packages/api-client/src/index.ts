@@ -136,6 +136,9 @@ export class RequestError extends Error {
 
 export type OriginalRevision =
   paths["/api/documents/{id}/original-integrity"]["get"]["responses"][200]["content"]["application/json"];
+type PublicationCheck = paths["/api/documents/{id}/publication/check"]["post"]["responses"][200]["content"]["application/json"];
+export type PublicationCandidate = NonNullable<PublicationCheck["candidate"]>;
+type PublicationUpdate = paths["/api/documents/{id}/publication/apply"]["post"]["responses"][200]["content"]["application/json"];
 
 /** A provider login rejection; the upstream response is kept separate from the user message. */
 export class PiLoginError extends RequestError {
@@ -634,6 +637,10 @@ export const api = {
     request<Processing>(`/api/documents/${encodeURIComponent(id)}/reparse`, {
       method: "POST",
     }),
+  checkPublication: (id: string, signal?: AbortSignal) =>
+    request<PublicationCheck>(`/api/documents/${encodeURIComponent(id)}/publication/check`, { method: "POST", signal }),
+  applyPublication: (id: string, token: string) =>
+    request<PublicationUpdate>(`/api/documents/${encodeURIComponent(id)}/publication/apply`, { method: "POST", body: JSON.stringify({ token }) }),
   originalRevision: (id: string, signal?: AbortSignal) =>
     request<OriginalRevision>(
       `/api/documents/${encodeURIComponent(id)}/original-integrity`,

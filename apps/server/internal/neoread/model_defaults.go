@@ -11,9 +11,41 @@ type modelTask string
 const (
 	taskChat        modelTask = "chat"
 	taskTranslation modelTask = "translation"
+	taskResearch    modelTask = "research"
 	// Only the API agent picks a separate model for image input.
 	taskVision modelTask = "vision"
 )
+
+func (c AIConfig) taskAgent(task modelTask) string {
+	if task == taskTranslation && c.TranslationAgent != nil && *c.TranslationAgent != "" {
+		return *c.TranslationAgent
+	}
+	if task == taskTranslation && isACPAgent(c.Primary) {
+		return ""
+	}
+	return c.Primary
+}
+
+func (c AIConfig) taskModels(task modelTask) (map[string]string, map[string]map[string]string) {
+	switch task {
+	case taskTranslation:
+		return c.TranslationModels, c.TranslationEfforts
+	case taskResearch:
+		return c.ResearchModels, c.ResearchEfforts
+	case taskVision:
+		return c.VisionModels, c.VisionEfforts
+	default:
+		return c.Models, c.Efforts
+	}
+}
+
+// Research uses chat's general-purpose recommendation unless explicitly configured.
+func recommendationTask(task modelTask) modelTask {
+	if task == taskResearch {
+		return taskChat
+	}
+	return task
+}
 
 // Families are ordered by preference for each task. Chat prefers the most
 // capable everyday tier; translation prefers the fast tier with acceptable quality.

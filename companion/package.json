@@ -1,0 +1,25 @@
+{
+  "name": "neoread-companion",
+  "version": "0.11.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "desktop": "node desktop/main.mjs",
+    "build:reader": "node scripts/build-reader.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@mdit/plugin-katex": "1.2.1",
+    "dictionary-en": "4.0.0",
+    "katex": "0.19.1",
+    "markdown-it": "15.0.3",
+    "nspell": "2.1.5",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

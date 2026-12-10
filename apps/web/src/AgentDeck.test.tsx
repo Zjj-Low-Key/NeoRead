@@ -4,7 +4,6 @@ import { act, type ReactNode, type WheelEventHandler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentDeck, type DeckItem } from "./AgentDeck";
-import { toast } from "sonner";
 
 vi.mock("@neoread/ui/components/dialog", () => ({
   Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
@@ -46,14 +45,12 @@ it("centres a focused guide target without selecting the provider", async () => 
           front="codex"
           open
           onOpenChange={openChange}
-          onPick={pick}
+          onBrowse={pick}
           onDetail={() => true}
           onRefresh={() => {}}
           refreshing={false}
           loadCalls={async () => []}
           onPanelClose={() => {}}
-          onFallback={() => {}}
-          usable={() => true}
         />,
       ),
     );
@@ -68,12 +65,13 @@ it("centres a focused guide target without selecting the provider", async () => 
     ).toBe("api");
     expect(pick).not.toHaveBeenCalled();
     await act(async () => target.click());
-    expect(pick).toHaveBeenCalledWith("api");
-    expect(openChange).toHaveBeenCalledWith(false);
+    expect(pick).not.toHaveBeenCalled();
+    expect(openChange).not.toHaveBeenCalled();
     const dismiss = host.querySelector<HTMLElement>(
       '[data-tour="agent-deck-dismiss"]',
     )!;
     await act(async () => dismiss.click());
+    expect(pick).toHaveBeenCalledExactlyOnceWith("api");
     expect(openChange).toHaveBeenCalledWith(false);
   } finally {
     await act(async () => root.unmount());
@@ -82,7 +80,7 @@ it("centres a focused guide target without selecting the provider", async () => 
   }
 });
 
-it("allows clicking a disconnected card to start login without selecting it", async () => {
+it("browses a disconnected card without changing or closing a connection", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   useReaderStore.getState().setTheme({ reducedMotion: true });
   const host = document.createElement("div");
@@ -106,14 +104,12 @@ it("allows clicking a disconnected card to start login without selecting it", as
           front="claude"
           open
           onOpenChange={close}
-          onPick={pick}
+          onBrowse={pick}
           onDetail={() => false}
           onRefresh={() => {}}
           refreshing={false}
           loadCalls={async () => []}
           onPanelClose={() => {}}
-          onFallback={() => {}}
-          usable={() => false}
         />,
       ),
     );
@@ -121,9 +117,8 @@ it("allows clicking a disconnected card to start login without selecting it", as
       '[data-slot="agent-select"]',
     )!;
     await act(async () => card.click());
-    expect(pick).toHaveBeenCalledWith("claude");
+    expect(pick).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    expect(card.getAttribute("aria-checked")).toBe("false");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -132,7 +127,7 @@ it("allows clicking a disconnected card to start login without selecting it", as
 });
 
 it.each([true, false])(
-  "checks the centered card on close (usable: %s)",
+  "remembers the browsed card on close independently of its readiness: %s",
   async (ready) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     useReaderStore.getState().setTheme({ reducedMotion: true });
@@ -140,10 +135,6 @@ it.each([true, false])(
     document.body.append(host);
     const root = createRoot(host);
     const pick = vi.fn(() => true);
-    const fallback = vi.fn();
-    const warning = vi
-      .spyOn(toast, "warning")
-      .mockImplementation(() => "toast");
     const close = vi.fn();
     const items: DeckItem[] = ["codex", "api"].map((id) => ({
       id,
@@ -161,14 +152,12 @@ it.each([true, false])(
             front="codex"
             open
             onOpenChange={close}
-            onPick={pick}
-            onFallback={fallback}
+            onBrowse={pick}
             onDetail={() => true}
             onRefresh={() => {}}
             refreshing={false}
             loadCalls={async () => []}
             onPanelClose={() => {}}
-            usable={(id) => id !== "api" || ready}
           />,
         ),
       );
@@ -183,15 +172,7 @@ it.each([true, false])(
         host.querySelector<HTMLButtonElement>('[aria-label="收起"]')!.click(),
       );
       expect(close).toHaveBeenCalledWith(false);
-      if (ready) {
-        expect(pick).toHaveBeenCalledWith("api");
-        expect(fallback).not.toHaveBeenCalled();
-        expect(warning).not.toHaveBeenCalled();
-      } else {
-        expect(pick).not.toHaveBeenCalled();
-        expect(fallback).toHaveBeenCalledWith("codex");
-        expect(warning).toHaveBeenCalledOnce();
-      }
+      expect(pick).toHaveBeenCalledExactlyOnceWith("api");
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -201,7 +182,7 @@ it.each([true, false])(
   },
 );
 
-it("keeps the selected agent when the saved front card is stale", async () => {
+it("opens on the last browsed card rather than the task's Agent", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   useReaderStore.getState().setTheme({ reducedMotion: true });
   const host = document.createElement("div");
@@ -224,22 +205,19 @@ it("keeps the selected agent when the saved front card is stale", async () => {
           front="api"
           open
           onOpenChange={() => {}}
-          onPick={pick}
-          onFallback={() => {}}
+          onBrowse={pick}
           onDetail={() => true}
           onRefresh={() => {}}
           refreshing={false}
           loadCalls={async () => []}
           onPanelClose={() => {}}
-          usable={() => true}
         />,
       ),
     );
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[aria-label="收起"]')!.click(),
     );
-    expect(pick).toHaveBeenCalledWith("codex");
-    expect(pick).not.toHaveBeenCalledWith("api");
+    expect(pick).toHaveBeenCalledExactlyOnceWith("api");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -271,14 +249,12 @@ it("does not open the deck while the agent configuration is loading", async () =
           open={false}
           disabled
           onOpenChange={openChange}
-          onPick={() => true}
-          onFallback={() => {}}
+          onBrowse={() => {}}
           onDetail={() => true}
           onRefresh={() => {}}
           refreshing={false}
           loadCalls={async () => []}
           onPanelClose={() => {}}
-          usable={() => true}
         />,
       ),
     );
@@ -295,7 +271,7 @@ it("does not open the deck while the agent configuration is loading", async () =
   }
 });
 
-it("follows a refreshed selection before the user navigates", async () => {
+it("does not recenter on a changed task preference", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   useReaderStore.getState().setTheme({ reducedMotion: true });
   const host = document.createElement("div");
@@ -316,14 +292,12 @@ it("follows a refreshed selection before the user navigates", async () => {
         front="codex"
         open
         onOpenChange={() => {}}
-        onPick={pick}
-        onFallback={() => {}}
+        onBrowse={pick}
         onDetail={() => true}
         onRefresh={() => {}}
         refreshing={false}
         loadCalls={async () => []}
         onPanelClose={() => {}}
-        usable={() => true}
       />,
     );
   try {
@@ -332,8 +306,7 @@ it("follows a refreshed selection before the user navigates", async () => {
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[aria-label="收起"]')!.click(),
     );
-    expect(pick).toHaveBeenCalledWith("api");
-    expect(pick).not.toHaveBeenCalledWith("codex");
+    expect(pick).toHaveBeenCalledExactlyOnceWith("codex");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -347,7 +320,6 @@ async function scrollDeck(
   reduced = false,
   reverse = false,
   dismissEarly = false,
-  ready = true,
   events = 3,
 ) {
   vi.useFakeTimers();
@@ -406,14 +378,12 @@ async function scrollDeck(
           front="0"
           open
           onOpenChange={() => {}}
-          onPick={pick}
+          onBrowse={pick}
           onDetail={() => true}
           onRefresh={() => {}}
           refreshing={false}
           loadCalls={async () => []}
           onPanelClose={() => {}}
-          onFallback={() => {}}
-          usable={() => ready}
         />,
       ),
     );
@@ -428,8 +398,7 @@ async function scrollDeck(
       await act(async () =>
         host.querySelector<HTMLButtonElement>('[aria-label="收起"]')!.click(),
       );
-      if (ready) expect(pick).toHaveBeenCalledTimes(1);
-      else expect(pick).not.toHaveBeenCalled();
+      expect(pick).toHaveBeenCalledTimes(1);
     }
     const during = distance();
     // CSS must not interpolate either wheel updates or loop-edge jumps.
@@ -453,11 +422,7 @@ async function scrollDeck(
       '[data-tour="agent-deck"] [data-center="true"]',
     );
     expect(centered).not.toBeNull();
-    if (ready)
-      expect(pick).toHaveBeenLastCalledWith(
-        centered?.getAttribute("data-agent"),
-      );
-    else expect(pick).not.toHaveBeenCalled();
+    if (!dismissEarly) expect(pick).not.toHaveBeenCalled();
     return { firstInput, during, next, coasting, settled, lateTravel };
   } finally {
     await act(async () => root.unmount());
@@ -496,9 +461,9 @@ it("eases mouse wheel notches instead of jumping a whole card per event", async 
 });
 
 it("moves one card for a single short wheel notch", async () => {
-  const notch = await scrollDeck(40, false, false, false, true, 1);
+  const notch = await scrollDeck(40, false, false, false, 1);
   expect(notch.settled).toBeCloseTo(deckStep());
-  const back = await scrollDeck(-40, false, false, false, true, 1);
+  const back = await scrollDeck(-40, false, false, false, 1);
   expect(back.settled).toBeCloseTo(-deckStep());
 });
 
@@ -519,12 +484,8 @@ it("keeps wheel navigation immediate with reduced motion", async () => {
   expect(reduced.settled).toBe(reduced.during);
 });
 
-it("selects the ready wheel target when closed before the wheel timer fires", async () => {
+it("remembers the wheel target when closed before the wheel timer fires", async () => {
   await scrollDeck(240, true, false, true);
-});
-
-it("keeps the existing selection when scrolling to an unready agent", async () => {
-  await scrollDeck(240, true, false, true, false);
 });
 
 afterEach(() => useReaderStore.getState().setTheme({ reducedMotion: false }));

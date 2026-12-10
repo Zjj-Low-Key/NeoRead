@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -72,15 +73,34 @@ func TestCompanionOfflineSnapshot(t *testing.T) {
 	if !bytes.Equal(asset("pdf", one.PDF, 200), pdf) {
 		t.Fatal("unparsed original cannot be read")
 	}
+	checkRange := func(from int, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("GET", "http://127.0.0.1:17840"+offlineRoute+"papers/"+doc.ID+"/pdf/"+one.PDF.Hash, nil)
+		r.Header.Set("Authorization", "Bearer "+s.Token)
+		r.Header.Set("Range", "bytes="+strconv.Itoa(from)+"-")
+		r.Header.Set("If-Range", `"`+one.PDF.Hash+`"`)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("range at %d: status %d wanted %d", from, w.Code, status)
+		}
+		return w
+	}
+	resumed := checkRange(7, 206)
+	if resumed.Header().Get("Content-Range") != "bytes 7-"+strconv.Itoa(len(pdf)-1)+"/"+strconv.Itoa(len(pdf)) ||
+		resumed.Header().Get("ETag") != `"`+one.PDF.Hash+`"` || !bytes.Equal(resumed.Body.Bytes(), pdf[7:]) {
+		t.Fatal("incorrect original PDF suffix")
+	}
+	checkRange(len(pdf), 416)
 	var reading offlineReading
-	if err = json.Unmarshal(asset("reading", one.Reading, 200), &reading); err != nil || reading.Paper.ID != doc.ID || len(reading.Blocks) != 0 {
+	if err = json.Unmarshal(asset("reading", one.Reading, 200), &reading); err != nil || reading.Paper.ID != doc.ID || len(reading.Blocks) != 0 || reading.LayoutPDFSHA256 != "" {
 		t.Fatal("unparsed reading snapshot", err)
 	}
 	var picture bytes.Buffer
 	if err = png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
 		t.Fatal(err)
 	}
-	m := layoutManifest{Pages: 1, Blocks: []PDFBlock{{ID: "p1-b1", Page: 1, Label: "text", Text: "Original text", Bounds: pdfPageBounds{Width: .5, Height: .2}}, {ID: "p1-b2", Page: 1, Label: "image", Image: "assets/p1-b2.png", Bounds: pdfPageBounds{Width: .2, Height: .2}}}}
+	m := layoutManifest{InputSHA256: one.PDF.Hash, Pages: 1, Blocks: []PDFBlock{{ID: "p1-b1", Page: 1, Label: "text", Text: "Original text", Bounds: pdfPageBounds{Width: .5, Height: .2}}, {ID: "p1-b2", Page: 1, Label: "image", Image: "assets/p1-b2.png", Bounds: pdfPageBounds{Width: .2, Height: .2}}}}
 	layout, _ := json.Marshal(m)
 	dir := s.analysisDir(doc.ID)
 	if err = atomicFile(filepath.Join(dir, "assets", "p1-b2.png"), picture.Bytes()); err != nil {
@@ -110,6 +130,9 @@ func TestCompanionOfflineSnapshot(t *testing.T) {
 	body := asset("reading", two.Reading, 200)
 	if bytes.Contains(body, []byte("private")) || !bytes.Contains(body, []byte("已保存译文")) || !bytes.Contains(body, []byte("my notes")) || !bytes.Contains(body, []byte("margin")) {
 		t.Fatalf("projection: %s", body)
+	}
+	if err = json.Unmarshal(body, &reading); err != nil || reading.LayoutPDFVersion != "current" {
+		t.Fatal("matching PDF and layout not marked current", err)
 	}
 	if !bytes.Equal(asset("images/p1-b2", two.Images[0].offlineAsset, 200), picture.Bytes()) {
 		t.Fatal("wrong image")
@@ -147,9 +170,56 @@ func TestCompanionOfflineSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	asset("pdf", one.PDF, 409)
+	checkRange(7, 409)
 	four := manifest().Entries[0]
 	if !bytes.Equal(asset("pdf", four.PDF, 200), mutated) {
 		t.Fatal("same mtime edit not detected")
+	}
+	// Changing the original alone must not relabel old layout coordinates as new.
+	if err = json.Unmarshal(asset("reading", four.Reading, 200), &reading); err != nil ||
+		reading.LayoutPDFSHA256 != one.PDF.Hash || reading.LayoutPDFVersion != "stale" {
+		t.Fatal("offline reading lost the layout's actual source", err)
+	}
+	if four.Reading == three.Reading || four.Images[0] != three.Images[0] {
+		t.Fatal("replacing just the PDF must invalidate reading provenance but not the preview")
+	}
+	m.InputSHA256 = ""
+	layout, _ = json.Marshal(m)
+	if err = atomicFile(filepath.Join(dir, "manifest.json"), layout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Store.DB.Exec(`INSERT INTO original_revisions(document_id,accepted_hash,observed_hash,deferred_hash)
+ VALUES(?,?,?,?) ON CONFLICT(document_id) DO UPDATE SET accepted_hash=excluded.accepted_hash,observed_hash=excluded.observed_hash,deferred_hash=excluded.deferred_hash`,
+		doc.ID, one.PDF.Hash[:32], four.PDF.Hash, four.PDF.Hash); err != nil {
+		t.Fatal(err)
+	}
+	legacy := manifest().Entries[0]
+	reading = offlineReading{}
+	if err = json.Unmarshal(asset("reading", legacy.Reading, 200), &reading); err != nil ||
+		reading.LayoutPDFSHA256 != "" || reading.LayoutPDFVersion != "stale" {
+		t.Fatal("deferred replacement hid the stale legacy layout", err)
+	}
+	if _, err = s.Store.DB.Exec(`UPDATE original_revisions SET accepted_hash=?,deferred_hash='' WHERE document_id=?`, four.PDF.Hash, doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	accepted := manifest().Entries[0]
+	if err = json.Unmarshal(asset("reading", accepted.Reading, 200), &reading); err != nil ||
+		reading.LayoutPDFVersion != "unknown" || accepted.Reading == legacy.Reading {
+		t.Fatal("accepting a PDF invalidates cached legacy status but does not prove layout provenance", err)
+	}
+	m.InputSHA256 = four.PDF.Hash
+	layout, _ = json.Marshal(m)
+	if err = atomicFile(filepath.Join(dir, "manifest.json"), layout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Store.DB.Exec(`INSERT INTO original_annotation_revisions(annotation_id,document_id,original_hash) VALUES('a',?,?)`, doc.ID, one.PDF.Hash); err != nil {
+		t.Fatal(err)
+	}
+	reparsed := manifest().Entries[0]
+	if err = json.Unmarshal(asset("reading", reparsed.Reading, 200), &reading); err != nil ||
+		reading.LayoutPDFVersion != "current" || len(reading.Annotations) != 1 || !reading.Annotations[0].PreviousOriginal ||
+		reading.Note != "new notes" || reading.Annotations[0].Note != "margin" {
+		t.Fatal("reparse should clear the warning but preserve old notes and identify old anchors", err)
 	}
 	foreign := strings.Repeat("f", 32)
 	if w := get("papers/" + foreign + "/pdf/" + four.PDF.Hash); w.Code != 404 {

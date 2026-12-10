@@ -33,6 +33,33 @@ func TestTranslationPromptSettingsPreserveAndReset(t *testing.T) {
 	}
 }
 
+func TestTranslationAgentPreferenceDoesNotChangeChat(t *testing.T) {
+	s := testServer(t)
+	route := "/api/ai/config"
+	write := func(body string) {
+		t.Helper()
+		if out := request(t, s, "PUT", route, strings.NewReader(body)); out.Code != 200 {
+			t.Fatalf("config = %d %s", out.Code, out.Body.String())
+		}
+	}
+	write(`{"primary":"codex","translationAgent":"claude","translationModels":{"claude":"sonnet"}}`)
+	snapshot := snapshotTranslationOptions(s.aiConfig())
+	write(`{"primary":"kimi"}`)
+	config := s.aiConfig()
+	if config.Primary != "kimi" || config.taskAgent(taskTranslation) != "claude" || config.TranslationModels["claude"] != "sonnet" {
+		t.Fatal("changing question answering overwrote translation")
+	}
+	write(`{"primary":"kimi","translationAgent":""}`)
+	config = s.aiConfig()
+	if config.taskAgent(taskTranslation) != "kimi" {
+		t.Fatal("explicitly following question answering did not restore the default")
+	}
+	frozen := snapshot.apply(config)
+	if frozen.Primary != "kimi" || frozen.taskAgent(taskTranslation) != "claude" {
+		t.Fatal("saved translation run did not retain its independently selected Agent")
+	}
+}
+
 func TestTranslationPromptAppliesToTextButNotChatOrSource(t *testing.T) {
 	s, p, m := translationFixture(t)
 	var prompts, systems []string

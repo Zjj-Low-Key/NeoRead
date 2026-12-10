@@ -146,7 +146,7 @@ export class MobileLibraryHost {
         void this.stop();
       }
     });
-    child.stdin.write(`${JSON.stringify(endpoint)}\n`);
+    child.stdin.write(`${JSON.stringify({ ...endpoint, studyArchive: join(this.options.profile, "research-daily.sqlite") })}\n`);
   }
 
   private receive(event: Record<string, unknown>) {

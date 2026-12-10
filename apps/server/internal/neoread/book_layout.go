@@ -403,6 +403,10 @@ func (s *Server) mergeLayout(id, work string) error {
 			warnings = append(warnings, w)
 		}
 	}
+	// The merged coordinates only have a single source if both batches do.
+	if current.InputSHA256 != added.InputSHA256 {
+		delete(raw, "inputSHA256")
+	}
 	for key, value := range map[string]any{"blocks": blocks, "parsedPages": parsed, "incompletePages": incomplete, "warnings": warnings} {
 		if raw[key], err = json.Marshal(value); err != nil {
 			return err

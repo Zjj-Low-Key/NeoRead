@@ -2550,12 +2550,12 @@ kbd {
   height: 10px;
   -webkit-app-region: drag;
 }
-.app[data-platform="darwin"] :is(.library-topbar, .neoread-toolbar) {
+.app[data-platform="darwin"] :is(.library-topbar, .neoread-toolbar, .research-header) {
   -webkit-app-region: drag;
 }
 .app[data-platform="darwin"]
-  :is(.library-topbar, .neoread-toolbar)
-  :is(button, input, a, select, textarea, [role="button"]) {
+  :is(.library-topbar, .neoread-toolbar, .research-header)
+  :is(button, input, a, select, textarea, [role="button"], .research-header label) {
   -webkit-app-region: no-drag;
 }
 .app[data-platform="darwin"] .neoread-toolbar,
@@ -4545,6 +4545,41 @@ textarea.citation-preview {
 .settings-panel [data-settings-block] {
   scroll-margin-top: 46px;
   outline: none;
+}
+.settings-agent-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  min-height: 2rem;
+  margin-bottom: 0.65rem;
+}
+.settings-agent-subsection {
+  margin-block: 0.85rem 0;
+}
+.settings-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+.settings-agent-fields, .settings-agent-model {
+  display: grid;
+  grid-template-columns: minmax(4rem, 5.5rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.settings-agent-model { grid-template-columns: minmax(4rem, 5.5rem) minmax(7.75rem, 9rem) minmax(0, 1fr) 7.25rem; }
+.settings-acp-model { position: relative; min-width: 0; }
+.settings-acp-model > :first-child { position: absolute; inset-inline-start: 0.625rem; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.settings-acp-model select { padding-inline-start: 2.25rem; }
+.settings-agent-model-hint { grid-column: span 2; }
+@media (max-width: 650px) {
+  .settings-agent-model { grid-template-columns: minmax(4rem, 5.5rem) minmax(0, 1fr); }
+  .settings-agent-model-hint { grid-column: 2; }
 }
 .highlight-color-row {
   position: relative;

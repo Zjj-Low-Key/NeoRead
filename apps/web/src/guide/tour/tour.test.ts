@@ -251,7 +251,7 @@ describe("tour steps", () => {
       '[data-tour="agent-detail"] [aria-label="返回卡片"]',
     );
   });
-  it("points at the API card once API Key is chosen", () => {
+  it("points at API configuration once API Key is chosen", () => {
     const { view } = at(1, {
       ...inSettings,
       method: "api",
@@ -261,7 +261,7 @@ describe("tour steps", () => {
     expect(view?.pointer).toEqual({
       gesture: "click",
       target:
-        '[data-tour="agent-deck"][data-spread] [data-tour="agent-card"][data-agent="api"]',
+        '[data-tour="agent-deck"][data-spread] [data-tour="agent-card"][data-agent="api"] [aria-label="配置 API Key"]',
     });
   });
   it("points at the key field and DeepSeek inside the API settings", () => {
@@ -285,22 +285,17 @@ describe("tour steps", () => {
     expect(id).toBe("agent");
     expect(view?.focus).toEqual(['[data-tour="agent-deck"][data-spread]']);
   });
-  it("points at a detected agent card", () => {
+  it("moves a connected user from carousel browsing to the independent chat selector", () => {
     const agents = [
       { id: "codex", status: "missing" as const },
       { id: "claude", status: "ready" as const },
     ];
-    const view = at(1, { ...local, agents }).view;
-    expect(view?.title).toBe("选择 Claude");
-    expect(view?.click).toEqual(['[data-tour="agent-deck"][data-spread]']);
-    expect(view?.focus).toEqual([
-      '[data-tour="agent-deck"][data-spread] [data-tour="agent-card"][data-agent="claude"]',
-    ]);
-    expect(view?.pointer).toEqual({
-      gesture: "click",
-      target:
-        '[data-tour="agent-deck"][data-spread] [data-tour="agent-card"][data-agent="claude"]',
-    });
+    const browsing = at(1, { ...local, agents }).view;
+    expect(browsing?.title).toBe("收起 Agent 卡片");
+    expect(browsing?.body).toContain("任务模型");
+    const tasks = at(1, { ...local, agents, deckOpen: false }).view;
+    expect(tasks?.title).toBe("选择问答 Agent");
+    expect(tasks?.click).toEqual(["#chat-agent-choice"]);
   });
   it("suggests logging in or an API key when nothing works", () => {
     const failed = at(1, {

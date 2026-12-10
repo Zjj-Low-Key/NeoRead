@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+android {
+    namespace 'app.neoread.companion'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.neoread.companion'
+        minSdk 26
+        targetSdk 35
+        versionCode 21
+        versionName '0.11.0'
+        testInstrumentationRunner 'app.neoread.companion.OfflineSeedInstrumentation'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir(rootProject.layout.buildDirectory.dir('reader'))
+    sourceSets.main.assets.srcDir(rootProject.layout.buildDirectory.dir('tailnet/assets'))
+    // The NDK emits 16 KiB-aligned binaries; AGP keeps them uncompressed and aligned.
+    defaultConfig.ndk.abiFilters 'arm64-v8a', 'x86_64'
+}
+
+def privateWire = rootProject.layout.buildDirectory.file('tailnet/neoread-tailnet.aar')
+def buildTailnet = rootProject.tasks.register('buildTailnetAndroid', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'bash', 'scripts/build-tailnet.sh', 'android'
+    inputs.files rootProject.fileTree('tailnet') { exclude '**/*_test.go' }, rootProject.file('scripts/build-tailnet.sh'), rootProject.file('scripts/tailnet-notices.py')
+    outputs.file privateWire
+    outputs.dir rootProject.layout.buildDirectory.dir('tailnet/assets')
+}
+dependencies {
+    implementation files(privateWire).builtBy(buildTailnet)
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.1'
+}
+tasks.named('preBuild') {
+    dependsOn buildTailnet
+    dependsOn rootProject.tasks.register('buildReader', Exec) {
+        workingDir rootProject.projectDir
+        commandLine 'node', 'scripts/build-reader.mjs'
+        inputs.dir rootProject.file('reader')
+        inputs.dir rootProject.file('licenses')
+        inputs.files rootProject.file('package-lock.json'), rootProject.file('scripts/build-reader.mjs')
+        outputs.dir rootProject.layout.buildDirectory.dir('reader')
+    }
+}

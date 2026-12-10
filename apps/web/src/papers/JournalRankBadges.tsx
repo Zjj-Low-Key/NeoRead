@@ -24,11 +24,15 @@ export function JournalRankBadges({
   id,
   venue,
   venueShort,
+  doi,
+  url,
   config,
 }: {
   id: string;
   venue: string;
   venueShort?: string;
+  doi?: string;
+  url?: string;
   config: JournalRankConfig | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -66,7 +70,7 @@ export function JournalRankBadges({
       cancelled = true;
       observer?.disconnect();
     };
-  }, [id, venue, venueShort, config?.enabled, config?.hasKey]);
+  }, [id, venue, venueShort, doi, url, config?.enabled, config?.hasKey]);
   const badges =
     result?.badges.filter((badge) =>
       config?.filterMode === "exclude"

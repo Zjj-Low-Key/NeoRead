@@ -35,12 +35,10 @@ func apiCapabilityKey(model string) string { return "api:" + model }
 // apiTaskModel is the user's choice for a task; empty means automatic.
 func apiTaskModel(c AIConfig, task modelTask, vision bool) string {
 	if vision {
-		return c.VisionModels["api"]
+		task = taskVision
 	}
-	if task == taskTranslation {
-		return c.TranslationModels["api"]
-	}
-	return c.Models["api"]
+	models, _ := c.taskModels(task)
+	return models["api"]
 }
 
 // apiCapable reports whether the API agent can serve a task: the chosen model
@@ -61,17 +59,15 @@ func apiCapable(c AIConfig, task modelTask, vision bool) bool {
 // API agent picks models by its own per-model checks; built-in agents only
 // need a connection.
 func primaryCapable(c AIConfig, task modelTask) bool {
-	if c.Primary == "api" {
+	provider := c.taskAgent(task)
+	if provider == "api" {
 		return apiCapable(c, task, false)
 	}
-	return piReady(c, c.Primary, false)
+	return piReady(c, provider, false)
 }
 
 func (s *Server) apiAgentAdapter(c AIConfig, task modelTask) piAPIAdapter {
-	models, efforts := c.Models, c.Efforts
-	if task == taskTranslation {
-		models, efforts = c.TranslationModels, c.TranslationEfforts
-	}
+	models, efforts := c.taskModels(task)
 	choice := func(models map[string]string, efforts map[string]map[string]string) apiModelChoice {
 		model := models["api"]
 		level := efforts["api"][model]
@@ -80,7 +76,7 @@ func (s *Server) apiAgentAdapter(c AIConfig, task modelTask) piAPIAdapter {
 		}
 		return apiModelChoice{model, level}
 	}
-	return piAPIAdapter{apiAgentAdapter{c.API, choice(models, efforts), choice(c.VisionModels, c.VisionEfforts), task, func(ctx context.Context) ([]AgentModel, error) {
+	return piAPIAdapter{apiAgentAdapter{c.API, choice(models, efforts), choice(c.VisionModels, c.VisionEfforts), recommendationTask(task), func(ctx context.Context) ([]AgentModel, error) {
 		return s.apiAgentModels(ctx, c)
 	}}, s.Store.Root}
 }

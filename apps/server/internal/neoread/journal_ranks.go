@@ -124,6 +124,9 @@ func (s *Server) getJournalRankConfig(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 	}
 	for key, name := range fields {
+		if strings.HasPrefix(key, "custom:") && strings.EqualFold(name, "CCF") {
+			name = "CCF（自定义）"
+		}
 		c.Available = append(c.Available, journalRankField{key, name})
 	}
 	order := map[string]int{}
@@ -225,7 +228,8 @@ func parseJournalRank(raw []byte) (journalRankResult, error) {
 		Msg  string `json:"msg"`
 		Data struct {
 			OfficialRank struct {
-				All map[string]any `json:"all"`
+				All    map[string]any `json:"all"`
+				Select map[string]any `json:"select"`
 			} `json:"officialRank"`
 			CustomRank map[string]any `json:"customRank"`
 		} `json:"data"`
@@ -294,7 +298,7 @@ func parseJournalRank(raw []byte) (journalRankResult, error) {
 			}
 			keys := make([]string, 0, len(v))
 			for name := range v {
-				if name != "year" && name != "version" {
+				if name != "year" && name != "version" && name != "subject" && name != "category" {
 					keys = append(keys, name)
 				}
 			}
@@ -308,9 +312,22 @@ func parseJournalRank(raw []byte) (journalRankResult, error) {
 	for key := range response.Data.OfficialRank.All {
 		keys = append(keys, key)
 	}
+	// The official field can occur in both maps. Prefer all and keep one
+	// selectable key; community datasets still have their own UUID keys.
+	for _, ranks := range []map[string]any{response.Data.OfficialRank.All, response.Data.OfficialRank.Select} {
+		walk("ccf", "", ranks["ccf"])
+		if len(result.Badges) == 0 {
+			walk("ccf", "", ranks["CCF"])
+		}
+		if len(result.Badges) != 0 {
+			break
+		}
+	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		walk(key, "", response.Data.OfficialRank.All[key])
+		if key != "ccf" && key != "CCF" {
+			walk(key, "", response.Data.OfficialRank.All[key])
+		}
 	}
 	// Custom ranks refer to rankInfo entries by UUID and a numeric level.
 	// Keep the UUID in the choice key because abbreviated names can repeat.
@@ -363,6 +380,9 @@ func parseJournalRank(raw []byte) (journalRankResult, error) {
 }
 
 func (s *Server) cachedJournalRank(name, hash string, refresh bool) (journalRankResult, bool) {
+	if refresh {
+		return journalRankResult{}, false
+	}
 	var raw, checked string
 	err := s.Store.DB.QueryRow("SELECT body,checked_at FROM journal_rank_cache WHERE name=? AND key_hash=?", name, hash).Scan(&raw, &checked)
 	if err != nil {
@@ -373,10 +393,11 @@ func (s *Server) cachedJournalRank(name, hash string, refresh bool) (journalRank
 		return journalRankResult{}, false
 	}
 	when, err := time.Parse(time.RFC3339Nano, checked)
-	if err != nil || (!refresh && time.Since(when) > 30*24*time.Hour) {
-		return journalRankResult{}, false
+	ttl := 30 * 24 * time.Hour
+	if result.Status == "notFound" {
+		ttl = 24 * time.Hour
 	}
-	if refresh {
+	if err != nil || time.Since(when) > ttl {
 		return journalRankResult{}, false
 	}
 	return result, true
@@ -473,8 +494,23 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 	queries := []string{publicationName}
 	name := journalName(publicationName)
 	strategy := ""
-	if conference, ok := matchConference(publicationName); ok {
-		knownConference = true
+	short := strings.Join(strings.Fields(doc.Metadata.VenueShort), " ")
+	conference, known := matchConference(publicationName)
+	cvpr := cvprRankUnrelated
+	if known && conference.Abbreviation == "CVPR" {
+		cvpr = cvprRankMain
+	} else if !known {
+		cvpr = classifyCVPRRankVenue(publicationName)
+	}
+	if cvpr == cvprRankMain {
+		if isCVPRCompanion(doc.Metadata, short) {
+			cvpr, known = cvprRankCompanion, false
+		} else if !known {
+			conference, known = matchConference("CVPR")
+		}
+	}
+	knownConference = known
+	if known {
 		queries = []string{conference.FullName}
 		// Some distinct conferences share an abbreviation (FSE, SEC, ISWC).
 		// Such a short name cannot identify either publication for ranking.
@@ -482,7 +518,7 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 			queries = []string{conference.FullName, conference.Abbreviation}
 		}
 		strategy = "conference-v2:"
-	} else if short := strings.Join(strings.Fields(doc.Metadata.VenueShort), " "); short != "" {
+	} else if short != "" && cvpr != cvprRankCompanion && classifyCVPRRankVenue(short) != cvprRankMain {
 		position, indexed := conferenceIndex[normalizeConferenceName(short)]
 		if !indexed || position >= 0 {
 			queries = []string{publicationName, short}
@@ -499,10 +535,16 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := journalKeyHash(key)
 	refresh := r.URL.Query().Get("refresh") == "1"
+	// Cache the upstream response only. Apply the current directory and track
+	// checks equally to network results and to existing positive/negative rows.
+	respondRank := func(result journalRankResult) {
+		result = cvpr.apply(result)
+		queryStatus = result.Status
+		respond(w, 200, result)
+	}
 	if cached, ok := s.cachedJournalRank(name, hash, refresh); ok {
 		cacheHit = true
-		queryStatus = cached.Status
-		respond(w, 200, cached)
+		respondRank(cached)
 		return
 	}
 	value, err, shared := s.journalRankRequests.Do(hash+":"+name, func() (any, error) {
@@ -531,6 +573,5 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, err.Error())
 		return
 	}
-	queryStatus = value.(journalRankResult).Status
-	respond(w, 200, value)
+	respondRank(value.(journalRankResult))
 }

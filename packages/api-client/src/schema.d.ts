@@ -3023,6 +3023,133 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/documents/{id}/publication/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Check public bibliographic evidence for an active paper. Does not update the library. A candidate token is scoped to the paper and reviewed revision; a PDF source is not a guarantee of access. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Publication check */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            status: "candidate" | "current" | "not-found" | "unavailable";
+                            message?: string;
+                            candidate?: {
+                                token: string;
+                                title: string;
+                                venue: string;
+                                date: string;
+                                doi?: string;
+                                /** Format: uri */
+                                evidence: string;
+                                pdf: boolean;
+                                changes: {
+                                    field: string;
+                                    before: string;
+                                    after: string;
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Error */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{id}/publication/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Apply the explicitly selected evidence. A changed paper or expired review must be checked again. Preserves notes and annotations and never requests translation. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        token: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Confirmed changes */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            updated: boolean;
+                            pdfReplaced: boolean;
+                            message?: string;
+                        };
+                    };
+                };
+                /** @description Error; a stale review returns 409 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/documents/{id}/original-integrity": {
         parameters: {
             query?: never;
@@ -6468,6 +6595,8 @@ export interface components {
                     [key: string]: components["schemas"]["ReasoningEffort"];
                 };
             };
+            /** @description Translation provider. Empty follows the chat provider; omission preserves the saved selection. */
+            translationAgent?: string;
             /** @description Translation model by provider. Empty uses the provider's fast-tier recommendation. */
             translationModels?: {
                 [key: string]: string;
@@ -6476,6 +6605,14 @@ export interface components {
             translationPrompt?: string;
             /** @description Translation effort by provider and model ID. Defaults to medium. */
             translationEfforts?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["ReasoningEffort"];
+                };
+            };
+            researchModels?: {
+                [key: string]: string;
+            };
+            researchEfforts?: {
                 [key: string]: {
                     [key: string]: components["schemas"]["ReasoningEffort"];
                 };

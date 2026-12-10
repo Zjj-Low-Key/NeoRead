@@ -83,6 +83,7 @@ type GenerationService struct {
 	translationInstructions string
 	timeout                 time.Duration // Zero uses the standard generation timeout.
 	primary                 string
+	fixedProvider           bool
 	connections             map[string]generationConnection
 	usageSink               func(UsageCall) error
 	recheck                 func(provider string, err error)
@@ -93,12 +94,21 @@ func (s *Server) generationService(config AIConfig) *GenerationService {
 }
 
 func (s *Server) taskGenerationService(config AIConfig, task modelTask) *GenerationService {
-	g := &GenerationService{primary: config.Primary, connections: map[string]generationConnection{}}
+	g := &GenerationService{primary: config.taskAgent(task), connections: map[string]generationConnection{}}
+	if task == taskTranslation {
+		g.fixedProvider = config.TranslationAgent != nil && *config.TranslationAgent != ""
+	}
 	if task == taskTranslation && config.TranslationPrompt != nil {
 		g.translationInstructions = *config.TranslationPrompt
 	}
 	for p := range piProviders {
 		g.connections[p] = generationConnection{piProviderAdapter{s, p, config, task}, piReady(config, p, false), piReady(config, p, true), true}
+	}
+	if task == taskChat && acpAvailable() {
+		for _, provider := range []string{"antigravity", "omp"} {
+			model := config.Models[provider]
+			g.connections[provider] = generationConnection{Adapter: acpAdapter{provider, model, config.Efforts[provider][model]}, VerifiedText: true}
+		}
 	}
 	g.recheck = s.recheckAfterFailure
 	g.connections["api"] = generationConnection{s.apiAgentAdapter(config, task), apiCapable(config, task, false), apiCapable(config, task, true), true}
@@ -265,7 +275,7 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	if ctx.Err() != nil {
 		return AIResult{}, ctx.Err()
 	}
-	if errorKind(err) == ErrorSave || errorKind(err) == ErrorBusy {
+	if g.fixedProvider || errorKind(err) == ErrorSave || errorKind(err) == ErrorBusy {
 		return AIResult{}, err
 	}
 	if adapter, ok := primary.Adapter.(piProviderAdapter); ok && adapter.config.piConnections[g.primary].pi != nil {
@@ -297,6 +307,9 @@ func (g *GenerationService) ValidateInput(in AIInput, interactive bool) error {
 	p := g.connections[g.primary]
 	if p.VerifiedText && (!vision || p.VerifiedVision) {
 		return nil
+	}
+	if g.fixedProvider {
+		return generationError(ErrorCapability, "指定的翻译 Agent 不可用，请在设置中检测连接")
 	}
 	target := "text-api"
 	if vision {

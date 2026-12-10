@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "@neoread/api";
 import type { AIConfig, AgentModel } from "@neoread/core";
+import type { StudyDesktop, StudyOverview } from "../../../packages/neoread-core/src/research-daily";
 import { TaskModels, taskChoice } from "./TaskModels";
 import { useReaderStore } from "./store";
 vi.mock("@neoread/api", () => ({
@@ -109,6 +110,73 @@ it("returns translation to automatic selection", async () => {
   await choose("翻译模型", "Sonnet");
   expect(config.translationModels).toEqual({ claude: "" });
 });
+it("configures translation and report independently of the question-answering Agent", async () => {
+  const saveSchedule = vi.fn(async () => {});
+  const bridge = { saveSchedule } as unknown as StudyDesktop;
+  const overview: StudyOverview = {
+    today: "2026-12-09", entries: { math: [], classic: [] }, lastRuns: {},
+    schedule: { agent: "kimi", time: "13:30", enabled: true },
+    connections: { antigravity: { path: "/fixture/agy", custom: false, state: "ready" }, omp: { path: "/fixture/omp", custom: false, state: "ready" } },
+  };
+  const agents = ["claude", "codex", "kimi", "antigravity", "omp"].map(id => ({ id, name: id, available: true }));
+  vi.mocked(api.agentModels).mockImplementation(async provider => provider === "claude" ? models : [
+    { ...models[0], id: `${provider}-default`, name: `${provider} Default` },
+    { ...models[1], id: `${provider}-custom`, name: `${provider} Custom`, recommendedFor: [] },
+  ]);
+  await act(async () => root.render(<TaskModels disabled={false} agents={agents} daily={bridge} dailyOverview={overview} />));
+  const changeAgent = async (label: string, value: string) => act(async () => {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label} Agent"]`)!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await changeAgent("翻译", "codex");
+  await choose("翻译模型", "codex Custom");
+  await choose("数学知识模型", "kimi Custom");
+  expect(config.primary).toBe("claude");
+  expect(config.models).toEqual({ claude: "opus" });
+  expect(config.translationAgent).toBe("codex");
+  expect(config.translationModels).toEqual({ codex: "codex-custom" });
+  expect(config.researchModels).toEqual({ kimi: "kimi-custom" });
+  expect(host.querySelector('select[aria-label="翻译 Agent"] option[value="omp"]')).toBeNull();
+  expect(host.querySelector('select[aria-label="问答 Agent"] option[value="omp"]')).not.toBeNull();
+  await changeAgent("数学知识", "omp");
+  expect(saveSchedule).toHaveBeenCalledExactlyOnceWith({ agent: "kimi", agents: { math: "omp" }, time: "13:30", enabled: true });
+});
+
+it.each(["antigravity", "omp"] as const)("%s uses only its live ACP catalog and discards the old thought choice on a model switch", async agent => {
+  const saveAgentOptions = vi.fn(async () => {});
+  const daily = { saveAgentOptions } as unknown as StudyDesktop;
+  const makeOverview = (model: string, thought: string, choices: { value: string; name: string }[]): StudyOverview => ({
+    today: "2026-12-09", entries: { math: [], classic: [] }, lastRuns: {},
+    schedule: { agent, time: "13:30", enabled: true },
+    connections: {
+      antigravity: { path: "/fixture/agy", custom: false, state: "ready" },
+      omp: { path: "/fixture/omp", custom: false, state: "ready" },
+      [agent]: { path: "/fixture/current", custom: true, state: "ready", configuration: {
+        selection: { model, thought },
+        model: { current: model, choices: [{ value: "quick", name: "Quick" }, { value: "deep", name: "Deep" }] },
+        thought: { current: choices[0].value, choices },
+      } },
+    },
+  });
+  const change = async (label: string, value: string) => act(async () => {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => root.render(<TaskModels disabled={false} daily={daily}
+    dailyOverview={makeOverview("quick", "medium", [{ value: "medium", name: "Medium" }])} />));
+  await change("数学知识模型", "deep");
+  expect(saveAgentOptions).toHaveBeenLastCalledWith(agent, { model: "deep", thought: "" }, "math");
+  await act(async () => root.render(<TaskModels disabled={false} daily={daily}
+    dailyOverview={makeOverview("deep", "", [{ value: "high", name: "High" }, { value: "extra", name: "Extra" }])} />));
+  const thought = host.querySelector<HTMLSelectElement>('select[aria-label="数学知识思考强度"]')!;
+  expect(Array.from(thought.options, option => option.textContent)).toEqual(["CLI 默认（High）", "High", "Extra"]);
+  await change("数学知识思考强度", "extra");
+  expect(saveAgentOptions).toHaveBeenLastCalledWith(agent, { model: "deep", thought: "extra" }, "math");
+  expect(api.saveAIConfig).not.toHaveBeenCalled();
+});
+
 const checked = { checkedAt: "2026-10-09" };
 const apiModels: AgentModel[] = [
   {

@@ -16,11 +16,11 @@ export function TranslationPromptSettings({
   useEffect(() => setDraft(value), [value]);
   return (
     <section>
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="settings-agent-heading">
         <h3 id={`${id}-title`} className="min-w-0 text-sm font-medium">
           翻译提示词
         </h3>
-        <div className="flex shrink-0 gap-2">
+        <div className="settings-agent-actions">
           <Button
             variant="ghost"
             size="sm"

@@ -92,6 +92,7 @@ type PDFBlock struct {
 	OCRLines []pdfOCRLine `json:"ocrLines,omitempty"`
 }
 type layoutManifest struct {
+	InputSHA256          string         `json:"inputSHA256,omitempty"`
 	// PDF document information (Title, Author, …) as read by PDF.js.
 	Metadata             map[string]any `json:"metadata"`
 	ScanDetectionVersion int            `json:"scanDetectionVersion,omitempty"`

@@ -36,8 +36,8 @@ export function CustomPromptSettings() {
       "无法保存常用 prompt，请检查连接或存储空间；最多 50 条，每条提示词不超过 16,000 UTF-8 字节。",
     );
   return (
-    <section className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+    <section>
+      <div className="settings-agent-heading">
         <h3 className="text-sm font-medium">常用 prompt</h3>
         <Button
           size="sm"
@@ -67,7 +67,7 @@ export function CustomPromptSettings() {
           </Button>
         </div>
       )}
-      <div className="space-y-2">
+      <div className="mt-2 space-y-2">
         {prompts.map((p) => (
           <div key={p.id} className="flex items-center gap-2">
             <span className="min-w-0 flex-1 truncate" title={p.description}>

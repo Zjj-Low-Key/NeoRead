@@ -87,6 +87,7 @@ type Server struct {
 	scholarMu              sync.Mutex
 	companionOffline       offlineShelf
 	scholar                *scholar.Client
+	publicationTickets     publicationTickets
 	journalRankMu          sync.Mutex
 	journalRankLast        time.Time
 	journalRankRequests    singleflight.Group
@@ -123,6 +124,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerOriginalIntegrity(mux)
 	s.registerCompanionOffline(mux)
 	if runtimeenv.Default.Enabled() {
+		mux.HandleFunc("POST /api/desktop-runtime/research-answer", s.answerResearchQuestion)
+		mux.HandleFunc("POST /api/desktop-runtime/research-write", s.writeResearchDraft)
 		mux.HandleFunc("POST /api/desktop-runtime/{stage}", func(w http.ResponseWriter, r *http.Request) {
 			var values map[string]*string
 			if !decode(w, r, &values) {
@@ -185,6 +188,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/note-images/{name}", s.downloadNoteImage)
 	mux.HandleFunc("POST /api/documents/{id}/metadata/lookup", s.lookupMetadata)
 	mux.HandleFunc("PATCH /api/documents/{id}/publication", s.savePublicationRecord)
+	mux.HandleFunc("POST /api/documents/{id}/publication/check", s.checkPublication)
+	mux.HandleFunc("POST /api/documents/{id}/publication/apply", s.applyPublication)
 	mux.HandleFunc("POST /api/libraries/papers/title-translations", s.backfillPaperTitles)
 	mux.HandleFunc("GET /api/processing", s.processingList)
 	mux.HandleFunc("POST /api/translate-selection", s.translateSelection)
@@ -382,7 +387,7 @@ func localRequests(token string, allowVite bool, next http.Handler) http.Handler
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data: https://arxiv.org https://www.arxiv.org https://openreview.net https://openaccess.thecvf.com https://proceedings.mlr.press https://proceedings.neurips.cc https://aclanthology.org https://*.github.io; font-src 'self' data:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
 			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
@@ -721,7 +726,8 @@ func validLocation(data json.RawMessage, kind string) bool {
 	return l.Href != "" && err == nil && l.Progression >= 0 && l.Progression <= 1 && validEPUBLocator(l.Locator, l.Href) && validEPUBTranslationLocations(data) && validEPUBBlockLocation(data)
 }
 func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
-	d, err := s.Store.Document(r.PathValue("id"))
+	var expectedMetadata string
+	d, err := scanDocument(s.Store.DB.QueryRow(`SELECT `+documentColumns+` FROM documents WHERE id=?`, r.PathValue("id")), &expectedMetadata)
 	if err != nil {
 		fail(w, 404, "文档不存在")
 		return
@@ -866,6 +872,12 @@ func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	query := "UPDATE documents SET title=COALESCE(?,title),author=COALESCE(?,author),favorite=COALESCE(?,favorite),progress=COALESCE(?,progress),percentage=COALESCE(?,percentage),last_opened_at=COALESCE(?,last_opened_at),category=COALESCE(?,category),tags=COALESCE(?,tags),folders=COALESCE(?,folders),library=COALESCE(?,library),metadata=COALESCE(?,metadata),reading_status=COALESCE(?,reading_status),category_source=CASE WHEN ? IS NOT NULL THEN 'manual' ELSE category_source END,classification_status=CASE WHEN ? IS NOT NULL THEN 'done' ELSE classification_status END,classification_error=CASE WHEN ? IS NOT NULL THEN '' ELSE classification_error END WHERE id=?"
 	args := []any{title, author, v.Favorite, progress, v.Percentage, openedAt, category, tags, folders, library, metadata, status, category, category, category, d.ID}
+	if metadata != nil {
+		// A manual metadata edit must not undo a publication applied after its
+		// initial read, nor overwrite another concurrent metadata edit.
+		query += " AND metadata=?"
+		args = append(args, expectedMetadata)
+	}
 	if v.ExpectedFolders != nil {
 		if v.Folders == nil {
 			fail(w, 400, "须同时指定分类")
@@ -882,13 +894,17 @@ func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "保存失败")
 		return
 	}
-	if v.ExpectedFolders != nil {
+	if v.ExpectedFolders != nil || metadata != nil {
 		changed, err := result.RowsAffected()
 		if err != nil {
 			fail(w, 500, "无法确认分类更新")
 			return
 		}
 		if changed == 0 {
+			if metadata != nil {
+				fail(w, 409, "论文书目已变更，请刷新后重试")
+				return
+			}
 			fail(w, 409, "论文归属已变更，请按最新分类重试")
 			return
 		}
@@ -996,7 +1012,20 @@ func (s *Server) resource(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/pdf")
 		w.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(w, r, s.Store.File(d))
+		s.Store.publicationFileMu.RLock()
+		file, err := os.Open(s.Store.File(d))
+		s.Store.publicationFileMu.RUnlock()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, "original.pdf", info.ModTime(), file)
 		return
 	}
 	// EPUB image blocks are served as PNG at the same path as PDF blocks; the

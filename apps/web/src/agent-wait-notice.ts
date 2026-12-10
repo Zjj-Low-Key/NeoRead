@@ -37,8 +37,8 @@ export function agentWaitNotice(
       description: `${paused}，更换模型后自动继续`,
     };
   return {
-    title: "主 Agent 不可用",
-    description: `${paused}，选择并测试主 Agent 后自动继续`,
+    title: "任务 Agent 不可用",
+    description: `${paused}，选择并测试对应的任务 Agent 后自动继续`,
   };
 }
 
@@ -54,6 +54,7 @@ export function useAgentWaitNotice(
 ) {
   const documents = useReaderStore((s) => s.documents);
   const primary = useReaderStore((s) => s.aiConfig?.primary) ?? "";
+  const translation = useReaderStore((s) => s.aiConfig?.translationAgent) || primary;
   const announced = useRef(new Set<string>());
   const shown = useRef(false);
   const open = useRef(openSettings);
@@ -66,7 +67,10 @@ export function useAgentWaitNotice(
       job.converting?.status === "waiting",
   );
   const key = waiting.map((job) => job.documentId).join("\n");
-  const reason = waiting.find((job) => job.waitReason)?.waitReason;
+  const noticeJob = waiting.find((job) => job.waitReason) ?? waiting[0];
+  const reason = noticeJob?.waitReason;
+  const imagesOnly = noticeJob?.converting?.status === "waiting" && noticeJob.translating?.status !== "waiting";
+  const provider = imagesOnly ? primary : translation;
   useEffect(() => {
     const ids = key ? key.split("\n") : [];
     const fresh = ids.filter((id) => !announced.current.has(id));
@@ -75,7 +79,7 @@ export function useAgentWaitNotice(
       const titles = ids.map(
         (id) => documents.find((d) => d.id === id)?.title || "未命名文档",
       );
-      const notice = agentWaitNotice(titles, primary, reason);
+      const notice = agentWaitNotice(titles, provider, reason);
       shown.current = true;
       toast.warning(notice.title, {
         id: toastId,
@@ -104,7 +108,7 @@ export function useAgentWaitNotice(
       if (!ids.length) shown.current = false;
     }, settleMs);
     return () => clearTimeout(timer);
-  }, [key, documents, primary, reason]);
+  }, [key, documents, provider, reason]);
   useEffect(
     () => () => {
       toast.dismiss(toastId);

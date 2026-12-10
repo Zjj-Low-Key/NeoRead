@@ -1,0 +1,19 @@
+Android dependencies — Apache License, Version 2.0
+
+AndroidX WebKit and AndroidX support libraries — Android Open Source Project.
+https://developer.android.com/jetpack/androidx/releases/webkit
+
+ZXing Android Embedded — Journey Mobile and contributors.
+https://github.com/journeyapps/zxing-android-embedded/tree/4.3.0
+
+ZXing Core — ZXing authors and contributors.
+https://github.com/zxing/zxing/tree/zxing-3.4.1
+
+Kotlin standard library (transitive AndroidX and OkHttp dependency) — JetBrains and contributors.
+https://github.com/JetBrains/kotlin
+
+OkHttp 4.12.1 and Okio 3.6.0 — Square, Inc. and contributors.
+https://github.com/square/okhttp/tree/parent-4.12.1
+https://github.com/square/okio/tree/parent-3.6.0
+
+The Apache License text is included alongside this notice.

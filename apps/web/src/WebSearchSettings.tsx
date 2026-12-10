@@ -122,17 +122,17 @@ export function WebSearchSettings({
   };
   return (
     <section aria-labelledby={`${id}-title`} aria-busy={pending > 0}>
-      <h3 id={`${id}-title`} className="mb-3 text-sm font-medium">
-        联网搜索
-      </h3>
+      <div className="settings-agent-heading">
+        <h3 id={`${id}-title`} className="text-sm font-medium">联网搜索</h3>
+      </div>
       <div className="space-y-3">
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
+        <div className="settings-agent-fields">
           <label id={`${id}-provider`} className="text-sm">
             搜索 API
           </label>
           <Tabs
             value={provider || "off"}
-            className="ml-auto w-1/2 min-w-fit"
+            className="min-w-0 justify-self-end"
             onValueChange={(next) => {
               if (next === "off" || next === "deepseek" || next === "keenable")
                 saveProvider(next === "off" ? "" : next);
@@ -209,7 +209,7 @@ export function WebSearchSettings({
           </p>
         )}
         {value?.hasKey && (
-          <div className="flex justify-end">
+          <div className="settings-agent-actions">
             <Button
               type="button"
               variant="destructive-ghost"

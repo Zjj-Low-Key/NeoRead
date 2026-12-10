@@ -441,7 +441,6 @@ useReaderStore.subscribe((state, previous) => {
       primaryMode: state.libraryPreferences.primaryMode,
       provider: state.aiConfig?.primary,
       chatModel: state.aiConfig?.models[state.aiConfig.primary],
-      translationModel:
-        state.aiConfig?.translationModels?.[state.aiConfig.primary],
+      translationModel: state.aiConfig?.translationModels?.[state.aiConfig.translationAgent || state.aiConfig.primary],
     });
 });

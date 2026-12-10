@@ -18,6 +18,10 @@ type quickPaperMetadata struct {
 }
 
 func (s *Server) quickPaperMetadata(ctx context.Context, d Document) (quickPaperMetadata, error) {
+	return s.readQuickPaperMetadata(ctx, s.Store.File(d))
+}
+
+func (s *Server) readQuickPaperMetadata(ctx context.Context, input string) (quickPaperMetadata, error) {
 	var result quickPaperMetadata
 	worker, node := os.Getenv("NEOREAD_PROCESSOR"), os.Getenv("NEOREAD_NODE")
 	if worker == "" || node == "" {
@@ -29,7 +33,7 @@ func (s *Server) quickPaperMetadata(ctx context.Context, d Document) (quickPaper
 	}
 	defer os.RemoveAll(work)
 	out := filepath.Join(work, "metadata.json")
-	cmd := runtimeenv.CommandContext(ctx, node, filepath.Join(filepath.Dir(worker), "paper-metadata.mjs"), "--input", s.Store.File(d), "--output", out)
+	cmd := runtimeenv.CommandContext(ctx, node, filepath.Join(filepath.Dir(worker), "paper-metadata.mjs"), "--input", input, "--output", out)
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
 	cmd.WaitDelay = 3 * time.Second
@@ -47,7 +51,7 @@ func (s *Server) quickPaperMetadata(ctx context.Context, d Document) (quickPaper
 // lookupDocument resolves the suggested title before saving its translation.
 func (s *Server) suggestPaperTitle(ctx context.Context, id string, quick quickPaperMetadata) (title, translated string) {
 	config := s.aiConfig()
-	if !validAgent(config.Primary) || !(primaryCapable(config, taskTranslation) || capable(config, "text-api", false)) || len(quick.Pages) == 0 || strings.TrimSpace(quick.Pages[0]) == "" {
+	if !translationAgentReady(config) || len(quick.Pages) == 0 || strings.TrimSpace(quick.Pages[0]) == "" {
 		return "", ""
 	}
 	runes := []rune(quick.Pages[0])

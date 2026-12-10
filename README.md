@@ -5,7 +5,7 @@
 <h1 align="center">NeoRead</h1>
 
 <p align="center">
-  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="https://neoread.app/">官网</a> · <a href="https://github.com/cynicalight/NeoRead/releases/latest">下载</a>
+  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="https://neoread.app/">官网</a> · <a href="https://github.com/Zjj-Low-Key/NeoRead/releases/latest">下载本 fork（Mac / Android）</a>
 </p>
 
 > NeoRead的命名灵感完全来源于NeoVim，纪念那个离我渐渐远去的古法编辑器。
@@ -25,6 +25,10 @@ NeoRead 面向电子书与学术论文两种核心阅读场景，把排版、定
 ### 阅读工作台（本 fork）
 
 `feature/reading-workspace` 基于公开源码，不是 Pro 安装包。新书库默认使用灰绿色界面和 `#E3E9DE` 的 PDF 纸色（包括扫描页）；在「显示」或阅读器外观中可切回原色。点论文标签栏的 **+** 可在不关闭当前论文的情况下打开下一篇；在论文库的 **标签管理** 可以预建标签或从所有论文统一移除标签。
+
+此分支同时维护桌面工作台和 [Android 伴侣源码](companion/)。从[本 fork 的 Releases](https://github.com/Zjj-Low-Key/NeoRead/releases) 下载 `NeoRead-Workspace-macos-arm64-build-*.zip`（解压得到桌面 App）或 `NeoRead-Companion-*-test.apk`（Android）。它们不是官方 Pro 安装包。配对后，在手机端同步论文库即可离线打开数学知识和经典论文。
+
+构建包含手机连接的桌面工作台：按[伴侣的工具链说明](companion/README.md#从源码构建)准备环境，在 `companion/` 执行 `npm ci && bash scripts/build-embedded-mac.sh`，回到仓库根目录执行 `NEOREAD_PRIVATE_MOBILE_RESOURCES="$PWD/companion/build/embedded-mac" pnpm package:workspace`。Android 构建和 Node 测试均在 `companion/` 运行。
 
 macOS：工作台可独立打开原有的本地文库，不需要安装或运行官方 NeoRead。沿用 `~/Library/Application Support/NeoRead/library-location.json` 指定的位置（默认是同目录的 `library`），不复制 PDF，也不在两个应用之间同步。一个文库同时只允许一个后端写入。首次接管时导入旧工作台的阅读设置、标签页和已预建的标签；设置中仍可移动或导入书库。
 

@@ -18,14 +18,16 @@ type translationRunOptions struct {
 	OriginalSize int64  `json:"originalSize,omitempty"`
 	SourceOnly   bool   `json:"sourceOnly,omitempty"`
 	Provider     string `json:"provider"`
+	FixedAgent   bool   `json:"fixedAgent,omitempty"`
 	Model        string `json:"model"`
 	Effort       string `json:"effort"`
 	Prompt       string `json:"prompt"`
 }
 
 func snapshotTranslationOptions(c AIConfig) translationRunOptions {
-	model := c.TranslationModels[c.Primary]
-	o := translationRunOptions{Provider: c.Primary, Model: model, Effort: c.TranslationEfforts[c.Primary][model]}
+	provider := c.taskAgent(taskTranslation)
+	model := c.TranslationModels[provider]
+	o := translationRunOptions{Provider: provider, FixedAgent: c.TranslationAgent != nil && *c.TranslationAgent != "", Model: model, Effort: c.TranslationEfforts[provider][model]}
 	if c.TranslationPrompt != nil {
 		o.Prompt = *c.TranslationPrompt
 	}
@@ -36,7 +38,11 @@ func (o *translationRunOptions) apply(c AIConfig) AIConfig {
 	if o == nil || o.Provider == "" {
 		return c
 	}
-	c.Primary = o.Provider
+	if o.FixedAgent {
+		c.TranslationAgent = &o.Provider
+	} else {
+		c.Primary, c.TranslationAgent = o.Provider, nil
+	}
 	c.TranslationModels = maps.Clone(c.TranslationModels)
 	if c.TranslationModels == nil {
 		c.TranslationModels = map[string]string{}
@@ -102,7 +108,7 @@ func (s *Server) requestReparseAndTranslation(w http.ResponseWriter, r *http.Req
 	providerReady := false
 	if approvedHash == "" {
 		config = s.aiConfig()
-		providerReady = validAgent(config.Primary) && (primaryCapable(config, taskTranslation) || capable(config, "text-api", false))
+		providerReady = translationAgentReady(config)
 	}
 	if requireProvider && !providerReady {
 		fail(w, 409, "请先配置并检测翻译模型")

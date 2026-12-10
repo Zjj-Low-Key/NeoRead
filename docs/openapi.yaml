@@ -3238,6 +3238,43 @@
                 },
             },
         },
+      "/api/documents/{id}/publication/check":
+        {
+          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+          "post": {
+            "description": "Check public bibliographic evidence for an active paper. Does not update the library. A candidate token is scoped to the paper and reviewed revision; a PDF source is not a guarantee of access.",
+            "responses": {
+              "200": { "description": "Publication check", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["status"], "properties": {
+                  "status": { "type": "string", "enum": ["candidate", "current", "not-found", "unavailable"] },
+                  "message": { "type": "string" },
+                  "candidate": { "type": "object", "required": ["token", "title", "venue", "date", "evidence", "pdf", "changes"], "properties": {
+                    "token": { "type": "string" }, "title": { "type": "string" }, "venue": { "type": "string" },
+                    "date": { "type": "string" }, "doi": { "type": "string" }, "evidence": { "type": "string", "format": "uri" },
+                    "pdf": { "type": "boolean" }, "changes": { "type": "array", "items": { "type": "object", "required": ["field", "before", "after"], "properties": {
+                      "field": { "type": "string" }, "before": { "type": "string" }, "after": { "type": "string" }
+                    } } }
+                  } }
+                }
+              } } } },
+              "default": { "description": "Error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+            }
+          }
+        },
+      "/api/documents/{id}/publication/apply":
+        {
+          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+          "post": {
+            "description": "Apply the explicitly selected evidence. A changed paper or expired review must be checked again. Preserves notes and annotations and never requests translation.",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["token"], "properties": { "token": { "type": "string" } } } } } },
+            "responses": {
+              "200": { "description": "Confirmed changes", "content": { "application/json": { "schema": { "type": "object", "required": ["updated", "pdfReplaced"], "properties": {
+                "updated": { "type": "boolean" }, "pdfReplaced": { "type": "boolean" }, "message": { "type": "string" }
+              } } } } },
+              "default": { "description": "Error; a stale review returns 409", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+            }
+          }
+        },
       "/api/documents/{id}/original-integrity":
         {
           "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
@@ -7898,6 +7935,8 @@
                             { "$ref": "#/components/schemas/ReasoningEffort" },
                         },
                     },
+                  "translationAgent":
+                    { "type": "string", "description": "Translation provider. Empty follows the chat provider; omission preserves the saved selection." },
                   "translationModels":
                     {
                       "type": "object",
@@ -7914,6 +7953,18 @@
                     {
                       "type": "object",
                       "description": "Translation effort by provider and model ID. Defaults to medium.",
+                      "additionalProperties":
+                        {
+                          "type": "object",
+                          "additionalProperties":
+                            { "$ref": "#/components/schemas/ReasoningEffort" },
+                        },
+                    },
+                  "researchModels":
+                    { "type": "object", "additionalProperties": { "type": "string" } },
+                  "researchEfforts":
+                    {
+                      "type": "object",
                       "additionalProperties":
                         {
                           "type": "object",

@@ -6,15 +6,14 @@
   --graph-manual: #a05242;
   --graph-edge: color-mix(in oklab, var(--foreground) 27%, var(--background));
   position: relative;
-  isolation: isolate;
+  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
   width: 100%;
   height: 100%;
-  min-height: 420px;
+  min-height: min-content;
   min-width: 0;
-  overflow: hidden;
   color: var(--foreground);
   background: var(--background);
 }
@@ -30,48 +29,55 @@
   --graph-venue: #4c6f56;
 }
 .paper-graph-toolbar {
-  position: absolute;
-  z-index: 4;
-  inset: auto 12px 12px auto;
+  flex: none;
   display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  gap: 8px;
-  pointer-events: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.paper-graph-gesture-hint {
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 .paper-graph-zoom {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  margin-inline-start: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
-  pointer-events: auto;
 }
 .paper-graph-zoom output {
-  min-width: 42px;
+  min-width: 45px;
   text-align: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
 .paper-graph-body {
-  position: relative;
   display: flex;
   flex: 1;
-  min-height: 340px;
+  min-height: 270px;
   min-width: 0;
 }
 .paper-graph-viewport {
   position: relative;
   flex: 1;
   min-width: 0;
-  min-height: 340px;
-  overflow: hidden;
+  min-height: 270px;
+  overflow: clip;
   /* This is a two-dimensional drawing surface, not a page-scrolling area. */
   touch-action: none;
   cursor: grab;
+}
+.paper-graph-viewport:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .paper-graph-viewport[data-panning],
 .paper-graph-viewport[data-panning] .paper-graph-node {
@@ -101,12 +107,9 @@
 .paper-graph-edges .paper-graph-edge {
   fill: none;
   stroke: var(--graph-edge);
-  stroke-width: 1;
+  stroke-width: 1.2;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
-  transition:
-    stroke 180ms ease,
-    stroke-width 180ms ease;
 }
 .paper-graph-edges .paper-graph-edge[data-kind="venue"] {
   stroke-dasharray: 3 4;
@@ -116,11 +119,11 @@
   stroke-width: 1.5;
 }
 .paper-graph-edges .paper-graph-edge[data-dim] {
-  stroke: color-mix(in oklab, var(--foreground) 8%, var(--background));
+  stroke: color-mix(in oklab, var(--foreground) 12%, var(--background));
 }
 .paper-graph-edges .paper-graph-edge[data-active] {
   stroke: var(--edge-ink);
-  stroke-width: 1.5;
+  stroke-width: 1.8;
 }
 /* Dashes travel outward from the focused node; one cycle is 18 units. */
 .paper-graph-edges .paper-graph-flow {
@@ -130,57 +133,50 @@
   stroke-linecap: round;
   stroke-dasharray: 4 14;
   vector-effect: non-scaling-stroke;
-  animation: paper-graph-flow 1.6s linear infinite;
+  animation: paper-graph-flow 850ms ease-out 2;
 }
 .paper-graph-edges .paper-graph-flow[data-reverse] {
   animation-direction: reverse;
 }
 @keyframes paper-graph-flow {
-  to {
+  100% {
     stroke-dashoffset: -18;
   }
 }
 /* The base highlight stays visible when the moving dashes are disabled. */
+:root[data-reduced-motion="true"] .paper-graph :is(button, .paper-graph-dot, .paper-graph-legend-mark) {
+  transition: none;
+}
 :root[data-reduced-motion="true"] .paper-graph-flow {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .paper-graph :is(button, .paper-graph-dot, .paper-graph-legend-mark) {
+    transition: none;
+  }
   .paper-graph-flow {
     display: none;
   }
 }
 .paper-graph-node {
   --node-color: var(--graph-paper);
-  --graph-dot-size: var(--node-size, 8px);
-  transition: none;
+  --graph-dot-size: var(--node-size, 14px);
   position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 7px;
-  min-width: 24px;
-  width: auto;
-  max-width: 190px;
-  height: 30px;
-  padding: 3px 6px 3px calc(12px - var(--graph-dot-size) / 2);
-  transform: translate(-12px, -50%);
-  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  transform: translate(-50%, -50%) scale(var(--graph-inverse-scale, 1));
+  border-radius: 8px;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   cursor: grab;
   -webkit-user-select: none;
   user-select: none;
 }
-.paper-graph-node[data-bilingual][data-labelled] {
-  height: 40px;
-}
-.paper-graph-node[data-labelled="left"] {
-  flex-direction: row-reverse;
-  padding: 3px calc(12px - var(--graph-dot-size) / 2) 3px 6px;
-  transform: translate(calc(-100% + 12px), -50%);
-}
-/* Paper titles may run over author and venue dots; keep the text on top. */
-.paper-graph-node[data-kind="paper"][data-labelled] {
+.paper-graph-node[data-labelled] {
   z-index: 1;
 }
 .paper-graph-node[data-kind="author"] {
@@ -193,105 +189,103 @@
   cursor: grabbing;
   z-index: 3;
 }
-.paper-graph-node[data-selected],
-.paper-graph-node:focus-visible,
-.paper-graph-node[data-dragging],
-.paper-graph-node[data-focus] {
-  color: var(--foreground);
-  background: transparent;
+.paper-graph-node[data-selected] {
   opacity: 1;
   z-index: 2;
 }
-@media (hover: hover) and (pointer: fine) {
-  .paper-graph-node:hover {
-    color: var(--foreground);
-    background: transparent;
-    opacity: 1;
-    z-index: 2;
-  }
+.paper-graph-node[data-focus],
+.paper-graph-node[data-dragging],
+.paper-graph-node:focus-visible {
+  opacity: 1;
+  z-index: 3;
 }
 .paper-graph-node:focus-visible {
   outline: 2px solid var(--foreground);
-  outline-offset: 3px;
-  z-index: 3;
+  outline-offset: 1px;
 }
 .paper-graph-dot {
-  flex: none;
+  box-sizing: border-box;
   width: var(--graph-dot-size);
   height: var(--graph-dot-size);
   border-radius: 50%;
   background: var(--node-color);
   box-shadow: 0 0 0 1px var(--background);
+  transition: box-shadow 140ms ease-out;
 }
 .paper-graph-node[data-kind="author"] .paper-graph-dot {
-  border: 2px solid var(--node-color);
+  border: 2.5px solid var(--node-color);
   background: var(--background);
 }
 .paper-graph-node[data-kind="venue"] .paper-graph-dot {
-  border-radius: 2px;
+  border-radius: 3px;
 }
-.paper-graph-node:is(
-    [data-selected],
-    :focus-visible,
-    [data-dragging],
-    [data-focus]
-  )
-  .paper-graph-dot {
-  outline: 1.5px solid var(--node-color);
-  outline-offset: 2px;
+.paper-graph-node[data-selected] .paper-graph-dot {
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--node-color);
+}
+.paper-graph-node:is([data-focus], [data-dragging]):not([data-selected]) .paper-graph-dot {
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 0 5px color-mix(in oklab, var(--node-color) 45%, transparent);
 }
 .paper-graph-node-label {
-  min-width: 0;
-  line-height: 1.4;
+  position: absolute;
+  inset-inline-start: calc(50% + 24px);
+  top: calc(50% + var(--graph-label-y, 0px));
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  width: var(--graph-label-width);
   text-align: start;
-  font-size: 11px;
-  font-weight: 400;
-  /* A background-coloured halo keeps titles legible where edges cross. */
-  text-shadow:
-    0 0 2px var(--background),
-    0 0 4px var(--background),
-    0 0 6px var(--background);
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--background) 94%, transparent);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+  pointer-events: none;
 }
-.paper-graph-node:not([data-labelled]) .paper-graph-node-label {
+.paper-graph-node[data-labelled="left"] .paper-graph-node-label {
+  inset-inline: auto calc(50% + 24px);
+}
+.paper-graph-node:is([data-focus], [data-selected]) .paper-graph-node-label {
+  border-color: color-mix(in oklab, var(--node-color) 60%, var(--background));
+  background: var(--background);
+  font-weight: 600;
+}
+.paper-graph-node:not([data-labelled]) .paper-graph-node-label,
+.paper-graph-viewport[data-rearranging] .paper-graph-node:not([data-focus]) .paper-graph-node-label {
   display: none;
 }
-.paper-graph-node[data-kind="paper"] .paper-graph-node-label {
-  font-weight: 500;
-}
 .paper-graph-node-translation {
-  font-size: 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
   font-weight: 400;
+  line-height: 16px;
 }
-.paper-graph-node[data-dim] {
-  opacity: 0.16;
+.paper-graph-node[data-dim]:not([data-selected], [data-focus]) {
+  opacity: 0.35;
 }
 .paper-graph-inspector {
-  position: absolute;
-  z-index: 3;
-  top: 12px;
-  right: 12px;
+  flex: 0 0 clamp(235px, 32%, 330px);
   display: none;
   flex-direction: column;
   gap: 9px;
-  width: 250px;
-  max-width: calc(100% - 24px);
-  max-height: calc(100% - 76px);
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
   background: var(--background);
-  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
+  border-inline-start: 1px solid var(--border);
 }
 .paper-graph[data-exploring] .paper-graph-inspector {
   display: flex;
 }
 .paper-graph-inspector > label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 .paper-graph-inspector h3 {
@@ -299,7 +293,7 @@
   align-items: center;
   justify-content: space-between;
   margin: 5px 0 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 .paper-graph-inspector h3 span {
@@ -312,7 +306,7 @@
   gap: 4px;
   padding-block: 6px;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 .paper-graph-current > span {
@@ -353,41 +347,43 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 .paper-graph-current .paper-graph-inspector-translation,
 .paper-graph-result .paper-graph-inspector-translation {
   display: block;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
 .paper-graph-result small {
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
 .paper-graph-result[aria-pressed="true"] {
   background: var(--muted);
 }
+.paper-graph-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .paper-graph-caption {
-  position: absolute;
-  z-index: 2;
-  inset: auto 12px 10px;
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  width: fit-content;
-  /* Leaves the bottom-right corner to the zoom controls. */
-  max-width: calc(100% - 228px);
-  font-size: 10px;
+  gap: 2px 12px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
   line-height: 1.5;
   color: var(--muted-foreground);
-  pointer-events: none;
 }
 .paper-graph-legend {
   display: inline-flex;
@@ -398,13 +394,13 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  pointer-events: auto;
+  flex-wrap: wrap;
 }
 .paper-graph-legend-toggle {
   gap: 5px;
-  height: 22px;
-  padding-inline: 6px;
-  font-size: 10px;
+  height: 26px;
+  padding-inline: 7px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--muted-foreground);
 }
@@ -413,8 +409,8 @@
 }
 .paper-graph-legend-mark {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   transition: opacity 160ms ease;
 }
@@ -422,15 +418,15 @@
   background: var(--graph-paper);
 }
 .paper-graph-legend-mark[data-kind="author"] {
-  border: 1.5px solid var(--graph-author);
+  border: 2px solid var(--graph-author);
 }
 .paper-graph-legend-mark[data-kind="venue"] {
   border-radius: 1.5px;
   background: var(--graph-venue);
 }
 .paper-graph-legend-mark[data-kind="manual"] {
-  width: 10px;
-  height: 2px;
+  width: 13px;
+  height: 3px;
   border-radius: 1px;
   background: var(--graph-manual);
 }
@@ -448,22 +444,27 @@
   font-size: 12px;
   color: var(--muted-foreground);
 }
-@media (max-width: 760px) {
-  .paper-graph-toolbar {
-    inset: auto 8px 8px auto;
+@container (max-width: 580px) {
+  .paper-graph-body {
+    flex-direction: column;
+  }
+  .paper-graph[data-exploring] .paper-graph-body {
+    min-height: calc(270px + clamp(135px, 40vh, 220px));
   }
   .paper-graph-inspector {
-    right: 8px;
-    max-width: calc(100% - 16px);
+    flex: none;
+    max-height: clamp(135px, 40vh, 220px);
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
   }
-  .paper-graph-legend-toggle {
-    padding-inline: 4px;
+  .paper-graph-results {
+    flex: none;
+    overflow-y: visible;
   }
 }
-@media (max-width: 520px) {
-  .paper-graph-caption {
-    inset: auto 8px 56px;
-    max-width: calc(100% - 16px);
+@container (max-width: 344px) {
+  .paper-graph-gesture-hint {
+    display: none;
   }
 }
 @media (forced-colors: active) {
@@ -495,6 +496,13 @@
   }
   .paper-graph-node:focus-visible {
     outline-color: Highlight;
+  }
+  .paper-graph-node[data-selected] .paper-graph-dot {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .paper-graph-node:is([data-focus], [data-selected]) .paper-graph-node-label {
+    border-color: Highlight;
   }
   .paper-graph-edges .paper-graph-edge {
     stroke: CanvasText;

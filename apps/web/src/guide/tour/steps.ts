@@ -169,6 +169,9 @@ function agentView(s: TourState): TourView {
       pointer: { gesture: "click", target: tour("settings-agent-tab") },
     };
   const choice = { options: connections, chosen: s.method };
+  const api = s.method === "api";
+  const mine = s.agents.filter((a) => api ? a.id === "api" : localAgents.includes(a.id));
+  const ready = mine.filter((a) => a.status === "ready").map((a) => a.id);
   if (!s.method)
     return {
       title: "选择连接方式",
@@ -177,6 +180,17 @@ function agentView(s: TourState): TourView {
       pointer: { gesture: "hover", target: ".tour-options" },
       ...choice,
     };
+  if (!s.deckOpen && ready.length) {
+    const target = "#chat-agent-choice";
+    return {
+      title: "选择问答 Agent",
+      body: `${join(ready.map((id) => agentNames[id]))} 已连接。在任务模型里为问答选择 Agent；翻译和日报也可以单独选择。`,
+      focus: [tour("task-models")],
+      click: [target],
+      pointer: { gesture: "click", target },
+      ...choice,
+    };
+  }
   if (!s.deckOpen)
     return {
       title: "展开 Agent 卡片",
@@ -193,26 +207,8 @@ function agentView(s: TourState): TourView {
       : localAgents.includes(s.primary ?? ""))
   )
     return closeDeck();
-  const api = s.method === "api";
-  const mine = s.agents.filter((a) =>
-    api ? a.id === "api" : localAgents.includes(a.id),
-  );
-  const ready = mine.filter((a) => a.status === "ready").map((a) => a.id);
-  if (ready.length) {
-    const first = ready.includes(s.primary ?? "") ? s.primary! : ready[0];
-    const names = join(ready.map((id) => agentNames[id]));
-    return {
-      title: `选择 ${agentNames[first]}`,
-      body: api
-        ? "API 已有模型通过检测，点击 API 卡片选择它，问答和翻译会使用这个 Key。"
-        : `${names} 已连接。问答和翻译会使用所选连接的账号和计费方式。`,
-      focus: [card(first)],
-      click: [deck],
-      revealAgent: first,
-      pointer: { gesture: "click", target: card(first) },
-      ...choice,
-    };
-  }
+  if (ready.length)
+    return { ...closeDeck(), body: "连接已就绪。收起卡片，在下方任务模型中选择问答 Agent。", next: "收起卡片", ...choice };
   if (api)
     return mine.some((a) => a.status === "pending")
       ? {
@@ -226,11 +222,11 @@ function agentView(s: TourState): TourView {
         }
       : {
           title: "配置 API Key",
-          body: "展开 Agent 卡片，点击 API 卡片进入 API 配置。Key 只保存在本机。",
+          body: "点 API 卡片上的配置按钮填写连接信息。Key 只保存在本机。",
           focus: [card("api")],
-          click: [deck],
+          click: [deck, `${card("api")} [aria-label="配置 API Key"]`],
           revealAgent: "api",
-          pointer: { gesture: "click", target: card("api") },
+          pointer: { gesture: "click", target: `${card("api")} [aria-label="配置 API Key"]` },
           ...choice,
         };
   if (s.detecting || mine.some((a) => a.status === "pending"))

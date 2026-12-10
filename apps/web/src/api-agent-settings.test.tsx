@@ -111,8 +111,11 @@ const openAPI = async () => {
 };
 const apiCard = '[data-tour="agent-card"][data-agent="api"]';
 const selectAPI = async () => {
-  await expand();
-  await click(`${apiCard} [role="radio"]`);
+  const selector = host.querySelector<HTMLSelectElement>("#chat-agent-choice")!;
+  await act(async () => {
+    selector.value = "api";
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+  });
 };
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -401,7 +404,7 @@ it("switches profiles in Settings without carrying the draft key or old models",
   expect(models).toContain("beta-model");
   expect(models).not.toContain("alpha-model");
 }, 60_000);
-it("selects the API agent from its card once a model passes", async () => {
+it("selects the API Agent for question answering once a model passes", async () => {
   config.primary = "";
   config.api = { url: "https://api.example.com", model: "", hasKey: true };
   config.capabilities = {
@@ -446,7 +449,7 @@ it.each(["codex", "claude"] as const)(
 it("opens the API settings from an unconfigured card", async () => {
   config.primary = "";
   await act(async () => root.render(<Settings open onOpenChange={() => {}} />));
-  await selectAPI();
+  await openAPI();
   expect(input("Base URL")).not.toBeNull();
   expect(api.saveAIConfig).not.toHaveBeenCalled();
 });
@@ -661,7 +664,9 @@ it("does not overwrite freshly updated capabilities with a slower settings snaps
   );
 });
 
-it("saves the last navigated ready agent when the previous save is still running", async () => {
+it("browses connected Agents without saving a new default", async () => {
+  config.primary = "codex";
+  config.translationAgent = "claude";
   config.capabilities = {
     codex: { text: true, vision: true, checkedAt: "saved" },
     claude: { text: true, vision: true, checkedAt: "saved" },
@@ -674,40 +679,25 @@ it("saves the last navigated ready agent when the previous save is still running
       status: "已登录",
     })),
   );
-  let finishFirst!: () => void;
-  vi.mocked(api.saveAIConfig).mockImplementationOnce(
-    (next) =>
-      new Promise((resolve) => {
-        finishFirst = () => {
-          config = next;
-          resolve(next);
-        };
-      }),
-  );
   await act(async () => root.render(<Settings open onOpenChange={() => {}} />));
   await expand();
-  // Focus centres the starting card; arrow navigation performs the selection.
+  // Browsing the carousel is independent of all saved task assignments.
   await act(async () =>
-    host.querySelector<HTMLElement>('[aria-label="使用 ChatGPT"]')!.focus(),
+    host.querySelector<HTMLElement>('[aria-label="浏览 ChatGPT"]')!.focus(),
   );
   const navigate = async (key: string) => {
     await act(async () => {
       host
-        .querySelector('[role="radiogroup"]')!
+        .querySelector('[data-tour="agent-deck"]')!
         .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     });
   };
   await navigate("ArrowDown");
-  expect(api.saveAIConfig).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ primary: "claude" }),
-  );
-  await navigate("ArrowUp");
+  expect(api.saveAIConfig).not.toHaveBeenCalled();
   await click('[aria-label="收起"]');
-  await act(async () => finishFirst());
-  expect(api.saveAIConfig).toHaveBeenLastCalledWith(
-    expect.objectContaining({ primary: "codex" }),
-  );
+  expect(api.saveAIConfig).not.toHaveBeenCalled();
   expect(useReaderStore.getState().aiConfig?.primary).toBe("codex");
+  expect(useReaderStore.getState().aiConfig?.translationAgent).toBe("claude");
 });
 
 it.each([

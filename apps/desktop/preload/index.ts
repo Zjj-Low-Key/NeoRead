@@ -1,10 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { startupAppearanceFromArguments } from "../startup-appearance";
+import workspace from "../workspace-product.json";
 import type { Appearance, ReaderTheme } from "../../../packages/neoread-core/src/index";
 import type { CiteEvent } from "../../../packages/api-client/src/cite-events";
 import type { ProxySettings } from "../../../packages/neoread-core/src/proxy-settings";
 import type { UpdateProgress } from "../../../packages/neoread-core/src/update-progress";
 import type { MobileLibraryDesktop } from "../../../packages/neoread-core/src/mobile-library";
+import type { StudyDesktop, ScholarDesktop, ScholarViewState } from "../../../packages/neoread-core/src/research-daily";
 async function proxyRequest(channel: string, ...args: unknown[]) {
   try {
     return await ipcRenderer.invoke(channel, ...args);
@@ -21,6 +23,43 @@ async function proxyRequest(channel: string, ...args: unknown[]) {
 }
 contextBridge.exposeInMainWorld("neoreadDesktop", {
   platform: process.platform,
+  personalBuild: process.argv.includes("--neoread-personal-build") ? workspace.update.build : undefined,
+  study: {
+    overview: () => proxyRequest("neoread:study-overview"),
+    note: (kind, ref) => proxyRequest("neoread:study-note", kind, ref),
+    media: ref => proxyRequest("neoread:study-media", ref),
+    importArchive: () => proxyRequest("neoread:study-import"),
+    promptTemplate: kind => proxyRequest("neoread:study-prompt", kind),
+    saveSchedule: schedule => proxyRequest("neoread:study-schedule", schedule),
+    generate: kind => proxyRequest("neoread:study-generate", kind),
+    cancel: kind => proxyRequest("neoread:study-cancel", kind),
+    selectAgent: agent => proxyRequest("neoread:daily-agent-select", agent),
+    resetAgent: agent => proxyRequest("neoread:daily-agent-reset", agent),
+    disconnectAgent: agent => proxyRequest("neoread:daily-agent-disconnect", agent),
+    checkAgent: (agent, signIn, task) => proxyRequest("neoread:daily-agent-check", agent, signIn, task),
+    saveAgentOptions: (agent, selection, task) => proxyRequest("neoread:daily-agent-options", agent, selection, task),
+    saveChatAgent: agent => proxyRequest("neoread:study-chat-agent", agent),
+    ask: question => proxyRequest("neoread:study-ask", question),
+    cancelAnswer: id => proxyRequest("neoread:study-cancel-answer", id),
+    hiddenModels: () => proxyRequest("neoread:study-hidden-models"),
+    setHiddenModel: (agent, model, hidden) => proxyRequest("neoread:study-set-hidden-model", agent, model, hidden),
+    onChange: listener => {
+      const callback = () => listener();
+      ipcRenderer.on("neoread:study-change", callback);
+      return () => { ipcRenderer.removeListener("neoread:study-change", callback); };
+    },
+  } satisfies StudyDesktop,
+  scholarInbox: {
+    show: bounds => proxyRequest("neoread:scholar-show", bounds),
+    hide: () => proxyRequest("neoread:scholar-hide"),
+    navigate: action => proxyRequest("neoread:scholar-navigate", action),
+    capture: () => proxyRequest("neoread:scholar-capture"),
+    onChange: callback => {
+      const listener = (_event: unknown, state: ScholarViewState) => callback(state);
+      ipcRenderer.on("neoread:scholar-change", listener);
+      return () => { ipcRenderer.removeListener("neoread:scholar-change", listener); };
+    },
+  } satisfies ScholarDesktop,
   saveExportFile: (name: string, bytes: Uint8Array) =>
     ipcRenderer.invoke("neoread:save-export-file", name, bytes),
   markdownPDF: (id: string, html: string) =>

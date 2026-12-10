@@ -94,6 +94,9 @@ import { AppearancePicker } from "./AppearancePicker";
 import { themeBrandColor, useResolvedTheme } from "./appearance";
 import { AgentDeck, type DeckItem } from "./AgentDeck";
 import { recentAgentCalls } from "./agentUsage";
+import { ACPConnection, acpStatus, ResearchPromptSettings, ResearchScheduleSettings, useResearchOverview } from "./research/ResearchAgentSettings";
+import { AgentModelVisibility } from "./model-visibility";
+import { isResearchACPAgent, researchACPExecutables, researchAgents, type ResearchACPAgent } from "../../../packages/neoread-core/src/research-daily";
 // Checks run automatically for this many API models; the rest on demand.
 const agentConnections = ["codex", "claude", "kimi", "api"];
 const autoAPIChecks = 12;
@@ -215,14 +218,12 @@ export function Settings({
   const [refreshingAPI, setRefreshingAPI] = useState(false);
   const refreshQueued = useRef(false);
   const [saving, setSaving] = useState(false);
-  const pendingAgent = useRef<string | null>(null);
-  const agentSaveRunning = useRef(false);
   const [deckOpen, setDeckOpen] = useState(false);
   // This is a presentation preference, independent of asynchronous detection.
   const [deckFront, setDeckFront] = useState(() => {
     try {
       const saved = localStorage.getItem("neoread.agent-deck-front");
-      return saved && agentConnections.includes(saved) ? saved : "codex";
+      return saved && (agentConnections.includes(saved) || isResearchACPAgent(saved)) ? saved : "codex";
     } catch {
       return "codex";
     }
@@ -246,6 +247,9 @@ export function Settings({
   const [apiModelsError, setAPIModelsError] = useState("");
   const [apiDetails, setAPIDetails] = useState(false);
   const [piDetails, setPiDetails] = useState<string | null>(null);
+  const [acpDetails, setACPDetails] = useState<ResearchACPAgent | null>(null);
+  const dailyBridge = window.neoreadDesktop?.study;
+  const { overview: dailyOverview, error: dailyError } = useResearchOverview(open && tab === "agent" ? dailyBridge : undefined);
   const [probeWait, setProbeWait] = useState("");
   const probeSeconds = Number(probeWait);
   const validProbeWait =
@@ -295,6 +299,8 @@ export function Settings({
   useEffect(() => {
     if (!open) {
       setAPIDetails(false);
+      setPiDetails(null);
+      setACPDetails(null);
       setDeckOpen(false);
     }
   }, [open]);
@@ -697,41 +703,6 @@ export function Settings({
     if (!installed) return "missing";
     return agentBlocker(name) ? "failed" : "ready";
   };
-  const selectAgent = async (name: string) => {
-    const blocker = agentBlocker(name);
-    if (blocker) {
-      toast.warning(`${providerLabel(name)} 未配置好：${blocker}`);
-      return;
-    }
-    // Serialize writes and retain the last choice while a previous save runs.
-    pendingAgent.current = name;
-    if (agentSaveRunning.current) return;
-    agentSaveRunning.current = true;
-    setSaving(true);
-    try {
-      while (pendingAgent.current) {
-        const next = pendingAgent.current;
-        pendingAgent.current = null;
-        try {
-          const latest = await api.aiConfig();
-          setAIConfig(
-            latest.primary === next
-              ? latest
-              : await api.saveAIConfig({ ...latest, primary: next }),
-          );
-          if (next === "api" && !pendingAgent.current)
-            warnWithoutVision(apiModels);
-          rememberCard(next);
-          setModelRefresh((n) => n + 1);
-        } catch (e) {
-          toast.error((e as Error).message);
-        }
-      }
-    } finally {
-      agentSaveRunning.current = false;
-      setSaving(false);
-    }
-  };
   const apiCardStatus = () => (
     <span className="flex flex-wrap gap-x-5">
       {(["text", "vision"] as const).map((kind) => {
@@ -773,26 +744,14 @@ export function Settings({
     setDeckOpen(true);
     setAPIDetails(true);
   };
-  // Handles a card click in the open deck; true moves the card to the middle.
-  const pickCard = (id: string) => {
-    if (!config || aiModelSaving) return false;
-    const status = agentStatus(id);
-    if (id === "api" && status === "missing") {
-      openAPIConfig();
-      return false;
-    }
-    if (status === "pending") {
-      toast.info("正在检测 Agent，请稍候");
-      return false;
-    }
-    if (id !== "api" && status !== "ready") {
-      openPiConfig(id);
-      return false;
-    }
-    void selectAgent(id);
-    return status === "ready";
+  const openACP = (agent: ResearchACPAgent) => {
+    setDeckOpen(true);
+    setPiDetails(null);
+    setAPIDetails(false);
+    setACPDetails(agent);
   };
   const openDetail = (id: string) => {
+    if (isResearchACPAgent(id)) { openACP(id); return false; }
     const status = agentStatus(id);
     if (status === "ready") return true;
     if (status === "pending") toast.info("正在检测 Agent，请稍候");
@@ -851,6 +810,23 @@ export function Settings({
       };
     }),
   ];
+  const taskAgents = agentConnections.map(id => ({ id, name: providerLabel(id), available: agentStatus(id) === "ready" }));
+  if (dailyBridge) for (const id of Object.keys(researchACPExecutables).filter(isResearchACPAgent)) {
+    const connection = dailyOverview?.connections[id];
+    const title = researchAgents[id];
+    deckItems.push({
+      id,
+      title,
+      subtitle: connection ? acpStatus[connection.state] : "待检测",
+      icon: <ProviderIcon provider={id} size={40} />,
+      status: connection?.state === "ready" ? "ready" : connection?.state === "missing" ? "missing"
+        : connection?.state === "error" || connection?.state === "login" ? "failed" : "pending",
+      sideStatus: "研习 · ACP",
+      tour: "agent-card",
+      extra: <Button variant="ghost" size="icon-sm" className="pointer-events-auto -mb-1" aria-label={`配置 ${title}`} onClick={() => openACP(id)}><Pencil /></Button>,
+    });
+    taskAgents.push({ id, name: title, available: !!connection?.path && connection.state !== "missing" && connection.state !== "disconnected" });
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -1399,7 +1375,7 @@ export function Settings({
               data-detecting={!probed || loading || testing.size > 0}
             >
               <div id="settings-agent-connection" data-tour="agent-connection">
-                <div className="mb-3 flex items-center justify-between">
+                <div className="settings-agent-heading">
                   <h3 className="text-sm font-medium">Agent 连接</h3>
                   <Button
                     variant="ghost"
@@ -1416,11 +1392,14 @@ export function Settings({
                 <AgentDeck
                   items={deckItems}
                   disabled={!config}
-                  front={config?.primary || deckFront}
+                  front={deckItems.some(item => item.id === deckFront) ? deckFront : agentConnections[0]}
                   open={deckOpen}
                   onOpenChange={setDeckOpen}
                   panel={
-                    piDetails ? (
+                    dailyBridge && acpDetails ? (
+                      <ACPConnection key={acpDetails} agent={acpDetails} bridge={dailyBridge} overview={dailyOverview} close={() => setACPDetails(null)} />
+                    ) : piDetails ? (
+                      <div>
                       <PiConnectionPanel
                         key={piDetails}
                         provider={piDetails}
@@ -1434,6 +1413,8 @@ export function Settings({
                           void refresh(true);
                         }}
                       />
+                        <div className="px-5 pb-4"><AgentModelVisibility key={piDetails} provider={piDetails} /></div>
+                      </div>
                     ) : apiDetails ? (
                       <div className="p-5" data-tour="api-panel">
                         <Button
@@ -1619,6 +1600,7 @@ export function Settings({
                                 </div>
                               )}
                           </section>
+                          <AgentModelVisibility provider="api" />
                         </div>
                       </div>
                     ) : null
@@ -1626,10 +1608,9 @@ export function Settings({
                   onPanelClose={() => {
                     setAPIDetails(false);
                     setPiDetails(null);
+                    setACPDetails(null);
                   }}
-                  onFallback={rememberCard}
-                  usable={(id) => agentStatus(id) === "ready"}
-                  onPick={pickCard}
+                  onBrowse={rememberCard}
                   onDetail={openDetail}
                   onRefresh={() => void refresh(true)}
                   refreshing={loading}
@@ -1638,18 +1619,19 @@ export function Settings({
                   }
                 />
               </div>
-              {config && (
-                <div className="mt-4 flex flex-col gap-2">
-                  <div id="settings-task-models" data-tour="task-models">
-                    <TaskModels
-                      disabled={saving || testing.size > 0}
-                      refreshKey={modelRefresh}
-                      onAPIModelsLoaded={setAPIModels}
-                    />
-                  </div>
-                </div>
-              )}
             </section>
+            {config && (
+              <section id="settings-task-models" data-tour="task-models" data-settings-block>
+                <div className="settings-agent-heading"><h3 className="text-sm font-medium">任务模型</h3></div>
+                <p className="mb-3 text-xs text-muted-foreground">连接可同时保留。滚动卡片只浏览，不会改变下方任务的 Agent 或模型。</p>
+                <TaskModels disabled={saving || testing.size > 0} refreshKey={modelRefresh} onAPIModelsLoaded={setAPIModels}
+                  agents={taskAgents} daily={dailyBridge} dailyOverview={dailyOverview}
+                  onChatAgentChange={id => { if (id === "api") warnWithoutVision(apiModels); }} />
+                {dailyError && <p className="mt-2 text-xs text-destructive" role="alert">{dailyError}</p>}
+                {dailyBridge && dailyOverview && <ResearchScheduleSettings bridge={dailyBridge} overview={dailyOverview} />}
+                {dailyBridge && <ResearchPromptSettings bridge={dailyBridge} />}
+              </section>
+            )}
             {config && (
               <div id="settings-web-search" data-settings-block>
                 <WebSearchSettings

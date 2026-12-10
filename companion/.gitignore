@@ -1,0 +1,14 @@
+node_modules/
+build/
+.gradle/
+local.properties
+*.apk
+*.dmg
+*.aar
+*.keystore
+*.jks
+*.p12
+*.pem
+.env
+.env.*
+.DS_Store

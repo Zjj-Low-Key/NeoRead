@@ -117,6 +117,24 @@ it("saves the selected model while preserving the latest SDK and API configurati
   );
   expect(useReaderStore.getState().aiModelSaving).toBe(false);
 });
+
+it("switches the global Agent by selecting a model from another connected provider", async () => {
+  config = { ...config, capabilities: { claude: { text: true, vision: false, checkedAt: "2026-12-11" } } };
+  useReaderStore.setState({ aiConfig: config });
+  vi.mocked(api.agentModels).mockImplementation(async owner => owner === "claude"
+    ? [{ id: "sonnet", name: "Sonnet", description: "", isDefault: true }]
+    : models);
+  await render();
+  await open();
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("Sonnet"))!;
+  expect(option).toBeDefined();
+  await act(async () => {
+    option.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    option.click();
+  });
+  expect(useReaderStore.getState().aiConfig?.primary).toBe("claude");
+  expect(useReaderStore.getState().aiConfig?.models.codex).toBe("model-a");
+});
 it("keeps the previous model after a failed save", async () => {
   vi.mocked(api.saveAIConfig).mockRejectedValue(new Error("save failed"));
   await render();

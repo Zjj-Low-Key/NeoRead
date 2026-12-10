@@ -46,6 +46,171 @@ func TestJournalRankParsesCustomDatasetWithoutOfficialRanks(t *testing.T) {
 	}
 }
 
+func TestJournalRankDecodesOfficialCCFWithoutDuplicatingSelections(t *testing.T) {
+	for _, tc := range []struct {
+		name, ranks, grade string
+	}{
+		{"from selected official ranks", `{"all":{"sci":"Q1"},"select":{"CCF":{"rank":"A","year":2026}}}`, "A"},
+		{"all takes precedence", `{"all":{"ccf":"B","sci":"Q1"},"select":{"CCF":"A"}}`, "B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"code":200,"data":{"officialRank":` + tc.ranks + `,"customRank":{"rankInfo":[{"uuid":"community","abbName":"CCF","oneRankText":"C"}],"rank":["community&&&1"]}}}`)
+			result, err := parseJournalRank(raw)
+			if err != nil || result.Status != "found" {
+				t.Fatalf("parse result: %+v, %v", result, err)
+			}
+			got := map[string]string{}
+			for _, badge := range result.Badges {
+				if _, exists := got[badge.Key]; exists {
+					t.Fatalf("duplicate indicator: %s", badge.Key)
+				}
+				got[badge.Key] = badge.Value
+			}
+			if len(got) != 3 || got["ccf"] != tc.grade || got["custom:community"] != "C" || got["sci"] != "Q1" {
+				t.Fatalf("ranks: %+v", result.Badges)
+			}
+		})
+	}
+}
+
+func TestJournalRankCVPRUsesDirectoryForPartialAndNegativeCache(t *testing.T) {
+	s := testServer(t)
+	venues := []string{
+		"Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (2016)",
+		"2022 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)",
+		"IEEE／CVF：Computer Vision and Pattern Recognition Conference （CVPR） 2024",
+		"CVPR2025",
+		"CVPR ’26 (Main Track)",
+	}
+	ids := make([]string, 0, len(venues))
+	for _, venue := range venues {
+		ids = append(ids, venueTestDocument(t, s, PaperMetadata{Venue: venue, ItemType: "conference"}).ID)
+	}
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		want := "IEEE/CVF Conference on Computer Vision and Pattern Recognition"
+		if n == 3 {
+			want = "CVPR"
+		}
+		if got := r.URL.Query().Get("publicationName"); got != want {
+			t.Errorf("rank query %d: %q, want %q", n, got, want)
+		}
+		body := `{"code":200,"data":{"officialRank":{"all":{}}}}`
+		if n == 1 {
+			body = `{"code":200,"data":{"officialRank":{"all":{"ccf":{"subject":"人工智能","rank":""},"eii":"EI"}},"customRank":{"rankInfo":[{"uuid":"community","abbName":"CCF","oneRankText":"C"}],"rank":["community&&&1"]}}}`
+		} else if n == 4 {
+			body = `{"code":200,"data":{"officialRank":{"select":{"ccf":{"rank":"A","year":2026}}}}}`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(upstream.Close)
+	previous := journalRankURL
+	journalRankURL = upstream.URL
+	t.Cleanup(func() { journalRankURL = previous })
+
+	get := func(id, suffix string) journalRankResult {
+		t.Helper()
+		w := request(t, s, "GET", "/api/documents/"+id+"/journal-rank"+suffix, nil)
+		var result journalRankResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("rank response: %d %s", w.Code, w.Body.String())
+		}
+		return result
+	}
+	if result := get(ids[0], ""); result.Status != "disabled" || len(result.Badges) != 0 || calls.Load() != 0 {
+		t.Fatalf("no key: %+v, %d queries", result, calls.Load())
+	}
+	if w := request(t, s, "PUT", "/api/journal-ranks/config", strings.NewReader(`{"enabled":true,"selected":["ccf","eii"],"key":"test-key"}`)); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	wantCCFA := journalRankBadge{Key: "ccf", Name: "CCF", Value: "A"}
+	for i, id := range ids {
+		got := get(id, "")
+		if got.Status != "found" || len(got.Badges) != 3 || got.Badges[0] != wantCCFA || got.Badges[1].Key != "eii" || got.Badges[2].Key != "custom:community" || calls.Load() != 1 {
+			t.Fatalf("%s: %+v, %d queries", venues[i], got, calls.Load())
+		}
+	}
+	for i, suffix := range []string{"?refresh=1", ""} {
+		got := get(ids[i], suffix)
+		if got.Status != "found" || len(got.Badges) != 1 || got.Badges[0] != wantCCFA || calls.Load() != 3 {
+			t.Fatalf("negative response/cache: %+v, %d queries", got, calls.Load())
+		}
+	}
+	if _, err := s.Store.DB.Exec(`UPDATE journal_rank_cache SET checked_at=?`, time.Now().Add(-25*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	got := get(ids[0], "")
+	wantCCFA.Year = "2026"
+	if got.Status != "found" || len(got.Badges) != 1 || got.Badges[0] != wantCCFA || calls.Load() != 4 {
+		t.Fatalf("expired cache did not recover upstream CCF: %+v, %d queries", got, calls.Load())
+	}
+	if w := request(t, s, "PUT", "/api/journal-ranks/config", strings.NewReader(`{"enabled":false,"selected":["ccf"]}`)); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if result := get(ids[0], "?refresh=1"); result.Status != "disabled" || len(result.Badges) != 0 || calls.Load() != 4 {
+		t.Fatalf("disabled: %+v, %d queries", result, calls.Load())
+	}
+}
+
+func TestJournalRankCVPRDoesNotGiveMainRankToCompanions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metadata PaperMetadata
+		ranked   bool
+	}{
+		{"workshops", PaperMetadata{Venue: "2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition Workshops", VenueShort: "CVPR"}, true},
+		{"findings", PaperMetadata{Venue: "Findings of CVPR 2025", VenueShort: "CVPR"}, true},
+		{"challenge", PaperMetadata{Venue: "CVPR 2025 Challenge", VenueShort: "CVPR"}, true},
+		{"workshop abbreviation", PaperMetadata{Venue: "CVPR 2024", VenueShort: "CVPR-W"}, true},
+		{"workshop DOI", PaperMetadata{Venue: "CVPR 2024", DOI: "10.1109/CVPRW63382.2024.00651"}, true},
+		{"workshop URL", PaperMetadata{Venue: "CVPR 2024", URL: "https://openaccess.thecvf.com/content/CVPR2024W/NTIRE/html/entry.html"}, true},
+		{"unrelated venue", PaperMetadata{Venue: "Unlisted Imaging Conference", VenueShort: "CVPR 2024"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			d := venueTestDocument(t, s, tc.metadata)
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if got := r.URL.Query().Get("publicationName"); got != tc.metadata.Venue {
+					t.Errorf("borrowed unrelated rank through alias %q", got)
+				}
+				if !tc.ranked {
+					_, _ = w.Write([]byte(`{"code":200}`))
+					return
+				}
+				// A fuzzy provider match can return both kinds of CCF labels.
+				_, _ = w.Write([]byte(`{"code":200,"data":{"officialRank":{"all":{"ccf":"A","eii":"EI"}},"customRank":{"rankInfo":[{"uuid":"community","abbName":"CCF","oneRankText":"A"}],"rank":["community&&&1"]}}}`))
+			}))
+			t.Cleanup(upstream.Close)
+			previous := journalRankURL
+			journalRankURL = upstream.URL
+			t.Cleanup(func() { journalRankURL = previous })
+			if w := request(t, s, "PUT", "/api/journal-ranks/config", strings.NewReader(`{"enabled":true,"selected":["ccf","eii"],"key":"test-key"}`)); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			for range 2 {
+				w := request(t, s, "GET", "/api/documents/"+d.ID+"/journal-rank", nil)
+				var result journalRankResult
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+					t.Fatalf("rank response: %d %s", w.Code, w.Body.String())
+				}
+				if tc.ranked {
+					if result.Status != "found" || len(result.Badges) != 1 || result.Badges[0].Key != "eii" {
+						t.Fatal(result)
+					}
+				} else if result.Status != "notFound" || len(result.Badges) != 0 {
+					t.Fatal(result)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("unexpected upstream calls: %d", calls.Load())
+			}
+		})
+	}
+}
+
 func TestJournalRankConfigDefaultsAndNeverReturnsKey(t *testing.T) {
 	store, err := OpenStore(t.TempDir())
 	if err != nil {

@@ -74,6 +74,7 @@ type Message struct {
 type Store struct {
 	processingWriteMu sync.Mutex
 	epubBlocksMu      sync.Mutex
+	publicationFileMu sync.RWMutex
 	epubBlocksCache   map[string]epubChapterBlocksCache
 	DB                *sql.DB
 	Root              string
@@ -150,6 +151,10 @@ func OpenStore(root string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = store.installPublicationSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = store.installNoteImageSchema(); err != nil {
 		db.Close()
 		return nil, err
@@ -185,7 +190,7 @@ const documentColumns = `id,type,title,author,size,created_at,last_opened_at,fav
 
 type rowScanner interface{ Scan(...any) error }
 
-func scanDocument(row rowScanner) (Document, error) {
+func scanDocument(row rowScanner, snapshot ...*string) (Document, error) {
 	var d Document
 	var progress, tags, folders, metadata, related string
 	err := row.Scan(&d.ID, &d.Type, &d.Title, &d.Author, &d.Size, &d.CreatedAt, &d.LastOpenedAt, &d.Favorite, &progress, &d.Percentage, &d.Category, &d.CategorySource, &d.ClassificationStatus, &d.ClassificationError, &tags, &folders, &d.Library, &d.DeletedAt, &metadata, &d.ReadingStatus, &d.NoteCount, &d.HighlightCount, &d.OpenQuestionCount, &related, &d.AttachmentCount)
@@ -200,6 +205,9 @@ func scanDocument(row rowScanner) (Document, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(metadata), &d.Metadata)
+		if len(snapshot) > 0 {
+			*snapshot[0] = metadata
+		}
 	}
 	if progress != "" {
 		d.Progress = json.RawMessage(progress)

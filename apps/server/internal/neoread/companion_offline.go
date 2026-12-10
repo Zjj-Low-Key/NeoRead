@@ -62,6 +62,7 @@ type offlinePaperCache struct {
 	mu           sync.Mutex
 	pdf, reading stampedAsset
 	layoutStamp  string
+	readingPDF   string
 	revision     int64
 	figures      []offlineFigure
 }
@@ -77,7 +78,7 @@ func (s *Store) installCompanionOfflineSchema() error {
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS companion_offline_revision(document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0)`); err != nil {
 		return err
 	}
-	for _, table := range []string{"translations", "translation_previous", "document_notes", "annotations"} {
+	for _, table := range []string{"translations", "translation_previous", "document_notes", "annotations", "original_revisions", "original_annotation_revisions"} {
 		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
 			row := "NEW"
 			if op == "DELETE" {
@@ -204,16 +205,10 @@ func (s *Server) offlineDescribe(ctx context.Context, id string) (offlineEntry, 
 	cache := s.companionOffline.paper(id)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	root := s.Store.Root
-	file, pdf, err := cachedOfflineFile(ctx, filepath.Join(root, "papers"), id+".pdf", offlinePDFLimit, &cache.pdf)
-	if err != nil {
+	if err := s.refreshOfflinePair(ctx, id, cache); err != nil {
 		return entry, err
 	}
-	file.Close()
-	entry.PDF = pdf
-	if err = s.refreshOfflineReading(ctx, id, cache); err != nil {
-		return entry, err
-	}
+	entry.PDF = cache.pdf.offlineAsset
 	entry.Reading = cache.reading.offlineAsset
 	for i := range cache.figures {
 		f := &cache.figures[i]
@@ -225,6 +220,19 @@ func (s *Server) offlineDescribe(ctx context.Context, id string) (offlineEntry, 
 		entry.Images = append(entry.Images, offlineImage{f.id, asset})
 	}
 	return entry, nil
+}
+
+// Pair the original bytes and the reading's version status on the same side
+// of a publication swap. No lock is held while serving the resulting files.
+func (s *Server) refreshOfflinePair(ctx context.Context, id string, c *offlinePaperCache) error {
+	s.Store.publicationFileMu.RLock()
+	defer s.Store.publicationFileMu.RUnlock()
+	file, _, err := cachedOfflineFile(ctx, filepath.Join(s.Store.Root, "papers"), id+".pdf", offlinePDFLimit, &c.pdf)
+	if err != nil {
+		return err
+	}
+	file.Close()
+	return s.refreshOfflineReading(ctx, id, c)
 }
 
 type offlineContextReader struct {
@@ -324,10 +332,16 @@ func (s *Server) openOfflineDownload(ctx context.Context, id, kind, block string
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if kind == "pdf" {
+		s.Store.publicationFileMu.RLock()
+		defer s.Store.publicationFileMu.RUnlock()
 		f, a, e := cachedOfflineFile(ctx, filepath.Join(s.Store.Root, "papers"), id+".pdf", offlinePDFLimit, &c.pdf)
 		return f, a, "application/pdf", e
 	}
-	if err := s.refreshOfflineReading(ctx, id, c); err != nil {
+	if kind == "reading" || c.pdf.Hash == "" {
+		if err := s.refreshOfflinePair(ctx, id, c); err != nil {
+			return nil, offlineAsset{}, "", err
+		}
+	} else if err := s.refreshOfflineReading(ctx, id, c); err != nil {
 		return nil, offlineAsset{}, "", err
 	}
 	if kind == "reading" {
@@ -386,7 +400,7 @@ func (s *Server) refreshOfflineReading(ctx context.Context, id string, c *offlin
 		return err
 	}
 	target := filepath.Join(s.Store.Root, "cache", id, offlineReadingFilename)
-	if c.reading.Hash != "" && layout != "" && layout == c.layoutStamp && rev == c.revision {
+	if c.reading.Hash != "" && layout != "" && layout == c.layoutStamp && rev == c.revision && c.pdf.Hash == c.readingPDF {
 		if info, e := os.Lstat(target); e == nil && c.reading.stamp != "" && originalFileStamp(info) == c.reading.stamp {
 			return nil
 		}
@@ -398,7 +412,7 @@ func (s *Server) refreshOfflineReading(ctx context.Context, id string, c *offlin
 			return err
 		}
 	}
-	data, figures, err := s.makeOfflineReading(ctx, id, m)
+	data, figures, err := s.makeOfflineReading(ctx, id, c.pdf.Hash, m)
 	if err != nil {
 		return err
 	}
@@ -422,7 +436,7 @@ func (s *Server) refreshOfflineReading(ctx context.Context, id string, c *offlin
 	}
 	h := sha256.Sum256(data)
 	c.reading = stampedAsset{originalFileStamp(st), offlineAsset{hex.EncodeToString(h[:]), int64(len(data))}}
-	c.figures, c.layoutStamp, c.revision = figures, layout, rev
+	c.figures, c.layoutStamp, c.revision, c.readingPDF = figures, layout, rev, c.pdf.Hash
 	return nil
 }
 
