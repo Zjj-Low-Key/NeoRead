@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkMath from "remark-math";
+import { remarkLatex } from "../chat/remark-latex";
 import { ArrowLeft, ArrowUpRight, BookOpenText, CalendarDays, ChevronLeft, ChevronRight, Download, LayoutGrid, List, MessageCircle, PanelLeft, Sigma } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@neoread/ui/components/dropdown-menu";
@@ -17,6 +20,23 @@ import "./research.css";
 
 const empty: StudyEntry[] = [];
 const phases = { connecting: "准备研习", searching: "查找和阅读原文", importing: "收录 PDF 到文库 · 经典论文", parsing: "等待文库解析正文和图表", writing: "Agent 正在撰写", checking: "校验章节与推导", archiving: "保存笔记" };
+
+const MathFormula = lazy(() => import("../chat/MathFormula"));
+const summaryPlugins = [remarkMath, remarkLatex];
+const summaryElements = ["code", "strong", "em"];
+const summaryComponents: Components = {
+  code: ({ className, children }) => {
+    if (!className?.includes("math-inline") && !className?.includes("math-display")) return <code>{children}</code>;
+    const value = String(children).trimEnd();
+    return <Suspense fallback={value}><MathFormula value={value} display={className.includes("math-display")} /></Suspense>;
+  },
+};
+// The same summary appears inside a paragraph and a clickable tile. Keep
+// both inline: no nested links, buttons, or paragraphs in the tile.
+const StudySummary = memo(function StudySummary({ text }: { text: string }) {
+  if (!/[$]|\\[([]/.test(text)) return text;
+  return <Markdown remarkPlugins={summaryPlugins} allowedElements={summaryElements} unwrapDisallowed skipHtml components={summaryComponents}>{text}</Markdown>;
+});
 
 function Progress({ run }: { run: StudyRun }) {
   const [now, setNow] = useState(Date.now);
@@ -55,7 +75,7 @@ function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; b
     <h2>{note.title}</h2>
     {note.en && note.en !== note.title && <p className="research-subtitle">{note.en}</p>}
     <p className="text-sm text-muted-foreground">{[note.authors, note.institution, note.source, note.published].filter(Boolean).join(" · ")}</p>
-    {note.summary && <p className="leading-relaxed">{note.summary}</p>}
+    {note.summary && <p className="leading-relaxed"><StudySummary text={note.summary} /></p>}
     </header>
     {note.diagram && (note.kind === "math" || note.diagram.kind === "custom_svg" || !note.cover?.src) && <StudyDiagramFigure diagram={note.diagram} />}
     <div className="research-controls">
@@ -83,7 +103,7 @@ function StudyTile({ entry, open, bridge, cover }: { entry: StudyEntry; open(): 
     {cover && !entry.coverSource && entry.diagram && <StudyDiagramFigure diagram={entry.diagram} compact />}
     <time dateTime={entry.date}>{entry.date}</time><strong>{entry.title}</strong>
     {(entry.en !== entry.title && entry.en || entry.authors) && <span className="study-tile-byline">{[entry.en !== entry.title && entry.en, entry.authors].filter(Boolean).join(" · ")}</span>}
-    <span className="study-tile-summary">{entry.summary}</span>
+    <span className="study-tile-summary"><StudySummary text={entry.summary} /></span>
     {!!entry.tags?.length && <span className="research-tags">{entry.tags.map((tag, i) => <span key={i}>{tag}</span>)}</span>}
   </button></li>;
 }
