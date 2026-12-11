@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { studyDiagram } from "../../../../packages/neoread-core/src/study-diagram";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isStudyKind, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchItem, type ResearchSchedule, type StudyAgentProfiles, type StudyEntry, type StudyKind, type StudyOverview, type StudyRef } from "../../../../packages/neoread-core/src/research-daily";
+import { isStudyKind, parseMathSections, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchItem, type ResearchSchedule, type StudyAgentProfiles, type StudyEntry, type StudyKind, type StudyOverview, type StudyRef } from "../../../../packages/neoread-core/src/research-daily";
 
 const mimeTypes: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const localMedia = /^\/paper-media\/[a-z0-9._/-]+$/i;
@@ -125,7 +125,11 @@ export class ResearchArchive {
   note(kind: StudyKind, { date, id }: StudyRef): ResearchItem | null {
     const row = this.db.prepare("SELECT data FROM study_notes WHERE kind=? AND date=? AND id=?").get(kind, date, id);
     if (!row) return null;
-    const note = JSON.parse(row.data as string) as ResearchItem;
+    const note = JSON.parse(row.data as string) as ResearchItem & { mathSections?: unknown };
+    if (note.kind === "math") {
+      note.sections = parseMathSections(note);
+      delete note.mathSections;
+    }
     const diagram = studyDiagram(note.diagram, note.title, date);
     if (diagram) note.diagram = diagram;
     else delete note.diagram;
@@ -143,7 +147,9 @@ export class ResearchArchive {
 
   publish(date: string, item: ResearchItem, images?: ReadonlyMap<string, Buffer>, replace = false) {
     this.transaction(() => {
-      const data = JSON.stringify(item);
+      // The installed mobile companion also reads this database directly. Keep its
+      // lossless [title, Markdown] wire format while exposing named sections to the app.
+      const data = JSON.stringify(item.kind === "math" ? { ...item, sections: item.sections.map(s => [s.title, s.content]) } : item);
       const changes = replace
         ? this.db.prepare("UPDATE study_notes SET data=? WHERE kind=? AND date=? AND id=?").run(data, item.kind, date, item.id).changes
         : this.db.prepare("INSERT INTO study_notes SELECT ?,?,?,0,? WHERE NOT EXISTS (SELECT 1 FROM study_notes WHERE kind=? AND date=?)")
@@ -193,6 +199,10 @@ export class ResearchArchive {
       found = true;
       items.forEach((item, position) => {
         if (!isStudyKind(item?.kind)) return;
+        if (item.kind === "math") {
+          item.sections = parseMathSections(item).map(s => [s.title, s.content]);
+          delete item.mathSections;
+        }
         if (typeof item.id !== "string" || typeof item.title !== "string" || !Array.isArray(item.sections) ||
             !item.sections.every((section: unknown) => Array.isArray(section) && typeof section[0] === "string" && typeof section[1] === "string"))
           throw new Error("原有研习笔记格式无效。");

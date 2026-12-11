@@ -1,5 +1,6 @@
-import { studyLabels, type ResearchItem, type ResearchMedia, type StudyDesktop } from '../../../../packages/neoread-core/src/research-daily';
+import { articleSections, studyLabels, type ResearchItem, type ResearchMedia, type StudyDesktop } from '../../../../packages/neoread-core/src/research-daily';
 import { sanitizeCustomSvg } from '../../../../packages/neoread-core/src/custom-svg';
+import { studySvg } from '../../../../packages/neoread-core/src/study-svg';
 import { exportMarkdownFile, type ExportFormat } from '../document-export';
 import { fileTitle } from '../download';
 import { researchURL } from './source-link';
@@ -41,7 +42,7 @@ function table(media: ResearchMedia): string {
   return [header, Array(width).fill('---'), ...rows].map(r => `| ${Array.from({length:width}, (_, i) => r[i] || '').join(' | ')} |`).join('\n');
 }
 
-export async function exportStudy(note: ResearchItem, date: string, format: ExportFormat, bridge: StudyDesktop, diagram: SVGSVGElement | null, signal: AbortSignal) {
+export async function exportStudy(note: ResearchItem, date: string, format: ExportFormat, bridge: StudyDesktop, signal: AbortSignal) {
   const out = [`# ${note.title}`, `${date} · ${studyLabels[note.kind]}`, note.en !== note.title && note.en,
     [note.authors, note.institution, note.source, note.published].filter(Boolean).join(' · '), note.summary,
     [link('原始资料', note.url), link('代码', note.code), link('项目页', note.project)].filter(Boolean).join(' · ')];
@@ -70,16 +71,14 @@ export async function exportStudy(note: ResearchItem, date: string, format: Expo
     if (!safe) throw new Error('教学插画未通过安全校验');
     const url = await dataURL(new Blob([safe], {type:'image/svg+xml'}));
     out.push(`![教学示意](<${url}>)`, note.diagram.caption);
-  } else if (diagram && note.diagram) {
-    const svg = diagram.cloneNode(true) as SVGSVGElement;
-    svg.setAttribute('width', String(diagram.viewBox.baseVal.width));
-    svg.setAttribute('height', String(diagram.viewBox.baseVal.height));
+  } else if (note.diagram) {
+    const svg = studySvg(note.diagram);
     const url = await dataURL(new Blob([new XMLSerializer().serializeToString(svg)], {type:'image/svg+xml'}));
     out.push(`![教学示意](<${url}>)`, note.diagram.caption);
   }
   if (note.cover?.src && !note.media?.some(m => m.src === note.cover!.src)) out.push(await image(note.cover.src, note.cover.alt || note.title));
-  for (const [heading, body] of note.sections) {
-    out.push(`## ${heading}`, body);
+  for (const {title: heading, content} of articleSections(note)) {
+    out.push(`## ${heading}`, content);
     for (const m of note.media?.filter(m => m.section === heading) || []) {
       if (m.src) out.push(await image(m.src, m.label));
       const source = researchURL(m.pdfUrl) || researchURL(m.source);

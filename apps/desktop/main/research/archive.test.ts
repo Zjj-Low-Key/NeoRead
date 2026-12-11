@@ -7,13 +7,13 @@ import type { ResearchItem } from "../../../../packages/neoread-core/src/researc
 import { ResearchArchive, validResearchDate } from "./archive";
 import { researchDay, researchDeadline, validSchedule } from "./schedule";
 
-const math: ResearchItem = { kind: "math", id: "m", title: "矩阵", summary: "从定义开始", tags: ["代数"], source: "原文", published: "2005", url: "https://example.edu/math", sections: [["定义", "保留正文。"]] };
-const classic: ResearchItem = { ...math, kind: "classic", id: "c", title: "相机、多视图几何", url: "https://arxiv.org/abs/2001.00001" };
+const math: ResearchItem = { kind: "math", id: "m", title: "矩阵", summary: "从定义开始", tags: ["代数"], source: "原文", published: "2005", url: "https://example.edu/math", sections: [{title:"定义",content:String.raw`$A^\top \ell$ 与 $m\times n$`}] };
+const classic: ResearchItem = { ...math, kind: "classic", id: "c", title: "相机、多视图几何", url: "https://arxiv.org/abs/2001.00001", sections:[["定义","保留正文。"]] };
 it("projects only math and classics out of old editions and can add the other kind on the same day", () => {
   const root = mkdtempSync(join(tmpdir(), "neoread-study-test-"));
   const file = join(root, "archive.sqlite"), date = "2026-12-08";
   const db = new DatabaseSync(file);
-  const raw = JSON.stringify({ date, items: [math, { ...classic, kind: "paper" }] });
+  const raw = JSON.stringify({ date, items: [{...math,sections:undefined,mathSections:{"定义":math.sections[0].content}}, { ...classic, kind: "paper" }] });
   db.exec("CREATE TABLE editions (date TEXT PRIMARY KEY,data TEXT)");
   db.prepare("INSERT INTO editions VALUES (?,?)").run(date, raw);
   db.close();

@@ -30,9 +30,26 @@ export interface StudyEntry extends StudyRef {
   coverSource?: string;
   diagram?: import("./study-diagram").StudyDiagram;
 }
-export interface ResearchItem extends Omit<StudyEntry, "date"> {
+export interface StudySection { title: string; content: string }
+
+/** Read canonical chapters, historical [heading, Markdown] pairs, or a heading-keyed archive.
+ * Never split, trim or unescape Markdown: JSON decoding has already restored its backslashes. */
+export function parseMathSections(note: { sections?: unknown; mathSections?: unknown }): StudySection[] {
+  const raw = note.sections ?? note.mathSections;
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === "object"
+    ? Object.entries(raw).map(([title, value]) => typeof value === "string" ? { title, content: value } : { title, ...value })
+    : [];
+  if (!list.length) throw new Error("数学笔记缺少正文，请提供 sections 数组。");
+  return list.map(part => {
+    const { title, content } = Array.isArray(part) ? { title: part[0], content: part[1] } : part ?? {};
+    if (typeof title !== "string" || !title.trim() || typeof content !== "string" || !content.trim())
+      throw new Error("数学章节需要非空的 title 与 Markdown content。");
+    return { title, content };
+  });
+}
+
+interface ResearchMetadata extends Omit<StudyEntry, "date"> {
   documentId?: string;
-  kind: StudyKind;
   source: string;
   published: string;
   url: string;
@@ -40,10 +57,17 @@ export interface ResearchItem extends Omit<StudyEntry, "date"> {
   institution?: string;
   code?: string;
   project?: string;
-  sections: [string, string][];
   cover?: { src: string; alt?: string; label?: string } | null;
   media?: ResearchMedia[];
   stages?: { title: string; start: number }[];
+}
+export type ResearchItem = ResearchMetadata & (
+  | { kind: "math"; sections: StudySection[] }
+  | { kind: "classic"; sections: [string, string][] }
+);
+
+export function articleSections(note: ResearchItem): StudySection[] {
+  return note.kind === "math" ? note.sections : note.sections.map(([title, content]) => ({title, content}));
 }
 
 export const researchAgents = {

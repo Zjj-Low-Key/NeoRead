@@ -1,7 +1,5 @@
 import {paperSections} from './paper-standard.mjs';
-import {mathSections} from './editor.mjs';
 const within=(v,limit)=>typeof v==='string' && v.trim().length>0 && v.length<=limit;
-const minimum={math:[9,1800],classic:[9,2400]};
 const isHttps=value=>{
   if(!within(value,1800))return false;
   try{return new URL(value).protocol==='https:'}catch{return false}
@@ -21,24 +19,24 @@ function validMedia(m){
   }
   return !!(m.src||m.rows||m.pdfUrl);
 }
-export function checkItem(item, customMath=false){
-  if(!item||!Object.hasOwn(minimum,item.kind))return '未知内容类型';
+export function checkItem(item){
+  if(!item||!['math','classic'].includes(item.kind))return '未知内容类型';
   if(!within(item.id,96)||!/^[a-z0-9][a-z0-9.-]*$/.test(item.id))return '无效 ID';
   for(const [key,limit] of Object.entries({title:260,en:600,summary:1200,source:180,published:90,url:1800})){
     if(!within(item[key],limit))return '无效字段 '+key;
   }
   try{if(new URL(item.url).protocol!=='https:')return '来源需要 HTTPS'}catch{return '无效来源地址'}
   if(!Array.isArray(item.tags)||!item.tags.length||item.tags.length>8||item.tags.some(t=>!within(t,64)))return '标签格式错误';
+  // Math chapters are structurally validated by parseMathSections; editorial choices belong to the writer.
+  if(item.kind==='math')return null;
   if(item.kind==='classic'){
     if(item.media!==undefined&&!(Array.isArray(item.media)&&item.media.length<=32&&item.media.every(validMedia)))return '原文图表字段无效';
     if(!within(item.authors,1300))return '缺少论文作者';
     for(const key of ['code','project'])if(item[key] && !(within(item[key],1800)&&/^https:\/\//.test(item[key])))return '无效外部链接';
     if(!Array.isArray(item.sections)||item.sections.length!==paperSections.length||!paperSections.every((s,j)=>item.sections[j]?.[0]===s))return '请使用 paperSections 中九个标准章节及顺序';
   }
-  const [minSections,minLength]=minimum[item.kind];
-  if(!Array.isArray(item.sections)||item.sections.length<(customMath && item.kind==='math'?1:minSections)||item.sections.length>18||item.sections.some(s=>!Array.isArray(s)||s.length!==2||!within(s[0],165)||!within(s[1],9000)))return '章节数量或格式不符合详细笔记要求';
-  if(item.sections.reduce((n,s)=>n+s[1].trim().length,0)<minLength)return '正文过短，请补充可核查的推导、实证或应用细节';
-  if(item.stages!==undefined&&!(Array.isArray(item.stages)&&item.stages.length>=3&&item.stages.length<=4&&item.stages.every((v,j)=>v&&within(v.title,120)&&Number.isInteger(v.start)&&v.start<item.sections.length&&(j===0?v.start===0:v.start>item.stages[j-1].start))))return '数学阶段分组无效';
+  if(item.sections.some(s=>!Array.isArray(s)||s.length!==2||!within(s[0],165)||!within(s[1],9000)))return '章节格式不符合详细笔记要求';
+  if(item.sections.reduce((n,s)=>n+s[1].trim().length,0)<2400)return '正文过短，请补充可核查的推导、实证或应用细节';
   return null;
 }
 export function checkNarrative(item){
@@ -65,15 +63,11 @@ export function checkNarrative(item){
   return null;
 }
 
-export function checkLearningSteps(item, customMath=false) {
-  const titles = item.kind === 'math' ? (customMath ? item.sections.map(([name])=>name).filter(name=>/^(逐步推导|手算例题)/.test(name)) : ['逐步推导', '手算例题']) : ['数学基础'];
-  if (item.kind === 'math' && !customMath && !mathSections.every((title, i) => item.sections[i]?.[0] === title))
-    return '数学知识请按规定顺序填写九个章节';
-  for (const title of titles) {
-    const text = item.sections.find(([name]) => name === title)?.[1] ?? '';
-    const blocks = text.split(/^### Step (\d+)[^\n]*\n/gm);
-    if (blocks.length < 7 || blocks.some((block, i) => i > 0 && (i % 2 ? Number(block) !== (i + 1) / 2 : !block.trim())) || !/\$[^$]+\$/.test(text))
-      return `${title}需要至少三个编号连续的推导步骤、公式和具体说明`;
-  }
+export function checkLearningSteps(item) {
+  const title = '数学基础';
+  const text = item.sections.find(([name]) => name === title)?.[1] ?? '';
+  const blocks = text.split(/^### Step (\d+)[^\n]*\n/gm);
+  if (blocks.length < 7 || blocks.some((block, i) => i > 0 && (i % 2 ? Number(block) !== (i + 1) / 2 : !block.trim())) || !/\$[^$]+\$/.test(text))
+    return `${title}需要至少三个编号连续的推导步骤、公式和具体说明`;
   return null;
 }

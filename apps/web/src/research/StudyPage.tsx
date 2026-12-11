@@ -4,7 +4,7 @@ import { Button } from "@neoread/ui/components/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@neoread/ui/components/dropdown-menu";
 import { exportCancelled } from "../download";
 import { exportStudy } from "./study-export";
-import { studyAgent, studyLabels, type ResearchItem, type ResearchMedia, type StudyDesktop, type StudyEntry, type StudyKind, type StudyRun } from "../../../../packages/neoread-core/src/research-daily";
+import { articleSections, studyAgent, studyLabels, type ResearchItem, type ResearchMedia, type StudyDesktop, type StudyEntry, type StudyKind, type StudyRun } from "../../../../packages/neoread-core/src/research-daily";
 import { MessageMarkdown } from "../chat/MessageMarkdown";
 import { openExternalLink } from "../reading-links";
 import { SearchInput } from "../SearchInput";
@@ -48,6 +48,7 @@ function Figure({ media, bridge }: { media: ResearchMedia; bridge: StudyDesktop 
 }
 
 function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; bridge: StudyDesktop; date: string; openPaper(id: string): void }) {
+  const sections = useMemo(() => articleSections(note), [note]);
   return <article className="research-article">
     <header className="study-article-intro">
     <p className="research-kicker"><time dateTime={date}>{date}</time> · {studyLabels[note.kind]}</p>
@@ -56,21 +57,21 @@ function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; b
     <p className="text-sm text-muted-foreground">{[note.authors, note.institution, note.source, note.published].filter(Boolean).join(" · ")}</p>
     {note.summary && <p className="leading-relaxed">{note.summary}</p>}
     </header>
-    {note.diagram && (note.diagram.kind === "custom_svg" || !note.cover?.src) && <StudyDiagramFigure diagram={note.diagram} />}
+    {note.diagram && (note.kind === "math" || note.diagram.kind === "custom_svg" || !note.cover?.src) && <StudyDiagramFigure diagram={note.diagram} />}
     <div className="research-controls">
       {note.documentId && <Button size="sm" variant="outline" onClick={() => openPaper(note.documentId!)}><BookOpenText />阅读库中原文</Button>}
       {[["原始资料", note.url], ["代码", note.code], ["项目页", note.project]].map(([label, raw]) => {
       const url = researchURL(raw);
       return url && <Button key={label} size="sm" variant="outline" onClick={() => openExternalLink(url)}>{label}<ArrowUpRight /></Button>;
     })}</div>
-    <nav className="study-toc" aria-label="笔记目录">{note.sections.map(([title], i) => <Button key={i} size="sm" variant="ghost" onClick={() => document.getElementById(`study-section-${i}`)?.scrollIntoView({ block: "start" })}>{title}</Button>)}</nav>
-    {note.sections.map(([title, body], index) => <section key={index} id={`study-section-${index}`}>
+    <nav className="study-toc" aria-label="笔记目录">{sections.map(({title}, i) => <Button key={i} size="sm" variant="ghost" onClick={() => document.getElementById(`study-section-${i}`)?.scrollIntoView({ block: "start" })}>{title}</Button>)}</nav>
+    {sections.map(({title, content}, index) => <section key={index} id={`study-section-${index}`}>
       <div className="study-section-heading">
       <span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
       {note.stages?.find(stage => stage.start === index)?.title && <p className="research-kicker">{note.stages.find(stage => stage.start === index)?.title}</p>}
       <h3>{title}</h3>
       </div>
-      <div className="study-prose"><MessageMarkdown content={body} animated={false} /></div>
+      <div className="study-prose"><MessageMarkdown content={content} animated={false} /></div>
       {note.media?.filter(media => media.section === title).map((media, i) => <Figure key={i} media={media} bridge={bridge} />)}
     </section>)}
   </article>;
@@ -140,10 +141,9 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
     if (!note || activeExport.current) return;
     const controller = new AbortController();
     activeExport.current = controller;
-    const diagram = scroll.current?.querySelector<SVGSVGElement>(".research-article .study-diagram svg") ?? null;
     setExporting(true); setError("");
     try {
-      await exportStudy(note, date, format, bridge, diagram, controller.signal);
+      await exportStudy(note, date, format, bridge, controller.signal);
     } catch (e) {
       if (!exportCancelled(e, controller.signal)) setError(`未能导出：${(e as Error).message}`);
     } finally {

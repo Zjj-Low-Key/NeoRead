@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { StudyKind } from "../../../../packages/neoread-core/src/research-daily";
 import { generateStudyNote } from "./generate";
-import { mathSections } from "./editorial/editor.mjs";
 import { paperSections } from "./editorial/paper-standard.mjs";
 import { ResearchService } from "./service";
 
@@ -13,7 +12,7 @@ const explanation = "先定义观测、特征和参数，再根据原文说明�
 const stepBody = [1, 2, 3].map(i => `### Step ${i} · 代入\n令 $x=${i}$，由线性关系计算并回代校验。`).join("\n\n");
 const source = (kind: StudyKind) => kind === "classic" ? "https://openaccess.thecvf.com/papers/example.pdf" : "https://example.edu/math";
 function draft(kind: StudyKind) {
-  const sections = (kind === "math" ? mathSections : paperSections).map(title => [title, explanation.repeat(9)]);
+  const sections = paperSections.map(title => [title, explanation.repeat(9)]);
   const headings = (names: string[]) => names.map(name => `### ${name}\n${explanation.repeat(3)}`).join("\n\n");
   if (kind === "classic") {
     sections[1][1] = ["任务目标", "现有方法的问题与原因分析", "本文的对应解决思路"].map(name => `**${name}**：${explanation}`).join("\n\n");
@@ -21,8 +20,8 @@ function draft(kind: StudyKind) {
     sections[3][1] = stepBody;
     sections[6][1] = headings(["机制追问", "跨任务迁移", "复现与工程"]);
     sections[7][1] = headings(["贡献", "适用与边界", "速读指路"]);
-  } else for (const i of [4, 5]) sections[i][1] = stepBody;
-  return { url: source(kind), title: kind === "math" ? "矩阵入门" : "相机模型经典笔记", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections, diagram: { kind: "custom_svg", svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 260"><path d="M20 100L80 40" stroke="#2563EB"/></svg>', caption: "偏差的平方。" } };
+  }
+  return { url: source(kind), title: kind === "math" ? "矩阵入门" : "相机模型经典笔记", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections: kind === "math" ? [{title:"手算例题",content:"只需要这一句 $x=1$。"}] : sections, diagram: { kind: "custom_svg", svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 260"><path d="M20 100L80 40" stroke="#2563EB"/></svg>', caption: "偏差的平方。" } };
 }
 const read: typeof fetch = async (target, init) => {
   if (String(target) === source("classic")) return new Response("%PDF-1.5 sample");
@@ -83,7 +82,7 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
     expect(service.overview().lastRuns).toMatchObject({ math: { date: day, state: "complete" }, classic: { date: day, state: "complete" } });
     expect(written).toEqual(["math", "classic"]);
     const math = service.overview().entries.math[0];
-    expect(service.note("math", math)?.sections[4][1]).toBe(stepBody);
+    expect(service.note("math", math)?.sections).toEqual([{title:"手算例题",content:"只需要这一句 $x=1$。"}]);
     expect(service.note("classic", math)).toBeNull();
     expect(service.note("classic", service.overview().entries.classic[0])?.documentId).toBe("a".repeat(32));
     expect(() => service.generate("math")).toThrow("今天已生成");
@@ -111,7 +110,6 @@ it.each(["math", "classic"] as const)("rewrites only the selected archived %s wi
     if (mode !== "first") {
       expect(prompt).toContain("我的新提示词");
       expect(prompt).toContain(result.title);
-      if (kind === "math") result.sections.splice(1, 2);
       result.title = "按新的视角讲解";
     }
     return Response.json({text: JSON.stringify(result)});
