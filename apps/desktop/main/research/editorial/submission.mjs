@@ -1,11 +1,10 @@
-import {paperSections} from './paper-standard.mjs';
 const within=(v,limit)=>typeof v==='string' && v.trim().length>0 && v.length<=limit;
 const isHttps=value=>{
   if(!within(value,1800))return false;
   try{return new URL(value).protocol==='https:'}catch{return false}
 };
 function validMedia(m){
-  if(!m||!['figure','table'].includes(m.type)||!paperSections.includes(m.section))return false;
+  if(!m||!['figure','table'].includes(m.type)||typeof m.section!=='string')return false;
   if(!within(m.label,150)||!within(m.caption,1400)||!isHttps(m.source))return false;
   if(m.afterParagraph!==undefined&&!(Number.isInteger(m.afterParagraph)&&m.afterParagraph>=1))return false;
   if(m.src && !(isHttps(m.src)||/^\/paper-media\/[a-zA-Z0-9./_-]+$/.test(m.src)&&!m.src.includes('..')))return false;
@@ -22,52 +21,14 @@ function validMedia(m){
 export function checkItem(item){
   if(!item||!['math','classic'].includes(item.kind))return '未知内容类型';
   if(!within(item.id,96)||!/^[a-z0-9][a-z0-9.-]*$/.test(item.id))return '无效 ID';
+  if(item.kind==='classic'){
+    if (item.media != null && !(Array.isArray(item.media) && item.media.every(validMedia))) return '引用的图表数据格式无效';
+    return null;
+  }
   for(const [key,limit] of Object.entries({title:260,en:600,summary:1200,source:180,published:90,url:1800})){
     if(!within(item[key],limit))return '无效字段 '+key;
   }
   try{if(new URL(item.url).protocol!=='https:')return '来源需要 HTTPS'}catch{return '无效来源地址'}
   if(!Array.isArray(item.tags)||!item.tags.length||item.tags.length>8||item.tags.some(t=>!within(t,64)))return '标签格式错误';
-  // Math chapters are structurally validated by parseMathSections; editorial choices belong to the writer.
-  if(item.kind==='math')return null;
-  if(item.kind==='classic'){
-    if(item.media!==undefined&&!(Array.isArray(item.media)&&item.media.length<=32&&item.media.every(validMedia)))return '原文图表字段无效';
-    if(!within(item.authors,1300))return '缺少论文作者';
-    for(const key of ['code','project'])if(item[key] && !(within(item[key],1800)&&/^https:\/\//.test(item[key])))return '无效外部链接';
-    if(!Array.isArray(item.sections)||item.sections.length!==paperSections.length||!paperSections.every((s,j)=>item.sections[j]?.[0]===s))return '请使用 paperSections 中九个标准章节及顺序';
-  }
-  if(item.sections.some(s=>!Array.isArray(s)||s.length!==2||!within(s[0],165)||!within(s[1],9000)))return '章节格式不符合详细笔记要求';
-  if(item.sections.reduce((n,s)=>n+s[1].trim().length,0)<2400)return '正文过短，请补充可核查的推导、实证或应用细节';
-  return null;
-}
-export function checkNarrative(item){
-  if(item.kind!=='classic')return null;
-  const problem=item.sections[1][1];
-  const labels=['任务目标','现有方法的问题与原因分析','本文的对应解决思路'];
-  const openings=[...problem.matchAll(/^\*\*(任务目标|现有方法的问题与原因分析|本文的对应解决思路)\*\*[：:][ \t]*(.*)$/gm)];
-  if(/^\s*#{1,6}\s/m.test(problem)||openings.length!==labels.length||openings[0]?.index!==0||
-    openings.some((match,index)=>match[1]!==labels[index]||!match[2].trim()))
-    return '问题定义需按 narrativeGuide.problem 依次使用三个加粗行内提示，各自紧接正文';
-  const rules=[
-    {index:2,count:4},
-    {index:6,count:3,roles:['机制追问','跨任务迁移','复现与工程']},
-    {index:7,count:3,roles:['贡献','适用与边界','速读指路']}
-  ];
-  for(const {index,count,roles} of rules){
-    const [heading,body]=item.sections[index];
-    const parts=body.split(/^### +([^\n]+)\s*$/gm);
-    const blocks=[];
-    for(let j=1;j<parts.length;j+=2)blocks.push({title:parts[j].trim(),text:parts[j+1].trim()});
-    if(blocks.length!==count||blocks.some((b,j)=>!b.text||(roles&&!b.title.startsWith(roles[j]))))
-      return heading+'需按 narrativeGuide 提供 '+count+' 个有正文的三级小标题'+(roles?'，依次为'+roles.join('、'):'');
-  }
-  return null;
-}
-
-export function checkLearningSteps(item) {
-  const title = '数学基础';
-  const text = item.sections.find(([name]) => name === title)?.[1] ?? '';
-  const blocks = text.split(/^### Step (\d+)[^\n]*\n/gm);
-  if (blocks.length < 7 || blocks.some((block, i) => i > 0 && (i % 2 ? Number(block) !== (i + 1) / 2 : !block.trim())) || !/\$[^$]+\$/.test(text))
-    return `${title}需要至少三个编号连续的推导步骤、公式和具体说明`;
   return null;
 }

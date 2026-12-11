@@ -44,7 +44,7 @@ function table(media: ResearchMedia): string {
 
 export async function exportStudy(note: ResearchItem, date: string, format: ExportFormat, bridge: StudyDesktop, signal: AbortSignal) {
   const out = [`# ${note.title}`, `${date} · ${studyLabels[note.kind]}`, note.en !== note.title && note.en,
-    [note.authors, note.institution, note.source, note.published].filter(Boolean).join(' · '), note.summary,
+    [note.authors, note.institution, note.source, note.published].filter(Boolean).join(' · '), note.kind === 'math' && note.summary,
     [link('原始资料', note.url), link('代码', note.code), link('项目页', note.project)].filter(Boolean).join(' · ')];
   async function image(src: string, alt: string) {
     const remote = researchURL(src);
@@ -78,7 +78,8 @@ export async function exportStudy(note: ResearchItem, date: string, format: Expo
   }
   if (note.cover?.src && !note.media?.some(m => m.src === note.cover!.src)) out.push(await image(note.cover.src, note.cover.alt || note.title));
   for (const {title: heading, content} of articleSections(note)) {
-    out.push(`## ${heading}`, content);
+    if (heading) out.push(`## ${heading}`);
+    out.push(content);
     for (const m of note.media?.filter(m => m.section === heading) || []) {
       if (m.src) out.push(await image(m.src, m.label));
       const source = researchURL(m.pdfUrl) || researchURL(m.source);

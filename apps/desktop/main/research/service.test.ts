@@ -5,23 +5,14 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { StudyKind } from "../../../../packages/neoread-core/src/research-daily";
 import { generateStudyNote } from "./generate";
-import { paperSections } from "./editorial/paper-standard.mjs";
 import { ResearchService } from "./service";
 
 const explanation = "先定义观测、特征和参数，再根据原文说明适用条件。展开中间步骤，最后代入数值复核。";
-const stepBody = [1, 2, 3].map(i => `### Step ${i} · 代入\n令 $x=${i}$，由线性关系计算并回代校验。`).join("\n\n");
 const source = (kind: StudyKind) => kind === "classic" ? "https://openaccess.thecvf.com/papers/example.pdf" : "https://example.edu/math";
 function draft(kind: StudyKind) {
-  const sections = paperSections.map(title => [title, explanation.repeat(9)]);
-  const headings = (names: string[]) => names.map(name => `### ${name}\n${explanation.repeat(3)}`).join("\n\n");
-  if (kind === "classic") {
-    sections[1][1] = ["任务目标", "现有方法的问题与原因分析", "本文的对应解决思路"].map(name => `**${name}**：${explanation}`).join("\n\n");
-    sections[2][1] = headings(["全景", "机制甲", "机制乙", "复现"]);
-    sections[3][1] = stepBody;
-    sections[6][1] = headings(["机制追问", "跨任务迁移", "复现与工程"]);
-    sections[7][1] = headings(["贡献", "适用与边界", "速读指路"]);
-  }
-  return { url: source(kind), title: kind === "math" ? "矩阵入门" : "相机模型经典笔记", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections: kind === "math" ? [{title:"手算例题",content:"只需要这一句 $x=1$。"}] : sections, diagram: { kind: "custom_svg", svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 260"><path d="M20 100L80 40" stroke="#2563EB"/></svg>', caption: "偏差的平方。" } };
+  const diagram = { kind: "custom_svg", svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 260"><path d="M20 100L80 40" stroke="#2563EB"/></svg>', caption: "偏差的平方。" };
+  if (kind === "classic") return { title:"相机模型经典笔记", content:"从共享观测讲起。\n\n## 轨迹为什么会漂移？\n\n沿轨迹累积误差。", diagram };
+  return { url: source(kind), title: "矩阵入门", en: `Example ${kind}`, summary: explanation, source: "原文", published: "已读原文", authors: "Lin Li", tags: ["几何"], sections: [{title:"手算例题",content:"只需要这一句 $x=1$。"}], diagram };
 }
 const read: typeof fetch = async (target, init) => {
   if (String(target) === source("classic")) return new Response("%PDF-1.5 sample");
@@ -68,7 +59,7 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
     }
     const kind = prompt.includes("kind=math") ? "math" : "classic";
     if (kind === "classic") expect(prompt).toContain("文库解析到的方法描述");
-    expect(prompt).toContain(kind === "math" ? "按观测几何推导" : "具备机器学习与计算机视觉基础");
+    expect(prompt).toContain(kind === "math" ? "按观测几何推导" : "NeoRead 的科研精读导师");
     written.push(kind);
     return Response.json({ text: JSON.stringify(draft(kind)) });
   });
@@ -84,7 +75,7 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
     const math = service.overview().entries.math[0];
     expect(service.note("math", math)?.sections).toEqual([{title:"手算例题",content:"只需要这一句 $x=1$。"}]);
     expect(service.note("classic", math)).toBeNull();
-    expect(service.note("classic", service.overview().entries.classic[0])?.documentId).toBe("a".repeat(32));
+    expect(service.note("classic", service.overview().entries.classic[0])).toMatchObject({documentId:"a".repeat(32),summary:"",sections:[["", draft("classic").content]]});
     expect(() => service.generate("math")).toThrow("今天已生成");
     await expect(service.ask({ requestId: randomUUID(), kind: "math", entry: math, agent: "api", messages: [{ role: "user", text: "为什么可以回代？" }] })).resolves.toContain("同一个等式");
   } finally { service.stop(); vi.useRealTimers(); }

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { studyDiagram } from "../../../../packages/neoread-core/src/study-diagram";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isStudyKind, parseMathSections, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchItem, type ResearchSchedule, type StudyAgentProfiles, type StudyEntry, type StudyKind, type StudyOverview, type StudyRef } from "../../../../packages/neoread-core/src/research-daily";
+import { isStudyKind, parseStudySections, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchItem, type ResearchSchedule, type StudyAgentProfiles, type StudyEntry, type StudyKind, type StudyOverview, type StudyRef } from "../../../../packages/neoread-core/src/research-daily";
 
 const mimeTypes: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const localMedia = /^\/paper-media\/[a-z0-9._/-]+$/i;
@@ -127,7 +127,7 @@ export class ResearchArchive {
     if (!row) return null;
     const note = JSON.parse(row.data as string) as ResearchItem & { mathSections?: unknown };
     if (note.kind === "math") {
-      note.sections = parseMathSections(note);
+      note.sections = parseStudySections(note);
       delete note.mathSections;
     }
     const diagram = studyDiagram(note.diagram, note.title, date);
@@ -200,7 +200,7 @@ export class ResearchArchive {
       items.forEach((item, position) => {
         if (!isStudyKind(item?.kind)) return;
         if (item.kind === "math") {
-          item.sections = parseMathSections(item).map(s => [s.title, s.content]);
+          item.sections = parseStudySections(item).map(s => [s.title, s.content]);
           delete item.mathSections;
         }
         if (typeof item.id !== "string" || typeof item.title !== "string" || !Array.isArray(item.sections) ||

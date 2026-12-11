@@ -75,7 +75,7 @@ function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; b
     <h2>{note.title}</h2>
     {note.en && note.en !== note.title && <p className="research-subtitle">{note.en}</p>}
     <p className="text-sm text-muted-foreground">{[note.authors, note.institution, note.source, note.published].filter(Boolean).join(" · ")}</p>
-    {note.summary && <p className="leading-relaxed"><StudySummary text={note.summary} /></p>}
+    {note.kind === "math" && note.summary && <p className="leading-relaxed"><StudySummary text={note.summary} /></p>}
     </header>
     {note.diagram && (note.kind === "math" || note.diagram.kind === "custom_svg" || !note.cover?.src) && <StudyDiagramFigure diagram={note.diagram} />}
     <div className="research-controls">
@@ -84,13 +84,13 @@ function StudyArticle({ note, bridge, date, openPaper }: { note: ResearchItem; b
       const url = researchURL(raw);
       return url && <Button key={label} size="sm" variant="outline" onClick={() => openExternalLink(url)}>{label}<ArrowUpRight /></Button>;
     })}</div>
-    <nav className="study-toc" aria-label="笔记目录">{sections.map(({title}, i) => <Button key={i} size="sm" variant="ghost" onClick={() => document.getElementById(`study-section-${i}`)?.scrollIntoView({ block: "start" })}>{title}</Button>)}</nav>
+    {sections.some(s => s.title) && <nav className="study-toc" aria-label="笔记目录">{sections.map(({title}, i) => title && <Button key={i} size="sm" variant="ghost" onClick={() => document.getElementById(`study-section-${i}`)?.scrollIntoView({ block: "start" })}>{title}</Button>)}</nav>}
     {sections.map(({title, content}, index) => <section key={index} id={`study-section-${index}`}>
-      <div className="study-section-heading">
+      {title && <div className="study-section-heading">
       <span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
       {note.stages?.find(stage => stage.start === index)?.title && <p className="research-kicker">{note.stages.find(stage => stage.start === index)?.title}</p>}
       <h3>{title}</h3>
-      </div>
+      </div>}
       <div className="study-prose"><MessageMarkdown content={content} animated={false} /></div>
       {note.media?.filter(media => media.section === title).map((media, i) => <Figure key={i} media={media} bridge={bridge} />)}
     </section>)}

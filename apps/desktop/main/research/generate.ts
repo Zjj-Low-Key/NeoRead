@@ -1,9 +1,8 @@
 import { randomInt } from "node:crypto";
-import { parseMathSections, studyLabels, type ResearchItem, type StudyKind, type StudyPhase } from "../../../../packages/neoread-core/src/research-daily";
+import { parseStudySections, studyLabels, type ResearchItem, type StudyKind, type StudyPhase } from "../../../../packages/neoread-core/src/research-daily";
 import { diagramInstructions, parseGeneratedDiagram } from "../../../../packages/neoread-core/src/study-diagram";
 import { guide, workflow } from "./editorial/editor.mjs";
-import { checkItem, checkLearningSteps, checkNarrative } from "./editorial/submission.mjs";
-import { checkTerminology } from "./editorial/terminology.mjs";
+import { checkItem } from "./editorial/submission.mjs";
 import { canonicalResearchRef, collectStudySources, readStudySources, httpsURL, paperIdentity, sourceKeys, type Evidence, type ResearchSources } from "./sources";
 import { importClassicPDF, readClassicLayout, type LibraryRequest, type ImportedClassic, type ParsedClassic } from "./classic-pdf";
 
@@ -35,24 +34,28 @@ interface StudyGeneration extends ResearchSources {
 }
 
 function decodeDraft(output: string, kind: StudyKind, evidence: Evidence[], seen: ReadonlySet<string>, parsed?: ParsedClassic) {
-  let candidate: (Omit<ResearchItem, "sections"> & { sections: unknown }) | undefined;
+  let candidate: (Omit<ResearchItem, "sections"> & { sections?: unknown; content?: unknown }) | undefined;
   try { candidate = JSON.parse(output.trim().replace(/^```(?:json)?\s*\n([\s\S]*)\n```$/i, "$1")); }
   catch { throw new Error("应只返回一个导读 JSON 对象。"); }
-  const ref = typeof candidate?.url === "string" ? canonicalResearchRef(candidate.url) : "";
+  const ref = kind === "classic" && candidate?.url == null && evidence.length === 1 ? evidence[0].url
+    : typeof candidate?.url === "string" ? canonicalResearchRef(candidate.url) : "";
   const source = evidence.find(entry => entry.url === ref);
   if (!candidate || !source) throw new Error("条目指向未读取的原文。");
   const verifiedLink = (url?: string) => typeof url === "string" && httpsURL(url) && source.text.includes(url) ? url : undefined;
   const item: ResearchItem = {
     id: paperIdentity(ref), url: ref,
     doi: ref.startsWith("https://doi.org/") ? ref.slice("https://doi.org/".length) : undefined,
-    title: candidate.title, en: candidate.en, summary: candidate.summary, source: candidate.source, published: candidate.published,
+    title: candidate.title ?? source.title ?? ref, en: candidate.en ?? (kind === "classic" ? source.title : undefined), summary: candidate.summary ?? "", source: candidate.source ?? "", published: candidate.published ?? "",
     authors: candidate.authors, institution: candidate.institution, code: verifiedLink(candidate.code), project: verifiedLink(candidate.project),
-    tags: candidate.tags,
-    ...(kind === "math" ? { kind, sections: parseMathSections(candidate) }
-      : { kind, sections: candidate.sections as [string, string][] }),
+    tags: candidate.tags ?? [],
+    ...(kind === "math" ? { kind, sections: parseStudySections(candidate) }
+      : { kind, sections: typeof candidate.content === "string" && candidate.content.trim()
+          ? [["", candidate.content] as [string, string]]
+          : parseStudySections(candidate).map(({title, content}): [string, string] => [title, content]) }),
     media: kind === "classic" ? candidate.media : undefined,
   };
-  const invalid = checkItem(item) || (item.kind === "classic" && (checkNarrative(item) || checkLearningSteps(item) || checkTerminology(item)));
+  if (kind === "classic" && (![item.title, item.en, item.summary, item.source, item.published, item.authors, item.institution].every(v => v == null || typeof v === "string") || !Array.isArray(item.tags) || !item.tags.every(t => typeof t === "string"))) throw new Error("可选元信息请使用文本，tags 使用文本数组。");
+  const invalid = checkItem(item);
   if (invalid) throw new Error(invalid);
   if (sourceKeys(item).some(key => seen.has(key))) throw new Error("本篇和已有研习内容重复，请换一份资料或概念。");
   item.media = item.media?.flatMap(media => {
@@ -63,7 +66,6 @@ function decodeDraft(output: string, kind: StudyKind, evidence: Evidence[], seen
     const pdfUrl = media.pdfUrl && canonicalResearchRef(media.pdfUrl) === ref ? media.pdfUrl : undefined;
     return src || pdfUrl || media.rows ? [{ ...media, src, pdfUrl }] : [];
   });
-  if (parsed?.assets.length && !item.media?.some(media => media.src && parsed.bytes.has(media.src))) throw new Error("请用 media 引用本篇 PDF 图表清单中的 src，照录路径并讲解该图或表。");
   const figure = item.media?.find(media => media.type === "figure" && media.src);
   if (figure?.src) item.cover = { src: figure.src, label: figure.label, alt: figure.caption };
   if (candidate.diagram != null) {
