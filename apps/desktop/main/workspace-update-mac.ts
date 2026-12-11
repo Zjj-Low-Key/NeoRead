@@ -66,6 +66,8 @@ export async function verifyWorkspaceArchive(archive: string, expected: Workspac
     if (entries.length !== 1 || entries[0] !== workspaceBundle) throw new Error("Unexpected archive layout");
     await verifyWorkspaceBundle(join(destination, workspaceBundle), expected, signal);
   } finally {
-    await rm(destination, { recursive: true, force: true });
+    // Electron's patched fs treats *.asar as directories during recursive rm.
+    // Remove this private mkdtemp tree as physical files, even after an abort.
+    await run("/bin/rm", ["-rf", "--", destination]);
   }
 }
