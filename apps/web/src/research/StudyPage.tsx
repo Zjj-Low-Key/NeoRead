@@ -108,6 +108,8 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
   const current = dateEntries.find(entry => entry.id === chosen?.id) ?? dateEntries[0];
   const id = !catalog ? current?.id : undefined;
   const noteKey = `${kind}/${date}/${id ?? ""}`;
+  const run = overview?.lastRuns[kind];
+  const savedAt = run?.state === "complete" && run.date === date ? run.endedAt : undefined;
   useEffect(() => {
     if (!id) return;
     let live = true;
@@ -115,7 +117,7 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
       if (live) setRead({ key: noteKey, error: error.message });
     });
     return () => { live = false; };
-  }, [bridge, kind, date, id, noteKey]);
+  }, [bridge, kind, date, id, noteKey, savedAt]);
   useEffect(() => () => activeExport.current?.abort(), [noteKey]);
   useEffect(() => { scroll.current?.scrollTo?.(0, 0); }, [catalog, date, id]);
   const matches = useMemo(() => {
@@ -148,7 +150,6 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
       activeExport.current = null; setExporting(false);
     }
   };
-  const run = overview?.lastRuns[kind];
   const schedule = overview?.schedule;
   const writer = schedule && studyAgent(schedule, kind);
   const Icon = kind === "math" ? Sigma : BookOpenText;
@@ -170,6 +171,7 @@ export function StudyPage({ kind, bridge, navOpen, toggleNav, openSettings, open
         </div>}
         {overview && (overview.active === kind
           ? <Button size="sm" variant="outline" onClick={() => void action(() => bridge.cancel(kind))}>停止生成</Button>
+          : id ? <Button size="sm" variant="outline" disabled={!writer || !!overview.active} title="按当前提示词重新生成所选笔记" onClick={() => void action(() => bridge.generate(kind, { date, id }))}>重新生成</Button>
           : <Button size="sm" variant="outline" disabled={!writer || !!overview.active || entries.some(entry => entry.date === overview.today)} onClick={() => void action(() => bridge.generate(kind))}>生成今天</Button>)}
         <Button size="sm" variant={catalog ? "secondary" : "outline"} aria-pressed={catalog} onClick={() => { setCatalog(!catalog); setQuery(""); }}>{catalog ? <ArrowLeft /> : <LayoutGrid />}{catalog ? "返回阅读" : "总览"}</Button>
         <DropdownMenu>

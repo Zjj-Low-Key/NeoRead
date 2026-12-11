@@ -21,7 +21,7 @@ function validMedia(m){
   }
   return !!(m.src||m.rows||m.pdfUrl);
 }
-export function checkItem(item){
+export function checkItem(item, customMath=false){
   if(!item||!Object.hasOwn(minimum,item.kind))return '未知内容类型';
   if(!within(item.id,96)||!/^[a-z0-9][a-z0-9.-]*$/.test(item.id))return '无效 ID';
   for(const [key,limit] of Object.entries({title:260,en:600,summary:1200,source:180,published:90,url:1800})){
@@ -36,7 +36,7 @@ export function checkItem(item){
     if(!Array.isArray(item.sections)||item.sections.length!==paperSections.length||!paperSections.every((s,j)=>item.sections[j]?.[0]===s))return '请使用 paperSections 中九个标准章节及顺序';
   }
   const [minSections,minLength]=minimum[item.kind];
-  if(!Array.isArray(item.sections)||item.sections.length<minSections||item.sections.length>18||item.sections.some(s=>!Array.isArray(s)||s.length!==2||!within(s[0],165)||!within(s[1],9000)))return '章节数量或格式不符合详细笔记要求';
+  if(!Array.isArray(item.sections)||item.sections.length<(customMath && item.kind==='math'?1:minSections)||item.sections.length>18||item.sections.some(s=>!Array.isArray(s)||s.length!==2||!within(s[0],165)||!within(s[1],9000)))return '章节数量或格式不符合详细笔记要求';
   if(item.sections.reduce((n,s)=>n+s[1].trim().length,0)<minLength)return '正文过短，请补充可核查的推导、实证或应用细节';
   if(item.stages!==undefined&&!(Array.isArray(item.stages)&&item.stages.length>=3&&item.stages.length<=4&&item.stages.every((v,j)=>v&&within(v.title,120)&&Number.isInteger(v.start)&&v.start<item.sections.length&&(j===0?v.start===0:v.start>item.stages[j-1].start))))return '数学阶段分组无效';
   return null;
@@ -65,9 +65,9 @@ export function checkNarrative(item){
   return null;
 }
 
-export function checkLearningSteps(item) {
-  const titles = item.kind === 'math' ? ['逐步推导', '手算例题'] : ['数学基础'];
-  if (item.kind === 'math' && !mathSections.every((title, i) => item.sections[i]?.[0] === title))
+export function checkLearningSteps(item, customMath=false) {
+  const titles = item.kind === 'math' ? (customMath ? item.sections.map(([name])=>name).filter(name=>/^(逐步推导|手算例题)/.test(name)) : ['逐步推导', '手算例题']) : ['数学基础'];
+  if (item.kind === 'math' && !customMath && !mathSections.every((title, i) => item.sections[i]?.[0] === title))
     return '数学知识请按规定顺序填写九个章节';
   for (const title of titles) {
     const text = item.sections.find(([name]) => name === title)?.[1] ?? '';

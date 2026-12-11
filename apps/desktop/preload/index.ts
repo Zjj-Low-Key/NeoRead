@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld("neoreadDesktop", {
     promptTemplate: kind => proxyRequest("neoread:study-prompt", kind),
     savePrompt: (kind, value) => proxyRequest("neoread:study-save-prompt", kind, value),
     saveSchedule: schedule => proxyRequest("neoread:study-schedule", schedule),
-    generate: kind => proxyRequest("neoread:study-generate", kind),
+    generate: (kind, ref) => proxyRequest("neoread:study-generate", kind, ref),
     cancel: kind => proxyRequest("neoread:study-cancel", kind),
     selectAgent: agent => proxyRequest("neoread:daily-agent-select", agent),
     resetAgent: agent => proxyRequest("neoread:daily-agent-reset", agent),

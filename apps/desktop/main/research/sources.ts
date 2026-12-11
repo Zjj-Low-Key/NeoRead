@@ -59,6 +59,10 @@ export async function collectStudySources(run: ResearchSources, query: string, s
     if (!url || hits.has(url) || sourceKeys({ ...result, url }).some(key => seen.has(key))) continue;
     hits.set(url, { ...result, url });
   }
+  return readStudySources(run, [...hits.values()].slice(0, 5));
+}
+
+export async function readStudySources(run: ResearchSources, first: Hit[]) {
   const evidence = new Map<string, Evidence>();
   const read = async (targets: Hit[], pdf: boolean) => {
     const urls = targets.map(hit => hit.url.startsWith(abs) ? hit.url.replace("/abs/", pdf ? "/pdf/" : "/html/") : hit.url);
@@ -67,8 +71,8 @@ export async function collectStudySources(run: ResearchSources, query: string, s
     if (!Array.isArray(results)) throw new Error("导读原文读取未返回有效结果。");
     for (const page of results) {
       if (typeof page?.url !== "string" || page.error || typeof page.content !== "string" || page.content.trim().length < 500) continue;
-      const url = canonicalResearchRef(page.url), hit = hits.get(url);
-      if (!hit || !targets.includes(hit)) continue;
+      const url = canonicalResearchRef(page.url), hit = targets.find(target => target.url === url);
+      if (!hit) continue;
       const images: string[] = [];
       for (const image of page.images ?? []) {
         try {
@@ -79,7 +83,6 @@ export async function collectStudySources(run: ResearchSources, query: string, s
       evidence.set(url, { url, title: page.title || hit.title, date: page.published_at || hit.published_at, text: page.content, images });
     }
   };
-  const first = [...hits.values()].slice(0, 5);
   await read(first, false);
   await read(first.filter(hit => hit.url.startsWith(abs) && !evidence.has(hit.url)), true);
   return [...evidence.values()].slice(0, 4);

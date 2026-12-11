@@ -133,7 +133,7 @@ export interface StudyDesktop {
   promptTemplate(kind: StudyKind): Promise<string>;
   savePrompt(kind: StudyKind, value: string | null): Promise<string>;
   saveSchedule(schedule: ResearchSchedule): Promise<void>;
-  generate(kind: StudyKind): Promise<void>;
+  generate(kind: StudyKind, ref?: StudyRef): Promise<void>;
   cancel(kind: StudyKind): Promise<void>;
   selectAgent(agent: ResearchACPAgent): Promise<void>;
   resetAgent(agent: ResearchACPAgent): Promise<void>;

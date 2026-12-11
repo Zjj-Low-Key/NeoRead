@@ -45,7 +45,20 @@ export function registerResearchDesktop(
   handle("study-prompt", (_window, kind) => service.prompt(studyKind(kind)));
   handle("study-save-prompt", (_window, kind, value) => service.savePrompt(studyKind(kind), value));
   handle("study-schedule", (_window, value) => service.saveSchedule(value));
-  handle("study-generate", (_window, kind) => service.generate(studyKind(kind)));
+  handle("study-generate", async (window, value, ref) => {
+    const kind = studyKind(value);
+    if (ref !== undefined) {
+      const previous = service.note(kind, ref);
+      if (!previous) throw new Error("找不到要重新生成的笔记。");
+      const { response } = await dialog.showMessageBox(window, {
+        type: "question", message: `重新生成《${previous.title}》？`,
+        detail: "沿用原选题和资料，使用当前设置的 Agent 和已保存的提示词。新笔记通过校验才会替换原文；停止或失败不会改动原文。",
+        buttons: ["取消", "重新生成"], defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1) return;
+    }
+    service.generate(kind, ref);
+  });
   handle("study-cancel", (_window, kind) => service.cancel(studyKind(kind)));
   handle("daily-agent-select", async (window, value) => {
     const agent = acpAgent(value);

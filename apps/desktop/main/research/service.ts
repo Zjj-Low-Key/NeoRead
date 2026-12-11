@@ -1,6 +1,6 @@
 import { isResearchACPAgent, isResearchAgent, isStudyKind, researchACPExecutables, researchAgents, studyAgent, studyChatLimits, studyKinds, studyLabels, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchSchedule, type StudyKind, type StudyOverview, type StudyQuestion, type StudyRef, type StudyRun } from "../../../../packages/neoread-core/src/research-daily";
 import { agentPath, ResearchAgentError, withResearchACP } from "./acp";
-import type { StudyAgentProfiles, StudyAgentTask } from "../../../../packages/neoread-core/src/research-daily";
+import type { ResearchItem, StudyAgentProfiles, StudyAgentTask } from "../../../../packages/neoread-core/src/research-daily";
 import { ResearchArchive, validResearchDate } from "./archive";
 import { tutor, workflow } from "./editorial/editor.mjs";
 import { generateStudyNote } from "./generate";
@@ -277,15 +277,21 @@ export class ResearchService {
     }, Math.max(0, Math.min(due, midnight) - now));
   };
 
-  generate(kind: StudyKind) {
+  generate(kind: StudyKind, ref?: unknown) {
     if (this.job || this.probe) throw new Error("请等待研习生成或连接检测结束。");
     if (!studyAgent(this.schedule, kind)) throw new Error("请先在「设置 → Agent → 任务模型」选择研习生成 Agent。");
     if (this.disconnected(studyAgent(this.schedule, kind))) throw new Error("请先在 Agent 设置中重新连接。");
+    if (ref !== undefined) {
+      const previous = this.note(kind, ref);
+      if (!previous) throw new Error("找不到要重新生成的笔记。");
+      this.start(kind, (ref as StudyRef).date, false, previous);
+      return;
+    }
     const now = Date.now(), date = researchDay(now);
     if (this.archive.has(kind, date)) throw new Error("今天已生成，不会覆盖原笔记。");
     this.start(kind, date, this.schedule.enabled && researchDeadline(now, this.schedule.time, false, this.schedule.startDate) === now);
   }
-  private start(kind: StudyKind, date: string, markAttempt: boolean) {
+  private start(kind: StudyKind, date: string, markAttempt: boolean, previous?: ResearchItem) {
     const agent = studyAgent(this.schedule, kind);
     if (!agent) return;
     const controller = new AbortController();
@@ -293,9 +299,9 @@ export class ResearchService {
     if (markAttempt) { this.attempts[kind] = date; this.archive.setting("studyAutoAttempts", this.attempts); }
     this.record(kind, { date, state: "running", phase: "connecting", startedAt: Date.now() });
     this.changed(); this.scheduleWake();
-    void this.perform(kind, date, agent, controller);
+    void this.perform(kind, date, agent, controller, previous);
   }
-  private async perform(kind: StudyKind, date: string, agent: ResearchAgent, controller: AbortController) {
+  private async perform(kind: StudyKind, date: string, agent: ResearchAgent, controller: AbortController, previous?: ResearchItem) {
     const state = this.lastRuns[kind]!;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25 * 60_000)]);
     const update = (phase: StudyRun["phase"]) => {
@@ -304,11 +310,11 @@ export class ResearchService {
     try {
       const { note, images } = await generateStudyNote({ kind, date, instructions: this.prompt(kind), library: this.backend, pending: this.pendingClassic,
         imported: paper => { this.archive.setting("pendingClassic", paper); this.pendingClassic = paper; },
-        recent: this.archive.references(kind), signal, request: this.request,
+        previous, recent: previous ? [] : this.archive.references(kind), signal, request: this.request,
         update, write: prompt => this.requestText(agent, signal, prompt, kind) });
       signal.throwIfAborted();
       update("archiving");
-      this.archive.publish(date, note, images);
+      this.archive.publish(date, note, images, !!previous);
       this.entries = this.archive.entries();
       this.record(kind, { ...state, phase: "archiving", state: "complete", endedAt: Date.now(), message: `已保存：${note.title}` });
     } catch (error) {

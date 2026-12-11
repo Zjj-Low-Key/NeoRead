@@ -91,6 +91,50 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
   } finally { service.stop(); vi.useRealTimers(); }
 });
 
+it.each(["math", "classic"] as const)("rewrites only the selected archived %s with the saved prompt; failure and cancellation preserve it", async kind => {
+  let completed = Promise.withResolvers<void>();
+  let mode: "first" | "rewrite" | "fail" | "cancel" = "first";
+  let imports = 0, searches = 0;
+  const service: ResearchService = new ResearchService(":memory:", () => {
+    const run = service?.overview().lastRuns[kind];
+    if (run && run.state !== "running") completed.resolve();
+  }, async (url, init) => {
+    if (String(url).includes("/search/")) searches++;
+    return read(url, init);
+  }, async (route, init) => {
+    if (route === "/api/documents") { imports++; return Response.json({ id: "a".repeat(32), library: "papers", folders: ["经典论文"] }); }
+    if (route.endsWith("/blocks")) return Response.json([{label:"text",page:1,text:"已入库的原文"}]);
+    const { prompt } = JSON.parse(String(init.body));
+    if (mode === "cancel") service.cancel(kind);
+    if (mode === "fail") return Response.json({text:"not JSON"});
+    const result = draft(kind);
+    if (mode !== "first") {
+      expect(prompt).toContain("我的新提示词");
+      expect(prompt).toContain(result.title);
+      if (kind === "math") result.sections.splice(1, 2);
+      result.title = "按新的视角讲解";
+    }
+    return Response.json({text: JSON.stringify(result)});
+  });
+  try {
+    service.saveSchedule({enabled:false,time:"08:00",agent:"api"});
+    service.generate(kind); await completed.promise;
+    const [entry] = service.overview().entries[kind];
+    const initialSearches = searches;
+    const initialImports = imports;
+    expect(() => service.generate(kind, {...entry, date:"2020-01-01"})).toThrow("找不到");
+    service.savePrompt(kind, "我的新提示词");
+    for (mode of ["rewrite", "fail", "cancel"] as const) {
+      completed = Promise.withResolvers<void>();
+      service.generate(kind, entry); await completed.promise;
+      expect(service.overview().lastRuns[kind]?.state).toBe({rewrite:"complete",fail:"failed",cancel:"cancelled"}[mode]);
+      expect(service.note(kind, entry)).toMatchObject({id:entry.id,title:"按新的视角讲解"});
+      expect(service.overview().entries[kind]).toHaveLength(1);
+      expect(searches).toBe(initialSearches); expect(imports).toBe(initialImports);
+    }
+  } finally { service.stop(); }
+});
+
 it("can publish just one kind manually; cancellation and invalid evidence cannot publish a note", async () => {
   const done = Promise.withResolvers<void>();
   let service: ResearchService;

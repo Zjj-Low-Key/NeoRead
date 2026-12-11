@@ -141,11 +141,14 @@ export class ResearchArchive {
     return !!this.db.prepare("SELECT 1 FROM study_notes WHERE kind=? AND date=? LIMIT 1").get(kind, date);
   }
 
-  publish(date: string, item: ResearchItem, images?: ReadonlyMap<string, Buffer>) {
+  publish(date: string, item: ResearchItem, images?: ReadonlyMap<string, Buffer>, replace = false) {
     this.transaction(() => {
-      const changes = this.db.prepare(`INSERT INTO study_notes SELECT ?,?,?,0,? WHERE NOT EXISTS (SELECT 1 FROM study_notes WHERE kind=? AND date=?)`)
-        .run(item.kind, date, item.id, JSON.stringify(item), item.kind, date).changes;
-      if (!changes) throw new Error("当天已有内容，未覆盖已发布的研习笔记。");
+      const data = JSON.stringify(item);
+      const changes = replace
+        ? this.db.prepare("UPDATE study_notes SET data=? WHERE kind=? AND date=? AND id=?").run(data, item.kind, date, item.id).changes
+        : this.db.prepare("INSERT INTO study_notes SELECT ?,?,?,0,? WHERE NOT EXISTS (SELECT 1 FROM study_notes WHERE kind=? AND date=?)")
+          .run(item.kind, date, item.id, data, item.kind, date).changes;
+      if (!changes) throw new Error(replace ? "原笔记不存在，未保存。" : "当天已有内容，未覆盖已发布的研习笔记。");
       if (!images?.size) return;
       const put = this.db.prepare("INSERT OR IGNORE INTO media VALUES (?,'image/png',?)");
       for (const ref of new Set(item.media?.map(m => m.src))) {
