@@ -4,7 +4,6 @@ import type { Processing } from "@neoread/core";
 import { providerLabel } from "./ProviderIdentity";
 import { useReaderStore } from "./store";
 
-const toastId = "agent-waiting";
 /** A retry briefly leaves waiting before the provider rejects it again. */
 const settleMs = 5000;
 
@@ -14,12 +13,13 @@ export function agentWaitNotice(
   titles: string[],
   provider: string,
   reason: Processing["waitReason"],
+  images = false,
 ): Notice {
   const subject =
     titles.length === 1
       ? `《${titles[0]}》`
       : `《${titles[0]}》等 ${titles.length} 份文档`;
-  const paused = `${subject}的翻译已暂停`;
+  const paused = `${subject}的${images ? "公式与表格转换" : "正文翻译"}已暂停`;
   const name = providerLabel(provider);
   if (reason === "billing")
     return {
@@ -36,50 +36,46 @@ export function agentWaitNotice(
       title: `${name} 无权使用当前模型`,
       description: `${paused}，更换模型后自动继续`,
     };
+  if (images)
+    return {
+      title: "公式与表格转换需要图片识别能力",
+      description: `${paused}，请为翻译选择支持图片的模型并检测连接。正文翻译不受此项影响。`,
+    };
   return {
     title: "任务 Agent 不可用",
     description: `${paused}，选择并测试对应的任务 Agent 后自动继续`,
   };
 }
 
-/**
- * One bottom-right notice for every document whose processing waits on a
- * usable agent: untested, or rejected for login, permission or quota.
- * Closing it stays quiet until another document starts waiting; it closes
- * itself once the waits have resumed for a few seconds.
- */
+// A document can finish translating while its images are still queued.
 export function useAgentWaitNotice(
   jobs: Processing[],
   openSettings: () => void,
 ) {
+  const text = jobs.filter(job => job.translating?.status === "waiting" || job.status === "waiting");
+  const images = jobs.filter(job => job.converting?.status === "waiting" &&
+    job.translating?.status !== "waiting" && job.status !== "waiting");
+  useStageNotice(text, false, openSettings);
+  useStageNotice(images, true, openSettings);
+}
+
+function useStageNotice(waiting: Processing[], images: boolean, openSettings: () => void) {
   const documents = useReaderStore((s) => s.documents);
-  const primary = useReaderStore((s) => s.aiConfig?.primary) ?? "";
-  const translation = useReaderStore((s) => s.aiConfig?.translationAgent) || primary;
+  const provider = useReaderStore((s) => s.aiConfig?.translationAgent || s.aiConfig?.primary) ?? "";
+  const toastId = images ? "conversion-waiting" : "agent-waiting";
   const announced = useRef(new Set<string>());
   const shown = useRef(false);
   const open = useRef(openSettings);
   open.current = openSettings;
-  // Image conversions wait on their own stage while text may be finished.
-  const waiting = jobs.filter(
-    (job) =>
-      job.status === "waiting" ||
-      job.translating?.status === "waiting" ||
-      job.converting?.status === "waiting",
-  );
-  const key = waiting.map((job) => job.documentId).join("\n");
-  const noticeJob = waiting.find((job) => job.waitReason) ?? waiting[0];
-  const reason = noticeJob?.waitReason;
-  const imagesOnly = noticeJob?.converting?.status === "waiting" && noticeJob.translating?.status !== "waiting";
-  const provider = imagesOnly ? primary : translation;
+  const key = waiting.map(job => job.documentId).join("\n");
+  const reason = waiting.find(job => job.waitReason)?.waitReason;
   useEffect(() => {
     const ids = key ? key.split("\n") : [];
     const fresh = ids.filter((id) => !announced.current.has(id));
     if (fresh.length || (ids.length && shown.current)) {
       fresh.forEach((id) => announced.current.add(id));
-      const titles = ids.map(
-        (id) => documents.find((d) => d.id === id)?.title || "未命名文档",
-      );
-      const notice = agentWaitNotice(titles, provider, reason);
+      const titles = ids.map(id => documents.find(d => d.id === id)?.title || "未命名文档");
+      const notice = agentWaitNotice(titles, provider, reason, images);
       shown.current = true;
       toast.warning(notice.title, {
         id: toastId,
@@ -108,11 +104,11 @@ export function useAgentWaitNotice(
       if (!ids.length) shown.current = false;
     }, settleMs);
     return () => clearTimeout(timer);
-  }, [key, documents, provider, reason]);
+  }, [key, documents, provider, reason, images, toastId]);
   useEffect(
     () => () => {
       toast.dismiss(toastId);
     },
-    [],
+    [toastId],
   );
 }

@@ -649,10 +649,17 @@ func (s *Server) translationAgentConfig(p *Processing, options *translationRunOp
 	return s.agentConfigOrWait(p, options, translationAgentReady, "text_capability", "请在任务模型中选择翻译 Agent 并完成文本检测，随后继续翻译")
 }
 
-// Formula images need a vision-capable primary or image-api, exactly as the
-// generation service routes them.
+// Conversion belongs to translation, not interactive chat. Keep the existing
+// image route for users who have not pinned a separate translation agent.
+func (s *Server) conversionService(c AIConfig) *GenerationService {
+	if c.TranslationAgent != nil && *c.TranslationAgent != "" {
+		return s.taskGenerationService(c, taskTranslation)
+	}
+	return s.generationService(c)
+}
+
 func (s *Server) formulaAgentReady(c AIConfig) bool {
-	return s.generationService(c).ValidateInput(AIInput{Image: []byte{0}}, false) == nil
+	return s.conversionService(c).ValidateInput(AIInput{Image: []byte{0}}, false) == nil
 }
 
 // The final check runs under configMu so a concurrent connection change still

@@ -427,7 +427,7 @@ func (s *Server) convertImage(ctx context.Context, documentID string, b PDFBlock
 	image, callErr := os.ReadFile(filepath.Join(s.analysisDir(documentID), b.Image))
 	var markdown string
 	if callErr == nil {
-		service := s.generationService(s.aiConfig())
+		service := s.conversionService(s.aiConfig())
 		service.usageSink = s.processingUsageSink(documentID, "translating", b.ID)
 		service.timeout = 15 * time.Minute
 		input := AIInput{Prompt: formulaPrompt + b.Text, Image: image}

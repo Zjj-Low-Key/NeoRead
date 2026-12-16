@@ -414,6 +414,12 @@ func (s *Server) StartProcessing(parent context.Context) func() {
 		log.Printf("cannot prepare EPUB processing: %v", err)
 		return cancel
 	}
+	s.recoverConversions()
+	// Re-evaluate missing routes after an upgrade, but don't retry a provider
+	// rejection until the user changes their connection.
+	s.configMu.Lock()
+	s.queueWaitingConversions(false)
+	s.configMu.Unlock()
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() { defer workers.Done(); s.conversionWorker(ctx) }()
@@ -435,7 +441,6 @@ func (s *Server) StartProcessing(parent context.Context) func() {
 	if _, e := s.Store.DB.Exec("UPDATE document_corpus_jobs SET status='queued' WHERE status='running'"); e != nil {
 		log.Printf("cannot recover document indexing: %v", e)
 	}
-	s.recoverConversions()
 	if _, e := s.Store.DB.Exec(`INSERT OR IGNORE INTO document_corpus_jobs(document_id,status)
  SELECT d.id,'queued' FROM documents d LEFT JOIN document_corpora c ON c.document_id=d.id
  WHERE c.document_id IS NULL AND d.deleted_at=''`); e != nil {
@@ -576,7 +581,7 @@ func (s *Server) wakeProcessing() {
 	}
 	s.wakeTranslations()
 	// After processingMu is released: admitting conversions takes it again.
-	s.queueWaitingConversions()
+	s.queueWaitingConversions(true)
 }
 
 func (s *Server) wakeTranslations() {
@@ -612,11 +617,10 @@ func (s *Server) wakeTranslations() {
 // queueWaitingConversions lifts the conversion wait of documents whose image
 // work waited for a usable vision route; their rows were queued when they
 // started waiting, so the image queue picks them up on its next pass.
-func (s *Server) queueWaitingConversions() {
-	if !s.formulaAgentReady(s.readAIConfig()) {
-		return
-	}
-	rows, err := s.Store.DB.Query("SELECT document_id FROM document_processing WHERE json_extract(body,'$.converting.status')='waiting'")
+func (s *Server) queueWaitingConversions(retryRejected bool) {
+	rows, err := s.Store.DB.Query(`SELECT document_id FROM document_processing
+ WHERE json_extract(body,'$.converting.status')='waiting'
+ AND (? OR COALESCE(json_extract(body,'$.waitReason'),'')='')`, retryRejected)
 	if err != nil {
 		return
 	}
@@ -628,6 +632,9 @@ func (s *Server) queueWaitingConversions() {
 		}
 	}
 	rows.Close()
+	if len(docs) == 0 || !s.formulaAgentReady(s.readAIConfig()) {
+		return
+	}
 	for _, id := range docs {
 		if m, err := s.readLayout(id); err == nil {
 			s.refreshConversions(id, m, true)

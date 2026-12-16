@@ -3,7 +3,7 @@ import { ChevronLeft } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
 import { ModelVisibility, useHiddenModels } from "../model-visibility";
 import { ProviderIcon } from "../ProviderIdentity";
-import { researchACPExecutables, researchAgents, studyAgent, studyKinds, studyLabels, type ACPChoice, type ResearchACPAgent, type ResearchConnection, type StudyAgentTask, type StudyDesktop, type StudyKind, type StudyOverview } from "../../../../packages/neoread-core/src/research-daily";
+import { researchACPExecutables, researchAgents, studyAgent, studyKinds, studyLabels, type ACPChoice, type ACPSelection, type ResearchACPAgent, type ResearchConnection, type StudyAgentTask, type StudyDesktop, type StudyKind, type StudyOverview } from "../../../../packages/neoread-core/src/research-daily";
 
 export function useResearchOverview(bridge?: StudyDesktop) {
   const [overview, setOverview] = useState<StudyOverview>();
@@ -95,8 +95,9 @@ function DefaultChoice({ catalog, value, label }: { catalog: ACPChoice; value: s
   </>;
 }
 
-export function ACPTaskOptions({ agent, bridge, connection, disabled, task, label = "研习生成" }: {
+export function ACPTaskOptions({ agent, bridge, connection, disabled, task, label = "研习生成", chat }: {
   agent: ResearchACPAgent; bridge: StudyDesktop; connection?: ResearchConnection; disabled: boolean; task?: StudyAgentTask; label?: string;
+  chat?: { selection: ACPSelection; save: (selection: ACPSelection) => Promise<void> };
 }) {
   const [busy, setBusy] = useState(false);
   const hidden = useHiddenModels()[agent];
@@ -113,6 +114,7 @@ export function ACPTaskOptions({ agent, bridge, connection, disabled, task, labe
   };
   const save = (model: string, thought: string) => {
     const selection = { model, thought };
+    if (chat) return chat.save(selection);
     return task ? bridge.saveAgentOptions(agent, selection, task) : bridge.saveAgentOptions(agent, selection);
   };
   const message = error || configuration?.warning || connection?.message;
@@ -130,7 +132,8 @@ export function ACPTaskOptions({ agent, bridge, connection, disabled, task, labe
     </div>
     {feedback}
   </>;
-  const { model, thought, selection } = configuration;
+  const { model, thought } = configuration;
+  const selection = chat?.selection ?? configuration.selection;
   return <>
     {model ? <div className="settings-acp-model"><ProviderIcon provider={agent} size={20} /><select className="research-select min-w-0 w-full text-sm" aria-label={`${label}模型`} disabled={pending} value={selection.model}
       title="切换模型后，思考强度先恢复为该模型的 CLI 默认。"

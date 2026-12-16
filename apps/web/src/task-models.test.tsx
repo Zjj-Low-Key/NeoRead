@@ -196,6 +196,21 @@ it.each(["antigravity", "omp"] as const)("%s uses only its live ACP catalog and 
   await change("数学知识思考强度", "extra");
   expect(saveAgentOptions).toHaveBeenLastCalledWith(agent, { model: "deep", thought: "extra" }, "math");
   expect(api.saveAIConfig).not.toHaveBeenCalled();
+
+  // Switching chat to ACP must keep two settings controls, not the chat popover.
+  config = { ...config, primary: agent, translationAgent: "claude",
+    models: { ...config.models, [agent]: "deep" }, efforts: { [agent]: { deep: "high" } } };
+  await act(async () => useReaderStore.setState({ aiConfig: config }));
+  expect(trigger("问答模型").value).toBe("deep");
+  expect(trigger("问答思考强度").value).toBe("high");
+  await change("问答思考强度", "extra");
+  expect(config.efforts?.[agent]?.deep).toBe("extra");
+  await change("问答模型", "quick");
+  expect(saveAgentOptions).toHaveBeenLastCalledWith(agent, { model: "quick", thought: "" }, "chat");
+  expect(config.models[agent]).toBe("quick");
+  expect(trigger("问答思考强度").value).toBe("");
+  expect(trigger("数学知识模型").value).toBe("deep");
+  expect(config.translationAgent).toBe("claude");
 });
 
 const checked = { checkedAt: "2026-10-09" };

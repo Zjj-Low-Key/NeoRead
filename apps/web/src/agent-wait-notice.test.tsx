@@ -76,6 +76,20 @@ describe("useAgentWaitNotice", () => {
     expect(open).toHaveBeenCalled();
   });
 
+  it("separates image waits from running or completed text and names the translation provider", async () => {
+    useReaderStore.setState({ aiConfig: { primary: "antigravity", translationAgent: "codex" } as never });
+    const image = { ...job("a", false), status: "complete", translating: { status: "complete" },
+      converting: { status: "waiting" } } as Processing;
+    await render([image, job("b", true)]);
+    expect(lastTitle()).toBe("公式与表格转换需要图片识别能力");
+    expect(lastOptions().description).not.toContain("正文翻译已暂停");
+    expect(lastOptions().description).not.toContain("Paper B");
+    expect(vi.mocked(toast.warning).mock.calls[0][1]?.description).not.toContain("Paper A");
+    await render([{ ...image, status: "running", waitReason: "billing" }]);
+    expect(lastTitle()).toBe("ChatGPT 额度不足");
+    expect(lastOptions().description).toContain("公式与表格转换已暂停");
+  });
+
   it("names a rejected login or exhausted quota of the connected agent", async () => {
     await render([job("a", true, "authentication")]);
     expect(lastTitle()).toBe("ChatGPT 登录已失效");

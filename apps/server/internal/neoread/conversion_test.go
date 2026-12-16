@@ -113,6 +113,34 @@ func databaseDigest(t *testing.T, s *Server) string {
 	return digest
 }
 
+func TestConversionUsesPinnedTranslationWithACPChat(t *testing.T) {
+	s, p, m := formulaFixture(t)
+	if err := s.startConversions(&p, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"antigravity", "omp"} {
+		c := s.aiConfig()
+		translator := "codex"
+		c.Primary, c.TranslationAgent = chat, &translator
+		c.Capabilities[translator] = Capability{Text: true, Vision: true, Fingerprint: configPrint(c, translator)}
+		if !s.formulaAgentReady(c) || s.conversionService(c).primary != translator {
+			t.Fatalf("chat %s blocked image translation", chat)
+		}
+		if err := s.writeAIConfig(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.queueWaitingConversions(false)
+	if p, _ = s.Store.processing("doc"); p.Converting == nil || p.Converting.Status != "running" {
+		t.Fatalf("startup did not resume image work: %+v", p.Converting)
+	}
+	s.setConversionStage("doc", &ProcessingStage{Status: "waiting"}, "billing")
+	s.queueWaitingConversions(false)
+	if p, _ = s.Store.processing("doc"); p.Converting.Status != "waiting" || p.WaitReason != "billing" {
+		t.Fatalf("startup retried a rejected provider: %+v", p)
+	}
+}
+
 // A config save wakes waiting work while holding configMu. Admitting the
 // conversions that waited for a vision route must neither take configMu nor
 // re-enter processingMu, or the save never returns.

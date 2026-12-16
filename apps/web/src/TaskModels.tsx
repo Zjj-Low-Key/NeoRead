@@ -5,7 +5,7 @@ import { isResearchACPAgent, isResearchAgent, studyAgent, studyKinds, studyLabel
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@neoread/ui/components/select";
 import { toast } from "sonner";
 import { loadModelCatalog } from "./model-catalog";
-import { ModelSelector, catalogRevision, effortLabel, usableModels, efforts, modelDisplayName, selectedAgentModel } from "./ModelSelector";
+import { catalogRevision, effortLabel, usableModels, efforts, modelDisplayName, selectedAgentModel } from "./ModelSelector";
 import { useReaderStore } from "./store";
 import { ProviderIcon, providerLabel } from "./ProviderIdentity";
 import { ACPTaskOptions } from "./research/ResearchAgentSettings";
@@ -26,6 +26,7 @@ const cliSnapshots = new Map<string, AgentModel[]>();
 
 function taskProvider(config: AIConfig, task: Task, dailyAgent = "") {
   if (task === "research") return isResearchACPAgent(dailyAgent) ? "" : dailyAgent;
+  if (task === "vision") return "api";
   return task === "translation" ? config.translationAgent || (isResearchACPAgent(config.primary) ? "" : config.primary) : config.primary;
 }
 
@@ -55,7 +56,7 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
   const revision = catalogRevision(config);
   const tasks: { task: Task; scope?: StudyKind }[] = [{ task: "chat" }, { task: "translation" }];
   if (daily) tasks.push(...studyKinds.map(scope => ({ task: "research" as const, scope })));
-  if (config?.primary === "api") tasks.push({ task: "vision" });
+  if (config?.primary === "api" || config?.translationAgent === "api") tasks.push({ task: "vision" });
   const effective = (settings: AIConfig, task: Task, scope?: StudyKind) =>
     taskProvider(settings, task, scope && schedule ? studyAgent(schedule, scope) : dailyAgent);
   const providers = config ? [...new Set(tasks.map(({ task, scope }) => effective(config, task, scope)).filter(id => id && !isResearchACPAgent(id)))].sort().join(" ") : "";
@@ -80,12 +81,12 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
   }, [providers, revision, refreshKey, openProvider, onAPIModelsLoaded]);
   if (!config) return null;
 
-  const save = async (change: (latest: AIConfig) => AIConfig) => {
+  const save = async (change: (latest: AIConfig) => AIConfig | Promise<AIConfig>) => {
     if (useReaderStore.getState().aiModelSaving) return;
     setAIModelSaving(true);
     try {
       const latest = await api.aiConfig();
-      const saved = await api.saveAIConfig(change(latest));
+      const saved = await api.saveAIConfig(await change(latest));
       setAIConfig(saved);
       if (saved.primary !== latest.primary) onChatAgentChange?.(saved.primary);
     } catch (error) { toast.error((error as Error).message); }
@@ -127,7 +128,7 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
       const effortInfo = (current ?? recommended)?.effortInfo;
       const fixedEffort = effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
       const options = current && provider !== "api" && !models.some(m => m.id === current.id) ? [current, ...usable] : usable;
-      const changeModel = (change: (latest: AIConfig) => AIConfig) => save(latest => {
+      const changeModel = (change: (latest: AIConfig) => AIConfig | Promise<AIConfig>) => save(latest => {
         if (effective(latest, task, scope) !== provider) {
           setAIConfig(latest);
           throw new Error("该任务的 Agent 已改变，请重新选择模型");
@@ -137,7 +138,8 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
       return <div key={scope ?? task}>
         <div className="settings-agent-model">
           <span className="text-sm">{label}</span>
-          {task === "vision" ? <span className="text-xs text-muted-foreground">与问答相同</span> : <select
+          {task === "vision" ? <span className="text-xs text-muted-foreground">{config.primary === "api" ? "与问答相同" : "与翻译相同"}</span> : <select
+            id={task === "chat" ? "chat-agent-choice" : undefined}
             className="research-select min-w-0 w-full text-sm"
             aria-label={`${label} Agent`}
             value={preference}
@@ -149,10 +151,25 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
               {option.name}{option.available ? "" : " · 未就绪"}
             </option>)}
           </select>}
-          {task === "chat" && isResearchACPAgent(agent) ? <ModelSelector disabled={unavailable} onSettings={() => {}} /> :
-            scope && isResearchACPAgent(agent) && daily
-            ? <ACPTaskOptions key={agent} agent={agent} bridge={daily} task={scope} label={label}
-                connection={dailyOverview?.profileConnections?.[scope]?.[agent] ?? dailyOverview?.connections[agent]} disabled={unavailable} />
+          {(task === "chat" || scope) && isResearchACPAgent(agent) && daily
+            ? <ACPTaskOptions key={agent} agent={agent} bridge={daily} task={scope ?? "chat"} label={label}
+                connection={dailyOverview?.profileConnections?.[scope ?? "chat"]?.[agent] ?? dailyOverview?.connections[agent]}
+                disabled={unavailable}
+                chat={task !== "chat" ? undefined : {
+                  selection: { model, thought: config.efforts?.[agent]?.[model] ?? "" },
+                  save: selection => changeModel(async latest => {
+                    if ((latest.models[agent] ?? "") !== model) throw new Error("问答模型已改变，请重新选择");
+                    await daily.saveAgentOptions(agent, selection, "chat");
+                    const choices = { ...latest.efforts?.[agent] };
+                    if (selection.thought) choices[selection.model] = selection.thought as ReasoningEffort;
+                    else delete choices[selection.model];
+                    return {
+                      ...latest,
+                      models: { ...latest.models, [agent]: selection.model },
+                      efforts: { ...latest.efforts, [agent]: choices },
+                    };
+                  }),
+                }} />
             : !provider ? <span className="settings-agent-model-hint text-xs text-muted-foreground">选择 Agent 后可配置模型</span> : <>
             <Select onOpenChange={open => setOpenProvider(open ? provider : "")}
               value={model || AUTO} disabled={unavailable}
