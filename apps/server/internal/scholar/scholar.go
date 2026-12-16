@@ -40,12 +40,15 @@ type Metadata struct {
 	ISBN      string
 	URL       string
 	Abstract  string
+	PDFURL    string // download locator, not a bibliographic field
 }
 
 type Identifiers struct {
-	DOI   string
-	ArXiv string
-	Title string
+	DOI         string
+	ArXiv       string
+	Title       string
+	FirstAuthor string // surname when independently known
+	Year        string
 }
 
 type Result struct {
@@ -73,6 +76,8 @@ type Client struct {
 	ArXivPDF        string
 	Crossref        string
 	SemanticScholar string
+	OpenAlex        string
+	DBLP            string
 	CrossrefEmail   string
 	OpenReview      string
 	OpenReviewAPI   string
@@ -88,6 +93,8 @@ func New(maxPDF int64) *Client {
 		ArXivPDF:        "https://arxiv.org/pdf/",
 		Crossref:        "https://api.crossref.org/works/",
 		SemanticScholar: "https://api.semanticscholar.org/graph/v1/paper/",
+		OpenAlex:        "https://api.openalex.org/works",
+		DBLP:            "https://dblp.org/search/publ/api",
 		OpenReview:      "https://openreview.net/",
 		OpenReviewAPI:   "https://api2.openreview.net/notes",
 		DOIResolver:     "https://doi.org/",
@@ -231,7 +238,7 @@ func splitName(name string) Creator {
 
 func words(text string) map[string]bool {
 	out := map[string]bool{}
-	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for _, w := range titleTokens(text) {
 		out[w] = true
 	}
 	return out

@@ -45,6 +45,7 @@ func scholarFixture(t *testing.T, s *Server, pageCounts ...int) *atomic.Int32 {
 	c.AllowPrivateHosts = true
 	c.ArXivAPI, c.ArXivPDF = server.URL+"/api", server.URL+"/pdf/"
 	c.Crossref, c.SemanticScholar = server.URL+"/none/", server.URL+"/none/"
+	c.OpenAlex, c.DBLP = server.URL+"/openalex", server.URL+"/dblp"
 	s.scholar = c
 	return &hits
 }

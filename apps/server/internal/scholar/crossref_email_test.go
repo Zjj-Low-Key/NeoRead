@@ -46,6 +46,7 @@ func TestSemanticScholarRateLimitDoesNotSuggestEmail(t *testing.T) {
 	c := New(1024)
 	c.AllowPrivateHosts = true
 	c.SemanticScholar = upstream.URL + "/"
+	c.Crossref, c.OpenAlex, c.DBLP = upstream.URL+"/", upstream.URL, upstream.URL
 	_, err := c.Lookup(context.Background(), Identifiers{Title: "Attention Is All You Need"})
 	if err == nil || strings.Contains(err.Error(), "邮箱") {
 		t.Fatalf("error = %v", err)

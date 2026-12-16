@@ -28,6 +28,30 @@ func venueTestDocument(t *testing.T, s *Server, metadata PaperMetadata) Document
 	return d
 }
 
+func TestPaperVenueUsesOnlyOpenedRecords(t *testing.T) {
+	s := testServer(t)
+	scholarFixture(t, s)
+	record := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"message":{"title":["Block Recurrent Dynamics in Vision Transformers"],"author":[{"given":"Mozes","family":"Jacobs"}],"type":"proceedings-article","container-title":["Test Conference"],"issued":{"date-parts":[[2026]]}}}`))
+	}))
+	defer record.Close()
+	s.scholar.Crossref = record.URL + "/"
+	source := WebSource{Kind: "search", URL: "https://doi.org/10.1000/example"}
+	d := Document{Title: "Block-Recurrent Dynamics in ViTs"}
+	if got := verifiedPaperSource(t.Context(), s, d, []WebSource{source}, "Wrong", "W"); got.DOI != "" || got.Venue != "" {
+		t.Fatal("accepted unopened search result", got)
+	}
+	source.Kind = "page"
+	got := verifiedPaperSource(t.Context(), s, d, []WebSource{source}, "Wrong", "W")
+	if got.DOI != "10.1000/example" || got.Venue != "Test Conference" || got.Date != "2026" || got.VenueShort != "" || len(got.Creators) != 1 || got.Creators[0].Family != "Jacobs" {
+		t.Fatal(got)
+	}
+	d.Title = "Not the same paper"
+	if got = verifiedPaperSource(t.Context(), s, d, []WebSource{source}, "Wrong", "W"); got.DOI != "" || got.Venue != "" {
+		t.Fatal("accepted unrelated publication", got)
+	}
+}
+
 // Exercise the actual taskChat adapter, PI completion protocol and Go web tools,
 // not a generation stub that merely returns the expected venue strings.
 func TestPaperVenueFinalFallbackWorkflow(t *testing.T) {
@@ -51,6 +75,7 @@ func TestPaperVenueFinalFallbackWorkflow(t *testing.T) {
 		{name: "no configured search", noSearch: true},
 		{name: "full name without known abbreviation", reply: `{"fullName":"Example Journal","shortName":""}`, wantVenue: "Example Journal", wantWeb: 2},
 		{name: "empty unknown", reply: `{"fullName":"","shortName":""}`, wantWeb: 2},
+		{name: "unsubstantiated venue", reply: `{"fullName":"Fabricated Conference","shortName":"FC"}`, wantWeb: 2},
 		{name: "extra field rejected", reply: `{"fullName":"Example","shortName":"E","year":2026}`, wantWeb: 2},
 		{name: "duplicate field rejected", reply: `{"fullName":"Example","shortName":"E","shortName":"Other"}`, wantWeb: 2},
 		{name: "null rejected", reply: `{"fullName":"Example","shortName":null}`, wantWeb: 2},
@@ -156,7 +181,7 @@ func TestPaperVenueFinalFallbackWorkflow(t *testing.T) {
 				if strings.HasSuffix(r.URL.Path, "search") {
 					return webJSON(200, `{"results":[{"url":"https://1.1.1.1/paper","title":"Official proceedings","summary":"Example Proceedings"}]}`), nil
 				}
-				return webJSON(200, `{"title":"Official proceedings","content":"A Reliable Paper Title appears in Example Proceedings (EP)."}`), nil
+				return webJSON(200, `{"title":"Official proceedings","content":"A Reliable Paper Title / Attention Is All You Need. Example Proceedings (EP). Example Journal."}`), nil
 			})
 			t.Cleanup(func() { http.DefaultTransport = oldTransport })
 			ctx, cancel := context.WithCancel(t.Context())

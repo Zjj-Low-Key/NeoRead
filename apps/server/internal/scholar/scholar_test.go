@@ -108,6 +108,7 @@ func newFixture(t *testing.T) (*Client, *fixture) {
 	c.ArXivPDF = f.URL + "/arxiv/pdf/"
 	c.Crossref = f.URL + "/crossref/"
 	c.SemanticScholar = f.URL + "/s2/"
+	c.OpenAlex, c.DBLP = f.URL+"/openalex", f.URL+"/dblp"
 	c.OpenReview = f.URL + "/openreview/"
 	c.OpenReviewAPI = f.URL + "/openreview/api"
 	c.DOIResolver = f.URL + "/doi/"

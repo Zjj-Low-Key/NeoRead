@@ -72,32 +72,37 @@ func (s *Server) lookupScholar(ctx context.Context, id string, ids scholar.Ident
 
 func (s *Server) lookupScholarCandidates(ctx context.Context, id string, candidates []scholar.Identifiers, requireTitle bool) (scholar.Metadata, error) {
 	client := s.scholarClient()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	found, attempts, err := retryPaperLookup(ctx, paperLookupInterval, func(ctx context.Context) (scholar.Metadata, error) {
-		var found scholar.Metadata
-		var err error
-		for _, ids := range candidates {
+	var found scholar.Metadata
+	var attempts int
+	var err error
+	for _, ids := range candidates {
+		if ids.Title != "" {
+			// Title search already consults multiple independent indexes.
+			attempts++
 			found, err = client.Lookup(ctx, ids)
-			if err == nil && (!requireTitle || strings.TrimSpace(found.Title) != "") {
-				return found, nil
-			}
-			if err == nil {
-				err = scholar.ErrNotFound
-			}
-			if ctx.Err() != nil {
-				return found, ctx.Err()
-			}
+		} else {
+			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+			var n int
+			found, n, err = retryPaperLookup(probe, paperLookupInterval, func(ctx context.Context) (scholar.Metadata, error) {
+				return client.Lookup(ctx, ids)
+			})
+			cancel()
+			attempts += n
 		}
-		return found, err
-	})
+		if err == nil && requireTitle && strings.TrimSpace(found.Title) == "" {
+			err = scholar.ErrNotFound
+		}
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+	}
 	outcome := "success"
 	level := slog.LevelInfo
 	if err != nil {
 		outcome = "failed"
 		level = slog.LevelWarn
 	}
-	s.diagnosticEvent(level, "paper.metadata.lookup", "documentId", id, "outcome", outcome, "attempts", attempts, "maxAttempts", paperLookupAttempts, "intervalMs", 500)
+	s.diagnosticEvent(level, "paper.metadata.lookup", "documentId", id, "outcome", outcome, "attempts", attempts)
 	return found, err
 }
 
@@ -210,6 +215,25 @@ func usablePaperTitle(title string) string {
 
 var errNoIdentifier = errors.New("没有可用的论文标题、DOI 或 arXiv 编号")
 
+func titleHints(d Document, title string) scholar.Identifiers {
+	hints := scholar.Identifiers{Title: title}
+	// Manual edits are refreshable, not independent evidence for a lookup.
+	if d.Metadata.Sources["creators"] != "manual" && len(d.Metadata.Creators) > 0 {
+		first := d.Metadata.Creators[0]
+		hints.FirstAuthor = first.Family
+		if first.Name != "" {
+			hints.FirstAuthor = publicationCreator(first.Name).Family
+			if hints.FirstAuthor == "" {
+				hints.FirstAuthor = first.Name
+			}
+		}
+	}
+	if d.Metadata.Sources["date"] != "manual" && len(d.Metadata.Date) >= 4 && d.Metadata.ItemType != "preprint" {
+		hints.Year = d.Metadata.Date[:4]
+	}
+	return hints
+}
+
 // lookupDocument shares the metadata pipeline across imports and user actions.
 // User actions search the current title; automatic work first establishes a title.
 func (s *Server) lookupDocument(ctx context.Context, id string, useCurrentTitle bool) (result Document, resultErr error) {
@@ -250,6 +274,21 @@ func (s *Server) lookupDocument(ctx context.Context, id string, useCurrentTitle 
 	if ctx.Err() != nil {
 		return d, ctx.Err()
 	}
+	if d.Metadata.URL != "" {
+		title := ""
+		if useCurrentTitle || d.Metadata.Sources["title"] != "" {
+			title = d.Title
+		}
+		hints := titleHints(d, title)
+		hints.DOI = d.Metadata.DOI
+		if m, e := s.scholarClient().Proceedings(ctx, d.Metadata.URL, hints); e == nil {
+			// Preserve a user-chosen short title when filling in a saved PDF.
+			if d.Metadata.Sources["title"] == "manual" {
+				m.Title = ""
+			}
+			return s.applyFound(id, fromScholar(m), m.Title, "lookup", "", ctx)
+		}
+	}
 	var quick quickPaperMetadata
 	pdfTitle := ""
 	ids := scholar.Identifiers{DOI: d.Metadata.DOI, ArXiv: d.Metadata.ArXiv}
@@ -285,7 +324,7 @@ func (s *Server) lookupDocument(ctx context.Context, id string, useCurrentTitle 
 		}
 	}
 	if useCurrentTitle {
-		add(scholar.Identifiers{Title: d.Title})
+		add(titleHints(d, d.Title))
 	} else {
 		if ids.ArXiv != "" {
 			add(scholar.Identifiers{ArXiv: ids.ArXiv})
@@ -294,10 +333,10 @@ func (s *Server) lookupDocument(ctx context.Context, id string, useCurrentTitle 
 			add(scholar.Identifiers{DOI: ids.DOI})
 		}
 		if pdfTitle != "" {
-			add(scholar.Identifiers{Title: pdfTitle})
+			add(titleHints(d, pdfTitle))
 		}
 		if titleHint != "" {
-			add(scholar.Identifiers{Title: titleHint})
+			add(titleHints(d, titleHint))
 		}
 	}
 	var primary scholar.Metadata
@@ -331,7 +370,7 @@ func (s *Server) lookupDocument(ctx context.Context, id string, useCurrentTitle 
 		}
 	}
 	if suggestion != "" && (!strings.EqualFold(suggestion, strings.Join(strings.Fields(d.Title), " ")) || titleHint == "") && ctx.Err() == nil {
-		extra, extraErr := s.lookupScholar(ctx, id, scholar.Identifiers{Title: suggestion})
+		extra, extraErr := s.lookupScholar(ctx, id, titleHints(d, suggestion))
 		outcome := "notFound"
 		if extraErr == nil {
 			if !foundPrimary || sameScholarPaper(primary, extra) {
@@ -472,7 +511,9 @@ func (s *Server) resolveDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.Library == "papers" {
 		state := "done"
-		if s.autoLookupEnabled() {
+		m := result.Metadata
+		completeConference := m.ItemType == "conference" && m.Title != "" && len(m.Creators) > 0 && m.Venue != "" && m.Date != "" && m.Abstract != ""
+		if s.autoLookupEnabled() && !completeConference {
 			state = "pending"
 		}
 		if updated, e := s.applyFound(d.ID, fromScholar(result.Metadata), result.Metadata.Title, "lookup", state); e == nil {

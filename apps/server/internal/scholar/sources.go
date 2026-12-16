@@ -148,34 +148,39 @@ func (c *Client) crossref(ctx context.Context, doi string) (Metadata, error) {
 	if err != nil {
 		return Metadata{}, err
 	}
-	type date struct {
-		Parts [][]int `json:"date-parts"`
-	}
-	var body struct {
-		Message struct {
-			Type           string   `json:"type"`
-			Title          []string `json:"title"`
-			ContainerTitle []string `json:"container-title"`
-			Publisher      string   `json:"publisher"`
-			Volume         string   `json:"volume"`
-			Issue          string   `json:"issue"`
-			Page           string   `json:"page"`
-			ISBN           []string `json:"ISBN"`
-			Abstract       string   `json:"abstract"`
-			Author         []struct {
-				Given  string `json:"given"`
-				Family string `json:"family"`
-				Name   string `json:"name"`
-			} `json:"author"`
-			Issued          date `json:"issued"`
-			PublishedPrint  date `json:"published-print"`
-			PublishedOnline date `json:"published-online"`
-		} `json:"message"`
-	}
+	var body struct{ Message crossrefWork }
 	if json.Unmarshal(data, &body) != nil {
 		return Metadata{}, Error{"Crossref 返回了无法识别的数据"}
 	}
-	r := body.Message
+	return body.Message.metadata(doi)
+}
+
+type date struct {
+	Parts [][]int `json:"date-parts"`
+}
+
+type crossrefWork struct {
+	DOI            string   `json:"DOI"`
+	Type           string   `json:"type"`
+	Title          []string `json:"title"`
+	ContainerTitle []string `json:"container-title"`
+	Publisher      string   `json:"publisher"`
+	Volume         string   `json:"volume"`
+	Issue          string   `json:"issue"`
+	Page           string   `json:"page"`
+	ISBN           []string `json:"ISBN"`
+	Abstract       string   `json:"abstract"`
+	Author         []struct {
+		Given  string `json:"given"`
+		Family string `json:"family"`
+		Name   string `json:"name"`
+	} `json:"author"`
+	Issued          date `json:"issued"`
+	PublishedPrint  date `json:"published-print"`
+	PublishedOnline date `json:"published-online"`
+}
+
+func (r crossrefWork) metadata(doi string) (Metadata, error) {
 	if len(r.Title) == 0 {
 		return Metadata{}, ErrNotFound
 	}
@@ -267,6 +272,9 @@ func (c *Client) s2Search(ctx context.Context, title string) (s2Paper, error) {
 
 func (p s2Paper) metadata() Metadata {
 	m := Metadata{Title: clean(p.Title), Abstract: clean(p.Abstract), Venue: clean(p.Venue), DOI: p.ExternalIDs.DOI, ArXiv: p.ExternalIDs.ArXiv, Date: p.PublicationDate}
+	if p.OpenAccessPDF != nil {
+		m.PDFURL = p.OpenAccessPDF.URL
+	}
 	if m.Date == "" && p.Year > 0 {
 		m.Date = fmt.Sprint(p.Year)
 	}
@@ -438,18 +446,30 @@ func (c *Client) pageResult(ctx context.Context, raw string) (Result, error) {
 		if int64(len(data)) > c.MaxPDF {
 			return Result{}, Error{fmt.Sprintf("文件超过 %d MB", c.MaxPDF>>20)}
 		}
-		return Result{PDF: data, Filename: filename(final, "paper.pdf"), Metadata: Metadata{URL: raw}}, nil
+		m := Metadata{URL: raw}
+		if official, e := c.Proceedings(ctx, final, Identifiers{}); e == nil {
+			m = official
+		}
+		return Result{PDF: data, Filename: filename(final, "paper.pdf"), Metadata: m}, nil
 	}
 	if strings.Contains(ctype, "pdf") || len(data) > 3<<20 {
 		return Result{}, Error{"链接打开的不是 PDF 或论文页面"}
 	}
 	tags, links := pageMeta(data)
-	m := pageMetadata(tags, raw)
+	var m Metadata
 	pdfURL := ""
-	if v := tags["citation_pdf_url"]; len(v) > 0 {
-		pdfURL = v[0]
-	} else if len(links) > 0 {
-		pdfURL = links[0]
+	if page := proceedingsPage(final); page != "" {
+		m, pdfURL = proceedingsRecord(page, data, tags, links)
+		if pdfURL == "" {
+			return Result{}, ErrNotFound
+		}
+	} else {
+		m = pageMetadata(tags, raw)
+		if v := tags["citation_pdf_url"]; len(v) > 0 {
+			pdfURL = v[0]
+		} else if len(links) > 0 {
+			pdfURL = links[0]
+		}
 	}
 	if pdfURL != "" {
 		if base, e := url.Parse(final); e == nil {
@@ -524,17 +544,6 @@ func (c *Client) doiResult(ctx context.Context, doi string) (Result, error) {
 	return Result{}, e
 }
 
-func (c *Client) titleMatch(ctx context.Context, title string, threshold float64) (s2Paper, error) {
-	p, err := c.s2Search(ctx, title)
-	if err != nil {
-		return p, err
-	}
-	if TitleSimilarity(title, p.Title) < threshold {
-		return p, ErrNotFound
-	}
-	return p, nil
-}
-
 // ---------- entry points ----------
 
 // Resolve downloads a paper from an arXiv ID, DOI, paper link, PDF link or title.
@@ -555,21 +564,23 @@ func (c *Client) Resolve(ctx context.Context, ref string) (Result, error) {
 		if len([]rune(ref)) < 8 {
 			return Result{}, Error{"无法识别。可以填写 arXiv 编号、DOI、论文链接、PDF 链接或完整标题"}
 		}
-		p, err := c.titleMatch(ctx, ref, 0.5)
+		p, err := c.lookupTitle(ctx, Identifiers{Title: ref})
 		if err != nil {
 			return Result{}, err
 		}
 		switch {
-		case p.ExternalIDs.DOI != "":
-			return c.doiResult(ctx, p.ExternalIDs.DOI)
-		case p.ExternalIDs.ArXiv != "":
-			return c.arxivResult(ctx, p.ExternalIDs.ArXiv)
-		case p.OpenAccessPDF != nil && p.OpenAccessPDF.URL != "":
-			data, e := c.pdf(ctx, p.OpenAccessPDF.URL)
+		case proceedingsPage(p.URL) != "":
+			return c.pageResult(ctx, p.URL)
+		case p.DOI != "":
+			return c.doiResult(ctx, p.DOI)
+		case p.ArXiv != "":
+			return c.arxivResult(ctx, p.ArXiv)
+		case p.PDFURL != "":
+			data, e := c.pdf(ctx, p.PDFURL)
 			if e != nil {
 				return Result{}, e
 			}
-			return Result{PDF: data, Filename: filename(p.OpenAccessPDF.URL, "paper.pdf"), Metadata: p.metadata()}, nil
+			return Result{PDF: data, Filename: filename(p.PDFURL, "paper.pdf"), Metadata: p}, nil
 		}
 		return Result{}, Error{fmt.Sprintf("找到了《%s》，但没有公开的 PDF。请下载后拖进来", p.Title)}
 	}
@@ -599,12 +610,6 @@ func (c *Client) Resolve(ctx context.Context, ref string) (Result, error) {
 			return c.openReviewResult(ctx, id)
 		}
 	}
-	if host == "aclanthology.org" && strings.HasSuffix(u.Path, ".pdf") {
-		// The landing page carries the metadata and links back to the PDF.
-		landing := *u
-		landing.Path = strings.TrimSuffix(u.Path, ".pdf") + "/"
-		ref = landing.String()
-	}
 	result, err := c.pageResult(ctx, ref)
 	if err != nil {
 		// Paper sites without a PDF link often carry an arXiv ID in the path.
@@ -624,16 +629,7 @@ func (c *Client) Lookup(ctx context.Context, ids Identifiers) (Metadata, error) 
 		m, _, err := c.doiMetadata(ctx, ids.DOI)
 		return m, err
 	case ids.Title != "":
-		p, err := c.titleMatch(ctx, ids.Title, 0.8)
-		if err != nil {
-			return Metadata{}, err
-		}
-		if p.ExternalIDs.DOI != "" {
-			if m, _, e := c.doiMetadata(ctx, p.ExternalIDs.DOI); e == nil {
-				return m, nil
-			}
-		}
-		return p.metadata(), nil
+		return c.lookupTitle(ctx, ids)
 	}
 	return Metadata{}, ErrNotFound
 }
