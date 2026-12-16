@@ -7894,7 +7894,7 @@
                   "provider":
                     {
                       "type": "string",
-                      "enum": ["", "deepseek", "keenable"],
+                      "enum": ["", "native", "deepseek", "keenable"],
                       "description": "Empty disables the search API.",
                     },
                   "url":

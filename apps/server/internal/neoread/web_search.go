@@ -223,6 +223,9 @@ func webHTTPWithRetry(ctx context.Context, service string, client *http.Client, 
 
 // webSearchService 返回固定的供应商名，写入终态日志，使连接失败或格式错误也能区分后端。
 func webSearchService(conn APIConnection) string {
+	if conn.Protocol == "native" {
+		return "Agent"
+	}
 	if conn.Protocol == "keenable" {
 		return "Keenable"
 	}
@@ -231,6 +234,12 @@ func webSearchService(conn APIConnection) string {
 
 // webRequest routes one tool operation to the configured search service.
 func (c *chatInput) webRequest(ctx context.Context, conn APIConnection, path, target string) ([]byte, error) {
+	if conn.Protocol == "native" {
+		if path != "fetch" {
+			return nil, generationError(ErrorCapability, "请调用 Agent 自带的搜索工具，不会切换到其他搜索服务")
+		}
+		return readPublicPage(ctx, target)
+	}
 	if conn.Protocol == "keenable" {
 		return keenableWebRequest(ctx, conn, path, target, c.webTransport)
 	}

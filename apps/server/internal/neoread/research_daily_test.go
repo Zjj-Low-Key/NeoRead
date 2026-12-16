@@ -69,16 +69,15 @@ func TestACPProvidersStreamAndPersistPaperAndAnswerStudyQuestions(t *testing.T) 
 	}
 	worker := filepath.Join(t.TempDir(), "worker.cjs")
 	if err := os.WriteFile(worker, []byte(`
-let data = "";
-process.stdin.on("data", chunk => data += chunk);
-process.stdin.on("end", () => {
-  const {prompt, model, thought} = JSON.parse(data);
+require("node:readline").createInterface({input:process.stdin}).once("line", data => {
+  const {prompt, model, thought, nativeSearch} = JSON.parse(data);
   const agent = process.argv[2];
   if (model !== agent + "-model" || thought !== "extra" || !prompt.includes("selected excerpt")) {
     console.log(JSON.stringify({error: "missing selection or excerpt"}));
     process.exitCode = 1;
     return;
   }
+  if (nativeSearch) console.log(JSON.stringify({nativeWeb:{id:"s1",query:"paper title",status:"completed",sources:[{url:"https://example.org/paper",title:"Paper"}]}}));
   for (const text of [agent + ":", "grounded"]) console.log(JSON.stringify({text}));
   console.log(JSON.stringify({done:true}));
 });
@@ -102,11 +101,11 @@ process.stdin.on("end", () => {
 			t.Fatalf("%s: %d %s", agent, result.Code, result.Body.String())
 		}
 		messages, err := s.Store.chatHistory("doc")
-		if err != nil || len(messages) == 0 || messages[len(messages)-1].Content != agent+":grounded" {
+		if err != nil || len(messages) == 0 || messages[len(messages)-1].Content != agent+":grounded" || len(messages[len(messages)-1].WebSources) != 1 {
 			t.Fatalf("%s: saved messages %#v, %v", agent, messages, err)
 		}
 		result = request(t, s, "POST", "/api/desktop-runtime/research-answer", strings.NewReader(`{"agent":"`+agent+`","prompt":"selected excerpt"}`))
-		if result.Code != 200 || !strings.Contains(result.Body.String(), agent+":grounded") {
+		if result.Code != 200 || !strings.Contains(result.Body.String(), agent+":grounded") || !strings.Contains(result.Body.String(), "https://example.org/paper") || !strings.Contains(result.Body.String(), "web_search") {
 			t.Fatalf("%s: %d %s", agent, result.Code, result.Body.String())
 		}
 	}

@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { researchACPExecutables, researchAgents, type ACPChoice, type ACPConfiguration, type ACPSelection, type ResearchACPAgent } from "../../../../packages/neoread-core/src/research-daily";
@@ -71,7 +71,7 @@ function readOptions({ configOptions, models }: SessionOptions) {
   const configIds: Partial<Record<keyof ACPSelection, string>> = {};
   for (const option of configOptions ?? []) {
     const kind = option.category ?? option.id;
-    const key = kind === "model" ? "model" : kind === "thought_level" ? "thought" : undefined;
+    const key = kind === "model" ? "model" : kind === "thought_level" || kind === "thinking" || option.id === "thinking" ? "thought" : undefined;
     if (!key || selectors[key] || option.type !== "select" || typeof option.currentValue !== "string" || !option.options?.length) continue;
     selectors[key] = { current: option.currentValue, choices: option.options.flatMap(choice => "options" in choice ? choice.options : [choice]) };
     configIds[key] = option.id;
@@ -87,6 +87,16 @@ function unavailableOption(label: string, key: keyof ACPSelection) {
   return `已选的 ${label} ${optionName[key]}不可用，请在「设置 → Agent → 任务模型」重新选择。`;
 }
 
+type WebEvent = {
+  id: string; status: "running" | "completed" | "failed"; query?: string;
+  sources?: { title?: string; url: string }[];
+};
+type ToolUpdate = {
+  sessionUpdate?: string; name?: string; toolCallId?: string; status?: string;
+  rawInput?: {query?: string};
+  rawOutput?: {isError?: boolean; details?: {response?: {sources?: WebEvent["sources"]}}};
+};
+
 class ACP {
   readonly child;
   private id = 0;
@@ -96,13 +106,16 @@ class ACP {
   private buffer = "";
   private label: string;
 
-  constructor(agent: ResearchACPAgent, path: string, private cwd: string, private signal: AbortSignal) {
+  constructor(agent: ResearchACPAgent, path: string, private cwd: string, private signal: AbortSignal, private web?: ((event: WebEvent) => void) | false) {
     this.label = researchAgents[agent];
     const env: NodeJS.ProcessEnv = { PATH: pathDirs().join(delimiter), HOME: homedir() };
     for (const key of ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "USERPROFILE", "SystemRoot", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) {
       if (process.env[key]) env[key] = process.env[key];
     }
-    this.child = spawn(path, flags[agent], { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    const args = [...flags[agent]];
+    if (web && agent === "omp") args.push("--tools=web_search");
+    if (web !== undefined && agent === "antigravity") args.push("--agent", "neoread-reader");
+    this.child = spawn(path, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     this.child.stdout.setEncoding("utf8").on("data", (text: string) => this.consume(text));
     this.child.stdin.on("error", () => this.fail(new Error(`无法向 ${this.label} ACP 写入请求。`)));
     this.child.on("error", () => this.fail(new Error(`无法启动 ${this.label}，请检查所选路径。`)));
@@ -221,8 +234,20 @@ class ACP {
   async prompt(sessionId: string, text: string, onText?: (text: string) => void) {
     const chunks: string[] = [];
     let size = 0;
+    const searches = new Map<string, string>();
     this.receive = params => {
-      const event = params as { sessionId?: string; update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } };
+      const event = params as { sessionId?: string; update?: ToolUpdate & { content?: { type?: string; text?: string } } };
+      const u = event.update;
+      if (this.web && event.sessionId === sessionId && u?.toolCallId && (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update")) {
+        const id = u.toolCallId;
+        if (u.name === "web_search" || u.name === "search_web") searches.set(id, u.rawInput?.query ?? searches.get(id) ?? "");
+        if (!searches.has(id)) return;
+        const status = u.status === "failed" || u.rawOutput?.isError ? "failed" : u.status === "completed" ? "completed" : "running";
+        const sources = u.rawOutput?.details?.response?.sources;
+        this.web({ id, status, query: searches.get(id), sources: Array.isArray(sources) ? sources.map(({title,url}) => ({title,url})) : undefined });
+        if (status !== "running") searches.delete(id);
+        return;
+      }
       const content = event?.update?.content;
       if (event?.sessionId !== sessionId || event.update?.sessionUpdate !== "agent_message_chunk" || content?.type !== "text" || typeof content.text !== "string") return;
       size += content.text.length;
@@ -255,16 +280,31 @@ export async function withResearchACP<T>(
   signal: AbortSignal,
   signIn: boolean,
   work: (connection: Pick<ACP, "startSession" | "prompt">) => Promise<T>,
+  web?: ((event: WebEvent) => void) | false,
 ): Promise<T> {
   if (!path) throw new ResearchAgentError("missing", `未找到 ${researchACPExecutables[agent]}，请在「设置 → Agent」检查 ${researchAgents[agent]} 连接。`);
   signal.throwIfAborted();
   const cwd = await mkdtemp(join(tmpdir(), "neoread-daily-"));
-  const connection = new ACP(agent, path, cwd, signal);
+  let connection: ACP | undefined;
   try {
+    if (web !== undefined && agent === "antigravity") {
+      // Use a workspace-local tool allowlist, not a global permission grant.
+      const dir = join(cwd, ".agents", "agents");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "neoread-reader.md"), `---
+name: neoread-reader
+description: NeoRead paper reader
+excludeDefaultComponents: true
+tools: ${web ? "[search_web]" : "[]"}
+---
+Follow NeoRead's instructions. Only use the tools explicitly offered in this request. Never access local files or run commands.
+`);
+    }
+    connection = new ACP(agent, path, cwd, signal, web);
     await connection.initialize(agent === "antigravity" && signIn);
     return await work(connection);
   } finally {
-    connection.close();
+    connection?.close();
     await rm(cwd, { recursive: true, force: true });
   }
 }

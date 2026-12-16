@@ -1,5 +1,6 @@
 import { RunDiagnostics } from "./run-diagnostics";
 import { connectionRuntime, type PiConnection } from "./connections";
+import { nativeWeb } from "./native-web";
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -28,6 +29,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { Type } from "typebox";
 
 export interface AgentRequest {
+  nativeSearch?: boolean;
   version: 1;
   runId: string;
   prompt: string;
@@ -170,6 +172,7 @@ export async function runAgent(
       allowModelNetwork: false,
       signal,
     }));
+  const web = input.nativeSearch ? nativeWeb(input.connection?.provider, emit) : undefined;
   let checkpointBarrier = Promise.resolve();
   let checkpointFailure: Error | undefined;
   const native =
@@ -183,12 +186,14 @@ export async function runAgent(
     ...options,
     onProviderStreamEvent: async (event: unknown, currentModel: Model<Api>) => {
       if (model.api !== "openai-responses") diagnostics.provider(event);
+      web?.event(event);
       await options?.onProviderStreamEvent?.(event, currentModel);
     },
     onPayload: async (payload: unknown, currentModel: Model<Api>) => {
       await checkpointBarrier;
       signal.throwIfAborted();
-      return options?.onPayload?.(payload, currentModel);
+      const transformed = await options?.onPayload?.(payload, currentModel);
+      return web ? web.payload(transformed ?? payload) : transformed;
     },
   });
   const api: ProviderStreams = {

@@ -69,6 +69,17 @@ it("saves a search provider change immediately without a Save button and preserv
   }
 });
 
+it("switches to native search without displaying or sending an API secret", async () => {
+  const save = vi.fn(async () => true), h = await harness(save);
+  try {
+    await act(async () => h.choose("Agent 原生").click());
+    expect(h.password()).toBeNull();
+    expect(h.url()).toBeNull();
+    expect(save).toHaveBeenCalledWith({ ...value, provider: "native" });
+    expect(h.host.textContent).toContain("跟随问答 Agent");
+  } finally { await h.close(); }
+});
+
 it("rolls back a rejected toggle save and displays the failure", async () => {
   const save = vi.fn(async () => false),
     h = await harness(save);

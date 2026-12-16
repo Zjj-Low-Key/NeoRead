@@ -908,7 +908,7 @@ export interface APIProfile extends Omit<APIConnection, "model"> {
 export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export interface WebSearchConfig {
-  provider: "" | "deepseek" | "keenable";
+  provider: "" | "native" | "deepseek" | "keenable";
   url: string;
   key?: string;
   hasKey: boolean;

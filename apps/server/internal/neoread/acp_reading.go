@@ -24,10 +24,19 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 		instructions = chatInstructions
 	}
 	b.WriteString(webInstructions(instructions, c.WebSearch))
+	if c.WebSearch && c.WebAPI.Protocol == "native" {
+		search := "web_search"
+		if a.provider == "antigravity" {
+			search = "search_web"
+		}
+		b.WriteString("\n联网检索仅使用你的原生 " + search + " 工具，直接调用，不要包装为 NEOREAD_TOOL。搜索完成后，使用下述只读协议的 web_fetch 打开关键来源，未打开的链接不能当作已读证据。原生工具不可用时明确说明，不用命令或其他服务。")
+	} else if c.WebSearch {
+		b.WriteString("\n联网检索示例：NEOREAD_TOOL {\"name\":\"web_search\",\"arguments\":{\"query\":\"关键词\"}}")
+	}
 	b.WriteString(acpReadProtocol)
 	if c.WebSearch {
 		b.WriteString(`
-联网检索示例：NEOREAD_TOOL {"name":"web_search","arguments":{"query":"关键词"}}
+
 打开来源示例：NEOREAD_TOOL {"name":"web_fetch","arguments":{"url":"https://example.org/"}}`)
 	}
 	if c.Agent == nil {

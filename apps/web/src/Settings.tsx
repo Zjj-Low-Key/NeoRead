@@ -1636,6 +1636,7 @@ export function Settings({
               <div id="settings-web-search" data-settings-block>
                 <WebSearchSettings
                   value={config.webSearch}
+                  agent={config.primary}
                   disabled={aiModelSaving || (saving && !searchSaving)}
                   onSave={async (webSearch) => {
                     setSearchSaving(true);

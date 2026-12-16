@@ -1,6 +1,6 @@
 import { isResearchACPAgent, isResearchAgent, isStudyKind, researchACPExecutables, researchAgents, studyAgent, studyChatLimits, studyKinds, studyLabels, type ACPSelection, type ResearchACPAgent, type ResearchAgent, type ResearchConnection, type ResearchSchedule, type StudyKind, type StudyOverview, type StudyQuestion, type StudyRef, type StudyRun } from "../../../../packages/neoread-core/src/research-daily";
 import { agentPath, ResearchAgentError, withResearchACP } from "./acp";
-import type { ResearchItem, StudyAgentProfiles, StudyAgentTask } from "../../../../packages/neoread-core/src/research-daily";
+import type { ResearchItem, StudyAgentProfiles, StudyAgentTask, StudyAnswer } from "../../../../packages/neoread-core/src/research-daily";
 import { ResearchArchive, validResearchDate } from "./archive";
 import { tutor, workflow } from "./editorial/editor.mjs";
 import { generateStudyNote } from "./generate";
@@ -202,14 +202,14 @@ export class ResearchService {
         const { id, configuration } = await connection.startSession(this.selection(agent, task));
         if (configuration.warning) throw new Error(configuration.warning);
         if (!this.stopped) (this.profileConnections[task] ??= {})[agent] = { path, custom: !!local.path, state: "ready", configuration };
-        return connection.prompt(id, answer ? `${tutor}\n\n${prompt}` : prompt);
+        return { text: await connection.prompt(id, answer ? `${tutor}\n\n${prompt}` : prompt) };
       });
     }
     if (!this.backend) throw new Error("NeoRead 书库服务未连接。");
     const response = await this.backend(answer ? "/api/desktop-runtime/research-answer" : "/api/desktop-runtime/research-write", { method: "POST", body: JSON.stringify({ agent, prompt }), headers: { "Content-Type": "application/json" }, signal });
-    const body: { text?: string; error?: string } = await response.json();
+    const body: StudyAnswer & { error?: string } = await response.json();
     if (!response.ok || !body.text?.trim()) throw new Error(body.error || "Agent 未返回可读内容。");
-    return body.text;
+    return body;
   }
 
   async ask(value: unknown) {
@@ -223,15 +223,15 @@ export class ResearchService {
     if (q.entry && !note) throw new Error("当前笔记不存在，请重新选择日期。");
     const prompt = JSON.stringify({ subject: studyLabels[q.kind], note: note && {
       title: note.title, en: note.en, summary: note.summary, sections: note.sections, source: note.url,
-    }, conversation: q.messages });
+    }, conversation: q.messages.map(({ role, text }) => ({ role, text })) });
     const controller = new AbortController();
     this.answers.set(q.requestId, controller);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240_000)]);
     try {
-      const text = await this.requestText(q.agent, signal, prompt, "chat");
+      const answer = await this.requestText(q.agent, signal, prompt, "chat");
       signal.throwIfAborted();
-      if (!text.trim()) throw new Error("Agent 未返回回答。");
-      return text;
+      if (!answer.text.trim()) throw new Error("Agent 未返回回答。");
+      return answer;
     } catch (error) {
       if (controller.signal.aborted) throw new Error("已停止回答。");
       if (signal.aborted) throw new Error("等待回答超时，请重试。");
@@ -311,7 +311,7 @@ export class ResearchService {
       const { note, images } = await generateStudyNote({ kind, date, instructions: this.prompt(kind), library: this.backend, pending: this.pendingClassic,
         imported: paper => { this.archive.setting("pendingClassic", paper); this.pendingClassic = paper; },
         previous, recent: previous ? [] : this.archive.references(kind), signal, request: this.request,
-        update, write: prompt => this.requestText(agent, signal, prompt, kind) });
+        update, write: async prompt => (await this.requestText(agent, signal, prompt, kind)).text });
       signal.throwIfAborted();
       update("archiving");
       this.archive.publish(date, note, images, !!previous);

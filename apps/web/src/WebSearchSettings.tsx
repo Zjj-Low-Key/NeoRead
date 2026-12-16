@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { WebSearchConfig } from "@neoread/core";
+import { supportsNativeSearch } from "./chat/web-search";
 import { Button } from "@neoread/ui/components/button";
 import { Input } from "@neoread/ui/components/input";
 import { Tabs, TabsList, TabsTrigger } from "@neoread/ui/components/tabs";
@@ -7,7 +8,7 @@ import { Tabs, TabsList, TabsTrigger } from "@neoread/ui/components/tabs";
 const defaultURL = "https://api.deepseek.com";
 const keenableURL = "https://api.keenable.ai";
 const defaults: WebSearchConfig = {
-  provider: "",
+  provider: "native",
   url: defaultURL,
   hasKey: false,
 };
@@ -24,10 +25,12 @@ const providerURL = (provider: WebSearchConfig["provider"], url: string) =>
 
 export function WebSearchSettings({
   value,
+  agent,
   disabled,
   onSave,
 }: {
   value?: WebSearchConfig;
+  agent?: string;
   disabled: boolean;
   onSave: (value: WebSearchConfig) => Promise<boolean>;
 }) {
@@ -35,7 +38,7 @@ export function WebSearchSettings({
   const saved = useRef(value ?? defaults);
   const queue = useRef(Promise.resolve());
   const providerPending = useRef(0);
-  const [provider, setProvider] = useState(value?.provider ?? "");
+  const [provider, setProvider] = useState(value?.provider ?? defaults.provider);
   const [url, setURL] = useState(value?.url || defaultURL);
   const [key, setKey] = useState("");
   const [error, setError] = useState("");
@@ -45,7 +48,7 @@ export function WebSearchSettings({
     saved.current = value ?? defaults;
   }, [value]);
   useEffect(() => {
-    if (!providerPending.current) setProvider(value?.provider ?? "");
+    if (!providerPending.current) setProvider(value?.provider ?? defaults.provider);
   }, [value?.provider]);
   useEffect(() => {
     const next = value?.url || defaultURL,
@@ -128,26 +131,21 @@ export function WebSearchSettings({
       <div className="space-y-3">
         <div className="settings-agent-fields">
           <label id={`${id}-provider`} className="text-sm">
-            搜索 API
+            搜索方式
           </label>
           <Tabs
             value={provider || "off"}
             className="min-w-0 justify-self-end"
             onValueChange={(next) => {
-              if (next === "off" || next === "deepseek" || next === "keenable")
+              if (next === "off" || next === "native" || next === "deepseek" || next === "keenable")
                 saveProvider(next === "off" ? "" : next);
             }}
           >
             <TabsList aria-labelledby={`${id}-provider`} className="w-full">
-              <TabsTrigger value="off" disabled={disabled}>
-                关闭
-              </TabsTrigger>
-              <TabsTrigger value="deepseek" disabled={disabled}>
-                DeepSeek
-              </TabsTrigger>
-              <TabsTrigger value="keenable" disabled={disabled}>
-                Keenable
-              </TabsTrigger>
+              <TabsTrigger value="native" disabled={disabled}>Agent 原生</TabsTrigger>
+              <TabsTrigger value="keenable" disabled={disabled}>Keenable</TabsTrigger>
+              <TabsTrigger value="deepseek" disabled={disabled}>DeepSeek</TabsTrigger>
+              <TabsTrigger value="off" disabled={disabled}>关闭</TabsTrigger>
             </TabsList>
           </Tabs>
           {provider === "deepseek" && (
@@ -170,7 +168,7 @@ export function WebSearchSettings({
               />
             </>
           )}
-          {provider && (
+          {(provider === "keenable" || provider === "deepseek") && (
             <>
               <label htmlFor={`${id}-key`} className="text-sm">
                 API Key
@@ -197,7 +195,14 @@ export function WebSearchSettings({
             </>
           )}
         </div>
-        {provider && (
+        {provider === "native" && (
+          <p role="status" className="text-xs leading-5 text-muted-foreground">
+            {agent && !supportsNativeSearch(agent)
+              ? "当前问答 Agent 不支持原生搜索。仍可离线问答；如需联网，请切换 Agent 或选择搜索服务。"
+              : "跟随问答 Agent 使用其内置搜索，NeoRead 可读取公开网页。适用于论文和研习问答、论文信息补全。OMP 使用自身配置的搜索服务；失败时 NeoRead 不会自动切换服务。"}
+          </p>
+        )}
+        {(provider === "keenable" || provider === "deepseek") && (
           <p className="text-xs leading-5 text-muted-foreground">
             {provider === "keenable"
               ? "Keenable 无需 API Key 即可搜索和读取网页，Key 仅用于提高限额。"
@@ -208,7 +213,7 @@ export function WebSearchSettings({
                   : "支持 DeepSeek Search / Fetch 协议，聊天模型与搜索服务分别配置。"}
           </p>
         )}
-        {value?.hasKey && (
+        {value?.hasKey && provider !== "native" && (
           <div className="settings-agent-actions">
             <Button
               type="button"

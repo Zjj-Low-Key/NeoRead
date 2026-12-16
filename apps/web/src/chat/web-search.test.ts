@@ -2,6 +2,14 @@ import { expect, it } from "vitest";
 import type { WebSearchConfig } from "@neoread/core";
 import { webSearchEnabled } from "./web-search";
 
+it("keeps native search on supported connections only, without a search URL or key", () => {
+  const native = { provider: "native", url: "", hasKey: false } as const;
+  for (const agent of ["antigravity", "omp", "claude", "codex"])
+    expect(webSearchEnabled(agent, native)).toBe(true);
+  for (const agent of ["api", "kimi", ""])
+    expect(webSearchEnabled(agent, native)).toBe(false);
+});
+
 it("uses saved search permissions independently of the chat model connection", () => {
   const config: WebSearchConfig = {
     provider: "deepseek",

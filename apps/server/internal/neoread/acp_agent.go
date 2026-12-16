@@ -18,21 +18,23 @@ func acpAvailable() bool {
 }
 
 type acpRequest struct {
-	Prompt      string `json:"prompt,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Thought     string `json:"thought,omitempty"`
-	Interactive bool   `json:"interactive,omitempty"`
-	chat        *chatInput
+	Prompt       string `json:"prompt,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Thought      string `json:"thought,omitempty"`
+	Interactive  bool   `json:"interactive,omitempty"`
+	NativeSearch bool   `json:"nativeSearch,omitempty"`
+	chat         *chatInput
 }
 
 type acpResponse struct {
-	Models        []AgentModel    `json:"models"`
-	Tool          string          `json:"tool"`
-	Arguments     json.RawMessage `json:"arguments"`
-	Text          string          `json:"text"`
-	Done          bool            `json:"done"`
-	Error         string          `json:"error"`
-	LoginRequired bool            `json:"loginRequired"`
+	NativeWeb     *nativeWebActivity `json:"nativeWeb"`
+	Models        []AgentModel       `json:"models"`
+	Tool          string             `json:"tool"`
+	Arguments     json.RawMessage    `json:"arguments"`
+	Text          string             `json:"text"`
+	Done          bool               `json:"done"`
+	Error         string             `json:"error"`
+	LoginRequired bool               `json:"loginRequired"`
 }
 
 func runACP(ctx context.Context, provider string, input acpRequest, onEvent func(acpResponse) error) error {
@@ -82,6 +84,12 @@ func runACP(ctx context.Context, provider string, input acpRequest, onEvent func
 			}
 			err = generationError(kind, event.Error)
 			break
+		}
+		if event.NativeWeb != nil {
+			if err = input.chat.recordNativeWeb(event.NativeWeb); err != nil {
+				break
+			}
+			continue
 		}
 		if event.Tool != "" {
 			if !input.Interactive || rounds >= documentReadingRounds {
@@ -133,6 +141,7 @@ func (a acpAdapter) Stream(ctx context.Context, request GenerateRequest, emit fu
 			return GenerateResult{}, err
 		}
 		input.Prompt, input.Interactive, input.chat = prompt, true, chat
+		input.NativeSearch = chat.WebSearch && chat.WebAPI.Protocol == "native"
 	}
 	var text strings.Builder
 	done := false

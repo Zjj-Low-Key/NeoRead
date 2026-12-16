@@ -77,7 +77,7 @@ it("waits until 08:00 tomorrow, then publishes each kind independently and sends
     expect(service.note("classic", math)).toBeNull();
     expect(service.note("classic", service.overview().entries.classic[0])).toMatchObject({documentId:"a".repeat(32),summary:"",sections:[["", draft("classic").content]]});
     expect(() => service.generate("math")).toThrow("今天已生成");
-    await expect(service.ask({ requestId: randomUUID(), kind: "math", entry: math, agent: "api", messages: [{ role: "user", text: "为什么可以回代？" }] })).resolves.toContain("同一个等式");
+    await expect(service.ask({ requestId: randomUUID(), kind: "math", entry: math, agent: "api", messages: [{ role: "user", text: "为什么可以回代？" }] })).resolves.toMatchObject({ text: expect.stringContaining("同一个等式") });
   } finally { service.stop(); vi.useRealTimers(); }
 });
 
@@ -176,7 +176,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line=
     expect(service.overview().profileConnections?.classic?.omp?.configuration?.selection.thought).toBe("high");
     expect(service.hiddenModels()).toEqual({ omp: ["a"] });
     expect(service.setHiddenModel("omp", "a", false)).toEqual({ omp: [] });
-    await expect(service.ask({ requestId: randomUUID(), kind: "classic", agent: "omp", messages: [{ role: "user", text: "Explain" }] })).resolves.toBe("b:low");
+    await expect(service.ask({ requestId: randomUUID(), kind: "classic", agent: "omp", messages: [{ role: "user", text: "Explain" }] })).resolves.toEqual({ text: "b:low" });
     service.saveChatAgent("");
     expect(service.overview().chatAgent).toBeUndefined();
     service.disconnectAgent("omp");
@@ -187,7 +187,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line=
     await expect(service.checkAgent("omp", false, "classic")).rejects.toThrow("重新连接");
     await service.checkAgent("omp");
     expect(service.overview().connections.omp.state).toBe("ready");
-    await expect(service.ask({ requestId: randomUUID(), kind: "classic", agent: "omp", messages: [{ role: "user", text: "Explain" }] })).resolves.toBe("b:low");
+    await expect(service.ask({ requestId: randomUUID(), kind: "classic", agent: "omp", messages: [{ role: "user", text: "Explain" }] })).resolves.toEqual({ text: "b:low" });
   } finally { service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 

@@ -139,6 +139,7 @@ export interface StudyOverview {
   lastRuns: Partial<Record<StudyKind, StudyRun>>;
   nextRun?: string;
 }
+export type StudyAnswer = Pick<import("./index").Message, "tools" | "webSources"> & { text: string };
 export interface StudyMessage { role: "user" | "assistant"; text: string }
 export interface StudyQuestion {
   requestId: string;
@@ -165,7 +166,7 @@ export interface StudyDesktop {
   checkAgent(agent: ResearchACPAgent, signIn?: boolean, task?: StudyAgentTask): Promise<void>;
   saveAgentOptions(agent: ResearchACPAgent, selection: ACPSelection, task?: StudyAgentTask): Promise<void>;
   saveChatAgent(agent: ResearchAgent | ""): Promise<void>;
-  ask(request: StudyQuestion): Promise<string>;
+  ask(request: StudyQuestion): Promise<StudyAnswer>;
   cancelAnswer(requestId: string): Promise<void>;
   hiddenModels(): Promise<Record<string, string[]>>;
   setHiddenModel(agent: ResearchAgent, model: string, hidden: boolean): Promise<Record<string, string[]>>;

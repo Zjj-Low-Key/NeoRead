@@ -1891,6 +1891,9 @@ export function Workspace({
                   )}
                 />
                 <div className="chat-compose" data-tour="compose">
+                  {provider && aiConfig?.webSearch?.provider === "native" && !webSearch && (
+                    <p className="chat-status" role="status">当前 Agent 不支持原生搜索，本轮仅使用已有资料。</p>
+                  )}
                   {quotes.length > 0 && (
                     <div className="quote-chips">
                       {quotes.map((q, i) => (

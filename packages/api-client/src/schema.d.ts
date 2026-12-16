@@ -6576,7 +6576,7 @@ export interface components {
              * @description Empty disables the search API.
              * @enum {string}
              */
-            provider: "" | "deepseek" | "keenable";
+            provider: "" | "native" | "deepseek" | "keenable";
             /** @description DeepSeek Search/Fetch compatible base URL. Independent of the chat model endpoint. Fixed to https://api.keenable.ai for keenable, which works without a key. */
             url: string;
             key?: string;

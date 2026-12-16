@@ -213,6 +213,9 @@ func validateWebSearchConfig(c AIConfig) error {
 	if webSearchEnabled(c, c.Primary) {
 		return nil
 	}
+	if c.WebSearch != nil && c.WebSearch.Provider == "native" {
+		return generationError(ErrorCapability, "当前 Agent 不支持原生搜索，请在设置中切换 Agent 或搜索方式")
+	}
 	return generationError(ErrorConfiguration, "请在设置的联网搜索中配置搜索 API")
 }
 func webInstructions(base string, enabled bool) string {

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Send, Square, X } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
 import { isResearchAgent, studyChatLimits, type StudyDesktop, type StudyEntry, type StudyKind, type StudyMessage, type StudyOverview } from "../../../../packages/neoread-core/src/research-daily";
+import type { StudyAnswer } from "../../../../packages/neoread-core/src/research-daily";
+import { ToolActivities } from "../chat/ToolActivities";
+import { supportsNativeSearch } from "../chat/web-search";
 import { ModelSelector } from "../ModelSelector";
 import { MessageMarkdown } from "../chat/MessageMarkdown";
 import { refreshAIConfig, useReaderStore } from "../store";
@@ -13,7 +16,7 @@ export function StudyAssistant({ bridge, kind, entry, overview, close, openSetti
   const primary = config?.primary;
   const saving = useReaderStore(s => s.aiModelSaving);
   const [draft, setDraft] = useState("");
-  const [messages, setMessages] = useState<StudyMessage[]>([]);
+  const [messages, setMessages] = useState<(StudyMessage & StudyAnswer)[]>([]);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const request = useRef("");
@@ -41,8 +44,8 @@ export function StudyAssistant({ bridge, kind, entry, overview, close, openSetti
     request.current = requestId;
     setError(""); setDraft(""); setPending(question);
     try {
-      const text = await bridge.ask({ requestId, agent, kind, entry: entry && { date: entry.date, id: entry.id }, messages: [...recent, user] });
-      if (request.current === requestId) setMessages([...messages, user, { role: "assistant", text }]);
+      const answer = await bridge.ask({ requestId, agent, kind, entry: entry && { date: entry.date, id: entry.id }, messages: [...recent, user] });
+      if (request.current === requestId) setMessages([...messages, user, { role: "assistant", ...answer }]);
     } catch (e) {
       if (request.current === requestId) { setError((e as Error).message); setDraft(question); }
     } finally {
@@ -56,12 +59,14 @@ export function StudyAssistant({ bridge, kind, entry, overview, close, openSetti
     <div className="study-assistant-head">
       <div className="research-controls"><h2>研习问答</h2><Button size="icon-sm" variant="ghost" aria-label="关闭研习问答" onClick={close}><X /></Button></div>
       <p className="research-kicker">{entry ? `引用当前笔记：${entry.title}` : "当前未选中笔记，可以提出通用问题。"}</p>
-      <p className="research-kicker">用下方模型按钮切换 Agent、模型和思考强度。</p>
+      <p className="research-kicker">{agent && config?.webSearch?.provider === "native" && !supportsNativeSearch(agent)
+        ? "当前 Agent 不支持原生搜索，本轮仅使用已有资料。"
+        : "用下方模型按钮切换 Agent、模型和思考强度。"}</p>
     </div>
     <div className="chat-thread"><div className="study-thread chat-messages" aria-live="polite">
       {!messages.length && !pending && <div className="chat-empty"><p className="research-kicker">例如：“这一步用了什么假设？能用具体数字算一遍吗？”</p></div>}
-      {messages.map(({ role, text }, i) => role === "user" ? <div key={i} className="chat-message user"><p className="whitespace-pre-wrap">{text}</p></div>
-        : <div className="chat-message assistant" key={i}><MessageMarkdown content={text} animated={false} /></div>)}
+      {messages.map(({ role, text, tools, webSources }, i) => role === "user" ? <div key={i} className="chat-message user"><p className="whitespace-pre-wrap">{text}</p></div>
+        : <div className="chat-message assistant" key={i}><ToolActivities tools={tools ?? []} sources={webSources ?? []} /><MessageMarkdown content={text} animated={false} /></div>)}
       {pending && <><div className="chat-message user"><p className="whitespace-pre-wrap">{pending}</p></div><p className="chat-status" role="status">Agent 正在回答…</p></>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div ref={bottom} />

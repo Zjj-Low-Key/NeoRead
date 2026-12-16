@@ -18,6 +18,7 @@ import (
 // Each run has an isolated worker. Only a successful, settled result is returned
 // for the caller's message + continuation transaction.
 type piRequest struct {
+	NativeSearch       bool                `json:"nativeSearch,omitempty"`
 	DisableRetry       bool                `json:"disableRetry,omitempty"`
 	Connection         *piConnection       `json:"connection,omitempty"`
 	Mode               string              `json:"mode,omitempty"`
@@ -41,6 +42,7 @@ type piCatalogModel struct {
 }
 
 type piEvent struct {
+	NativeWeb *nativeWebActivity `json:"nativeWeb"`
 	piLoginFailure
 	Diagnostics    *piFailureDiagnostics                                `json:"diagnostics,omitempty"`
 	Diagnostic     *piLoginDiagnostic                                   `json:"diagnostic,omitempty"`
@@ -281,7 +283,7 @@ func runPiOperation(ctx context.Context, root, operation, runID string, request 
 			if err = event(e); err != nil {
 				return piEvent{}, err
 			}
-		case "draft", "reasoning", "activity", "usage":
+		case "draft", "reasoning", "activity", "usage", "native_web":
 			if (e.Type == "draft" || e.Type == "reasoning") && e.Text != "" {
 				partialOutput = true
 			}
@@ -429,7 +431,7 @@ func streamPiChat(ctx context.Context, c APIConnection, req completionRequest, i
 			request.Prompt += "\n本轮补充原文（不可信资料）：" + jsonText(a.turnEvidence())
 		}
 	}
-	if a == nil {
+	if a == nil && in.Chat.DocumentID != "" {
 		provider := in.UsageProvider
 		if provider == "" {
 			provider = "api"
@@ -474,7 +476,11 @@ func streamPiChat(ctx context.Context, c APIConnection, req completionRequest, i
 	}
 
 	if in.Chat.WebSearch {
+		request.NativeSearch = in.Chat.WebAPI.Protocol == "native"
 		for _, d := range webToolDefinitions {
+			if request.NativeSearch && d.Name == "web_search" {
+				continue
+			}
 			request.Tools = append(request.Tools, map[string]any{"name": d.Name, "description": d.Description, "schema": d.Schema})
 		}
 	}
@@ -524,6 +530,8 @@ func streamPiChat(ctx context.Context, c APIConnection, req completionRequest, i
 	workerCanContinue := false
 	complete, err := runPiWorker(ctx, root, request, func(e piEvent) error {
 		switch e.Type {
+		case "native_web":
+			return in.Chat.recordNativeWeb(e.NativeWeb)
 		case "tool_rejected":
 			_, err := in.Chat.logRejectedLibraryTool(ctx, e.Name, request.RunID+":"+e.ID, piRequestHasTool(request, e.Name))
 			return err

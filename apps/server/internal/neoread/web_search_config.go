@@ -23,7 +23,7 @@ func mergeWebSearchConfig(c, old *WebSearchConfig) error {
 	c.URL = strings.TrimRight(strings.TrimSpace(c.URL), "/")
 	c.Key = strings.TrimSpace(c.Key)
 	switch c.Provider {
-	case "", "deepseek":
+	case "", "deepseek", "native":
 	case "keenable":
 		c.URL = keenableSearchURL
 	default:
@@ -53,6 +53,8 @@ func searchAPIConnection(c AIConfig) APIConnection {
 		return APIConnection{}
 	}
 	switch c.WebSearch.Provider {
+	case "native":
+		return APIConnection{Protocol: "native"}
 	case "deepseek":
 		return APIConnection{URL: c.WebSearch.URL, Key: c.WebSearch.Key}
 	case "keenable":
@@ -62,6 +64,9 @@ func searchAPIConnection(c AIConfig) APIConnection {
 }
 
 func validSearchConnection(c APIConnection) bool {
+	if c.Protocol == "native" {
+		return c.URL == "" && c.Key == ""
+	}
 	if c.Protocol == "keenable" {
 		return c.URL == keenableSearchURL
 	}
@@ -71,6 +76,9 @@ func validSearchConnection(c APIConnection) bool {
 func webSearchEnabled(c AIConfig, provider string) bool {
 	if c.WebSearch == nil {
 		return false
+	}
+	if c.WebSearch.Provider == "native" {
+		return (provider == "codex" || provider == "claude") && piConnected(c, provider) || isACPAgent(provider) && acpAvailable()
 	}
 	return validAgent(provider) && validSearchConnection(searchAPIConnection(c))
 }
