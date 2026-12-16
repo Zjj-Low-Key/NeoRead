@@ -606,13 +606,9 @@ func streamPiChat(ctx context.Context, c APIConnection, req completionRequest, i
 		}
 
 		if isWebTool(name) {
-			raw, err := in.Chat.callWebTool(ctx, in.Chat.WebAPI, name, args)
+			raw, err := in.Chat.runChatWebTool(ctx, name, args)
 			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, context.Canceled) || errorKind(err) == ErrorSave {
-					return nil, err
-				}
-				slog.WarnContext(ctx, "web.tool.failed", "requestId", requestID(ctx), "errorCode", errorKind(err))
-				raw = json.RawMessage(`{"error":"web_tool_failed","message":"Web tool failed. Try another approach or answer with available evidence, and disclose gaps."}`)
+				return nil, err
 			}
 			return []any{map[string]string{"type": "text", "text": string(raw)}}, nil
 		}
@@ -626,31 +622,9 @@ func streamPiChat(ctx context.Context, c APIConnection, req completionRequest, i
 		if a == nil {
 			return []any{map[string]string{"type": "text", "text": `{"error":"tool_unavailable","message":"Document tools are unavailable in this session."}`}}, nil
 		}
-		v := ToolActivity{ID: id(), Kind: "tool", Tool: name, Title: "读取文档", Target: name, Status: "running"}
-		if err := in.Chat.recordTool(v); err != nil {
-			return nil, err
-		}
-		raw, err := a.call(ctx, name, args)
-		v.Target = ""
-		v.Status = "completed"
+		raw, err := in.Chat.runChatDocumentTool(ctx, name, args)
 		if err != nil {
-			v.Detail = "文档工具暂未取得结果"
-			v.Status = "failed"
-		}
-		if ctx.Err() != nil {
-			v.Status = "cancelled"
-		}
-		if e := in.Chat.recordTool(v); e != nil {
-			return nil, e
-		}
-
-		if errors.Is(err, errDocumentReadingBudget) {
-			raw = json.RawMessage(`{"shouldFinish":true,"message":"Prioritize essential evidence and complete the answer promptly; state gaps."}`)
-		} else if err != nil {
-			raw, err = a.toolFailure(ctx, err)
-			if err != nil {
-				return nil, err
-			}
+			return nil, err
 		}
 		content := []any{map[string]string{"type": "text", "text": string(raw)}}
 		for _, page := range resultPageImages(raw) {

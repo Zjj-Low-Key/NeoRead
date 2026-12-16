@@ -1,4 +1,8 @@
 {
+  "0.14.18": [
+    { "title": "Antigravity 和 OMP 可读取论文正文", "body": "无需手动选中文字即可核对当前页。精读或询问全文时会读取已解析的原文，长文可分段续读，引用可跳回原文。" },
+    { "title": "恢复 ACP 问答的联网搜索", "body": "在设置中选择联网搜索服务后，Antigravity 和 OMP 可以通过 NeoRead 搜索网页、读取来源。未启用搜索时仍可离线检索论文正文。" }
+  ],
   "0.14.17": [
     { "title": "从正式论文链接补全信息", "body": "识别 ICLR、NeurIPS、CVF、PMLR 和 ACL 的论文链接，核对官网记录后补全作者、出处、日期和摘要等信息。已导入的论文可直接在详情中重新查找，无需重新导入。" },
     { "title": "改进标题匹配与联网查找", "body": "支持 ViTs 与 Vision Transformers 等标题写法，增加 Crossref、OpenAlex 和 DBLP 标题检索。启用 Agent 联网搜索后，可从实际打开的会议论文页或 DOI 记录补全信息。" }

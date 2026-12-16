@@ -116,7 +116,7 @@ func (s *Server) streamChat(ctx context.Context, cancel context.CancelFunc, w ht
 		return
 	}
 	contextWarning := ""
-	if in.Chat != nil && (!isACPAgent(config.Primary) || len(in.images()) > 0) && (len(in.images()) == 0 || in.Chat.SessionID != "") {
+	if in.Chat != nil && (len(in.images()) == 0 || in.Chat.SessionID != "") {
 		d, docErr := s.Store.Document(documentID)
 		if docErr == nil {
 			if _, fileErr := os.Stat(s.Store.File(d)); fileErr == nil {
@@ -153,7 +153,11 @@ func (s *Server) streamChat(ctx context.Context, cancel context.CancelFunc, w ht
 		}
 	}
 	if in.Chat != nil && in.Chat.Agent == nil {
-		in.Prompt = in.Chat.legacyPrompt() + readingLocationPrompt(in.Chat.ReadingLocation) + contextWarning
+		instructions := chatInstructions
+		if isACPAgent(config.Primary) && in.Chat.WebSearch {
+			instructions = ""
+		}
+		in.Prompt = in.Chat.legacyPromptWithInstructions(instructions) + readingLocationPrompt(in.Chat.ReadingLocation) + contextWarning
 	}
 	service := s.generationService(config)
 

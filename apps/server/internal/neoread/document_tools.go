@@ -253,6 +253,9 @@ func (a *documentAgent) call(ctx context.Context, tool string, args json.RawMess
 		if q.Limit == 0 {
 			q.Limit = len(a.corpus.Passages)
 		}
+		if isACPAgent(a.provider) {
+			q.Limit = min(q.Limit, 30)
+		}
 		query := strings.TrimSpace(q.Query)
 		if err := activity("正在检索“" + documentActivityLabel(query) + "” · 查找相关原文"); err != nil {
 			return nil, err
@@ -325,8 +328,23 @@ func (a *documentAgent) call(ctx context.Context, tool string, args json.RawMess
 		result["requestedPassages"] = len(indices)
 
 		start, returned := index, index+1
+		acp := isACPAgent(a.provider)
+		chunkTokens := 0
 		for _, i := range indices {
 			ev := a.passageEvidence(i)
+			var item any
+			if acp {
+				// ACP receives plain text. Keep integrity hashes in local evidence,
+				// not in the model window, and resume long ranges at the first unread block.
+				chunkTokens += estimateDocumentTokens(ev.Text) + 40
+				if len(items) > 0 && q.Block == "" && chunkTokens > max(1024, a.sourceTokenLimit()) {
+					result["truncated"], result["cursor"] = true, ev.BlockID
+					break
+				}
+				item = map[string]any{"sourceId": ev.SourceID, "location": compactDocumentLocation(ev.Location), "text": ev.Text}
+			} else {
+				item = modelDocumentEvidence(ev)
+			}
 			exists := false
 			for _, old := range a.Evidence {
 				if old.SourceID == ev.SourceID {
@@ -334,10 +352,10 @@ func (a *documentAgent) call(ctx context.Context, tool string, args json.RawMess
 					break
 				}
 			}
-			candidate := append(items, modelDocumentEvidence(ev))
+			candidate := append(items, item)
 			if !exists {
 				a.bytes += len(ev.Text)
-				a.evidenceTokens += estimateDocumentTokens(jsonText(modelDocumentEvidence(ev)))
+				a.evidenceTokens += estimateDocumentTokens(jsonText(item))
 				a.Evidence = append(a.Evidence, ev)
 			}
 			if a.run != nil && !a.turnRead[ev.SourceID] {

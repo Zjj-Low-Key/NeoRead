@@ -44,7 +44,7 @@ func (s *Server) agentModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if isACPAgent(provider) {
 		models := []AgentModel{}
-		err := runACP(ctx, provider, struct{}{}, func(event acpResponse) error {
+		err := runACP(ctx, provider, acpRequest{}, func(event acpResponse) error {
 			if event.Models != nil {
 				models = event.Models
 			}

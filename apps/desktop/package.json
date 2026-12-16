@@ -2,7 +2,7 @@
   "name": "@neoread/desktop",
   "productName": "NeoRead",
   "neoreadWorkspace": false,
-  "version": "0.14.17",
+  "version": "0.14.18",
   "private": true,
   "type": "module",
   "main": "dist/entry.cjs",
