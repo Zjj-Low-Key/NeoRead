@@ -19,7 +19,7 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 	var b strings.Builder
 	instructions := in.SystemPrompt
 	if c.Agent != nil {
-		instructions = apiDocumentInstructions(true, false)
+		instructions = documentReadingRules + "\n文字工具：get_outline、search_document、read_passage。"
 	} else if instructions == "" {
 		instructions = chatInstructions
 	}
@@ -79,6 +79,8 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 	selector := readingLocationSelector(c.ReadingLocation)
 	if acpFullReading.MatchString(c.Question) {
 		selector = json.RawMessage(`{"full":true}`)
+	} else if len(in.images()) > 0 {
+		selector = nil // The selected figure may not be on the currently visible page.
 	}
 	if len(selector) > 0 {
 		raw, err := c.runChatDocumentTool(ctx, "read_passage", selector)
@@ -97,6 +99,9 @@ func (c *chatInput) acpTool(ctx context.Context, name string, args json.RawMessa
 		return c.runChatWebTool(ctx, name, args)
 	}
 	if c.Agent != nil {
+		if name == "read_pdf_pages" && c.Agent.canViewPages {
+			return c.runChatDocumentTool(ctx, name, args)
+		}
 		for _, tool := range documentTextToolDefinitions {
 			if name == tool.Name {
 				return c.runChatDocumentTool(ctx, name, args)

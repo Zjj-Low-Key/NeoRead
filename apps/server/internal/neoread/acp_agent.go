@@ -18,15 +18,19 @@ func acpAvailable() bool {
 }
 
 type acpRequest struct {
-	Prompt       string `json:"prompt,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Thought      string `json:"thought,omitempty"`
-	Interactive  bool   `json:"interactive,omitempty"`
-	NativeSearch bool   `json:"nativeSearch,omitempty"`
-	chat         *chatInput
+	Prompt           string   `json:"prompt,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	Thought          string   `json:"thought,omitempty"`
+	Interactive      bool     `json:"interactive,omitempty"`
+	NativeSearch     bool     `json:"nativeSearch,omitempty"`
+	Images           [][]byte `json:"images,omitempty"`
+	PageInstructions string   `json:"pageInstructions,omitempty"`
+	chat             *chatInput
 }
 
 type acpResponse struct {
+	CheckVision   *acpVisionModel    `json:"checkVision"`
+	VisionAnswer  *string            `json:"visionAnswer"`
 	NativeWeb     *nativeWebActivity `json:"nativeWeb"`
 	Models        []AgentModel       `json:"models"`
 	Tool          string             `json:"tool"`
@@ -70,6 +74,7 @@ func runACP(ctx context.Context, provider string, input acpRequest, onEvent func
 		_ = stdin.Close()
 	}
 	rounds := 0
+	var vision acpVisionGate
 	scan := bufio.NewScanner(pipe)
 	scan.Buffer(make([]byte, 16*1024), 8<<20)
 	for scan.Scan() {
@@ -84,6 +89,12 @@ func runACP(ctx context.Context, provider string, input acpRequest, onEvent func
 			}
 			err = generationError(kind, event.Error)
 			break
+		}
+		if event.CheckVision != nil || event.VisionAnswer != nil {
+			if err = vision.check(input, provider, event, writer); err != nil {
+				break
+			}
+			continue
 		}
 		if event.NativeWeb != nil {
 			if err = input.chat.recordNativeWeb(event.NativeWeb); err != nil {
@@ -102,7 +113,12 @@ func runACP(ctx context.Context, provider string, input acpRequest, onEvent func
 			if err != nil {
 				break
 			}
-			if err = writer.Encode(result); err != nil {
+			if event.Tool == "read_pdf_pages" && input.PageInstructions != "" && input.chat.Agent.canViewPages {
+				err = sendACPPages(writer, input.chat.Agent, result)
+			} else {
+				err = writer.Encode(result)
+			}
+			if err != nil {
 				break
 			}
 			continue
@@ -134,13 +150,25 @@ type acpAdapter struct{ provider, model, thought string }
 
 func (a acpAdapter) Stream(ctx context.Context, request GenerateRequest, emit func(ProviderEvent) error) (GenerateResult, error) {
 	in := request.Input
-	input := acpRequest{Model: a.model, Thought: a.thought, Prompt: in.SystemPrompt + "\n\n" + in.Prompt}
+	input := acpRequest{Model: a.model, Thought: a.thought, Prompt: in.SystemPrompt + "\n\n" + in.Prompt, Images: in.images(), chat: in.Chat}
+	input.Interactive = len(input.Images) > 0
 	if chat := in.Chat; chat != nil && (chat.Agent != nil || chat.WebSearch) {
 		prompt, err := a.readingPrompt(ctx, in)
 		if err != nil {
 			return GenerateResult{}, err
 		}
-		input.Prompt, input.Interactive, input.chat = prompt, true, chat
+		input.Prompt, input.Interactive = prompt, true
+		if chat.Agent != nil {
+			d, err := chat.server.Store.Document(chat.DocumentID)
+			if err != nil {
+				return GenerateResult{}, err
+			}
+			if d.Type == "pdf" {
+				input.PageInstructions = pageReadingInstructions + `
+读取原图示例：NEOREAD_TOOL {"name":"read_pdf_pages","arguments":{"pages":[1,2]}}
+pages 是从 1 开始的 PDF 页码，不是图号。按需每次取 1–3 页，若 remainingPages 非空则按需续读。图片与 pageImages 顺序一致，引用时用实际返回的 [S编号]。历史文字不能代替看图。`
+			}
+		}
 		input.NativeSearch = chat.WebSearch && chat.WebAPI.Protocol == "native"
 	}
 	var text strings.Builder

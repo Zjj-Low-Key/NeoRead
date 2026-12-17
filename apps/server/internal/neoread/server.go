@@ -36,6 +36,7 @@ type Server struct {
 	chatReservations       map[string]bool
 	chatMu                 sync.Mutex
 	chatRuns               map[string]*chatRun
+	acpVision              sync.Map // Successful pixel probes, keyed by CLI and selected model.
 	Diagnostics            *diagnostics.Store
 	connectorMu            sync.Mutex
 	connectorAvailable     bool

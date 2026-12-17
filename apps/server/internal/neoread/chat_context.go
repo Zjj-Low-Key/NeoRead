@@ -54,6 +54,7 @@ type chatInput struct {
 	Summary                string
 	CurrentText            string
 	Agent                  *documentAgent
+	acpVisionRequested     bool
 
 	DocumentID, Title, Question string
 	// Populated only for the legacy text/image adapters.

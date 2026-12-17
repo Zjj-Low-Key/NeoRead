@@ -245,6 +245,17 @@ func (c *chatInput) runChatDocumentTool(ctx context.Context, name string, args j
 	}
 	raw, err := c.Agent.call(ctx, name, args)
 	v.Target, v.Status = "", "completed"
+	if name == "read_pdf_pages" && err == nil {
+		var labels []string
+		for _, image := range resultPageImages(raw) {
+			labels = append(labels, strconv.Itoa(image.Page))
+		}
+		if len(labels) == 0 {
+			v.Status, v.Target = "failed", "未取得页面图像"
+		} else {
+			v.Target = "第 " + strings.Join(labels, "、") + " 页原图"
+		}
+	}
 	if err != nil {
 		v.Detail, v.Status = "文档工具暂未取得结果", "failed"
 	}

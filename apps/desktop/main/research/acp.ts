@@ -105,6 +105,8 @@ class ACP {
   private receive?: (params: unknown) => void;
   private buffer = "";
   private label: string;
+  private imageInput = false;
+  private version = "";
 
   constructor(agent: ResearchACPAgent, path: string, private cwd: string, private signal: AbortSignal, private web?: ((event: WebEvent) => void) | false) {
     this.label = researchAgents[agent];
@@ -185,9 +187,13 @@ class ACP {
   async initialize(signIn: boolean) {
     const info = await this.request<{
       protocolVersion: number;
+      agentCapabilities?: { promptCapabilities?: { image?: boolean } };
+      agentInfo?: { version?: string };
       authMethods?: { id: string; type?: string }[];
     }>("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "neoread", version: "1" } });
     if (info?.protocolVersion !== 1) throw new Error(`${this.label} 不支持 ACP 协议版本 1。`);
+    this.imageInput = info.agentCapabilities?.promptCapabilities?.image === true;
+    this.version = info.agentInfo?.version ?? "";
     if (signIn) {
       const method = info.authMethods?.find(m => m.id === "oauth-personal" && (m.type === undefined || m.type === "agent"));
       if (!method) throw new ResearchAgentError("login", "请在终端运行 agy 登录，完成后返回 NeoRead 重新检测。");
@@ -228,10 +234,11 @@ class ACP {
     }
     if (!warning && selection.model && selectors.model?.current !== selection.model) warning = unavailableOption(this.label, "model");
     const configuration: ACPConfiguration = { ...selectors, selection, warning };
-    return { id: sessionId, configuration };
+    return { id: sessionId, configuration, imageInput: this.imageInput, version: this.version };
   }
 
-  async prompt(sessionId: string, text: string, onText?: (text: string) => void) {
+  async prompt(sessionId: string, text: string, onText?: (text: string) => void, images: string[] = []) {
+    if (images.length && !this.imageInput) throw new Error(`${this.label} 的 ACP 连接未提供图片输入能力。`);
     const chunks: string[] = [];
     let size = 0;
     const searches = new Map<string, string>();
@@ -258,7 +265,10 @@ class ACP {
       else { this.fail(new Error(`${this.label} 的日报输出超出大小限制。`)); this.child.kill(); }
     };
     try {
-      const result = await this.request<{ stopReason: string }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+      const result = await this.request<{ stopReason: string }>("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text }, ...images.map(data => ({ type: "image", mimeType: "image/png", data }))],
+      });
       if (result?.stopReason === "max_tokens") throw new Error(`${this.label} 输出被模型长度限制截断，未发布此期。`);
       if (result?.stopReason !== "end_turn" || !chunks.length) throw new Error(`${this.label} 未完成此次导读，未发布此期。`);
       const answer = chunks.join("");

@@ -79,6 +79,13 @@ type generationConnection struct {
 	VerifiedText, VerifiedVision bool
 	Incremental                  bool
 }
+
+// ACP verifies the selected model in the live session, before sending any pixels.
+func (c generationConnection) accepts(vision bool) bool {
+	_, acp := c.Adapter.(acpAdapter)
+	return c.VerifiedText && (!vision || c.VerifiedVision || acp)
+}
+
 type GenerationService struct {
 	translationInstructions string
 	timeout                 time.Duration // Zero uses the standard generation timeout.
@@ -266,7 +273,7 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	}
 	var result GenerateResult
 	err := generationError(ErrorCapability, "主 Agent 尚未通过所需能力测试")
-	if primary.VerifiedText && (!vision || primary.VerifiedVision) {
+	if primary.accepts(vision) {
 		result, err = g.attempt(ctx, g.primary, in, send)
 	}
 	if err == nil {
@@ -279,6 +286,9 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 		return AIResult{}, err
 	}
 	if adapter, ok := primary.Adapter.(piProviderAdapter); ok && adapter.config.piConnections[g.primary].pi != nil {
+		return AIResult{}, err
+	}
+	if isACPAgent(g.primary) && (vision || in.Chat != nil && in.Chat.acpVisionRequested) {
 		return AIResult{}, err
 	}
 	if visible || in.Chat != nil && in.Chat.WebSearch {
@@ -305,7 +315,7 @@ func (g *GenerationService) ValidateInput(in AIInput, interactive bool) error {
 	}
 	vision := len(in.images()) > 0
 	p := g.connections[g.primary]
-	if p.VerifiedText && (!vision || p.VerifiedVision) {
+	if p.accepts(vision) {
 		return nil
 	}
 	if g.fixedProvider {

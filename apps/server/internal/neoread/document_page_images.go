@@ -174,6 +174,10 @@ func (a *documentAgent) readPDFPages(ctx context.Context, args json.RawMessage) 
 		}
 	}
 	count := len(pages)
+	// Bound a single base64 ACP message, not the pages a reader can inspect.
+	if isACPAgent(a.provider) {
+		count = min(count, 3)
+	}
 	if a.activity != nil {
 		labels := []string{}
 		for _, p := range pages[:count] {

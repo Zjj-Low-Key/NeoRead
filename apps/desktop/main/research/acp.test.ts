@@ -94,6 +94,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       expect(stream).toEqual([]);
       expect(legacy.configuration.thought).toBeUndefined();
       await expect(agent.prompt(legacy.id, "Daily draft")).resolves.toBe("old-high:combined");
+      await expect(agent.prompt(legacy.id, "Inspect", undefined, ["aW1hZ2U="])).rejects.toThrow("未提供图片输入能力");
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
