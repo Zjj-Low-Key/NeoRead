@@ -63,6 +63,7 @@ import {
 import { toast } from "sonner";
 import { LibraryIcon, libraryModes } from "../LibraryModeSwitcher";
 import { ModelSelector } from "../ModelSelector";
+import { isResearchACPAgent } from "../../../../packages/neoread-core/src/research-daily";
 import { WorkbenchLogo } from "../LibraryWorkbenchButton";
 import {
   libraryMode,
@@ -225,7 +226,8 @@ export function LiveWorkbench({
   const libraries = useMemo(() => [library], [library]);
   const aiConfig = useReaderStore((s) => s.aiConfig);
   const aiModelSaving = useReaderStore((s) => s.aiModelSaving);
-  const provider = aiConfig?.primary ?? "";
+  const documentOnly = isResearchACPAgent(aiConfig?.primary);
+  const provider = documentOnly ? "" : aiConfig?.primary ?? "";
   const [view, setView] = useState<View>(() =>
     initialSessionId ? { kind: "thread", id: initialSessionId } : newTask,
   );
@@ -449,7 +451,7 @@ export function LiveWorkbench({
     }
     automationDraftOrigin.current = view;
     setView({ kind: "schedules", creating: true });
-    const defaults = automationDefaults(aiConfig);
+    const defaults = automationDefaults(documentOnly ? undefined : aiConfig);
     if (!fromConversation) {
       setNewAutomation(defaults);
       return;
@@ -853,6 +855,11 @@ export function LiveWorkbench({
       layout={composerLayoutId ? "position" : false}
       transition={{ type: "spring", duration: 0.4, bounce: 0.12 }}
     >
+    {documentOnly && (
+      <p role="status" className="mb-2 text-sm text-muted-foreground">
+        {t("当前 ACP 模型只支持单篇阅读。请在下方切换到支持文库工具的问答模型。")}
+      </p>
+    )}
     <WorkbenchComposer
       modelOutside={home}
       suggestions={home ? suggestions(library) : undefined}
@@ -1293,7 +1300,7 @@ export function LiveWorkbench({
             <DialogTitle>{t("工作台指南")}</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            {t("工作台指南还在编写中。")}
+            {t("在新任务中选择资料范围，添加要比较的文档，再输入问题。可从对话创建自动化任务，或在产出中查看和编辑报告。")}
           </p>
         </DialogContent>
       </Dialog>

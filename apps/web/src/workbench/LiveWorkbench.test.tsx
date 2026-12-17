@@ -407,6 +407,24 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
   return { root, transcript, host, button, click, clickMenuItem, openArtifacts, typeInput, activeDraftRow, composerInput, typeMessage, enter, send, review, approval, openSettings, openAbout, catalog, initialDraft, revisedDraft, finishSave, finishRevision, confirmInstruction, sessionId, mount };
 }
 
+it("keeps a cross-paper draft until the reader selects a library-capable model", async () => {
+  const { host, mount, typeMessage, composerInput, enter, catalog } = workbenchScenario("create");
+  await mount();
+  const config = useReaderStore.getState().aiConfig!;
+  const send = () => host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!;
+  await typeMessage("对比这两篇论文的评测方法");
+  for (const primary of ["antigravity", "omp"]) {
+    await act(async () => useReaderStore.setState({ aiConfig: { ...config, primary } }));
+    expect(host.textContent).toContain("当前 ACP 模型只支持单篇阅读");
+    expect(send().disabled).toBe(true);
+    await enter();
+    expect(catalog).toHaveLength(0);
+  }
+  await act(async () => useReaderStore.setState({ aiConfig: config }));
+  expect(composerInput().value).toBe("对比这两篇论文的评测方法");
+  expect(send().disabled).toBe(false);
+});
+
 it("acknowledges only visible saved turns after sidebar scroll and a historical task jump", async () => {
   const { root, host, sessionId, transcript, catalog, click, send } =
     workbenchScenario("activity");

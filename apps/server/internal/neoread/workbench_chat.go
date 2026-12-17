@@ -57,6 +57,9 @@ func (s *Server) validateChatAdmission(ctx context.Context, config AIConfig, sea
 	}
 	var err error
 	if strict {
+		if isACPAgent(provider) {
+			return false, generationError(ErrorCapability, "当前 ACP 模型不支持工作台文库工具，请切换问答模型")
+		}
 		if !primaryCapable(config, taskChat) {
 			err = generationError(ErrorCapability, "此任务选择的模型不可用，请检查连接与能力检测")
 		}

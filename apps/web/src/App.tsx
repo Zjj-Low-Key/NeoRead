@@ -665,7 +665,7 @@ export function App() {
             setCommand(true);
           }}
         />
-        <WorkbenchActivityProvider enabled={false}>
+        <WorkbenchActivityProvider enabled={!loading}>
           <ReadingWorkspaces
             theme={resolvedTheme}
             jobs={jobs}
@@ -674,6 +674,13 @@ export function App() {
             onAbout={() => setAbout(true)}
             onQuickFind={() => setCommand(true)}
             composerStore={composerStore}
+          />
+          <WorkbenchQuickChat
+            visible={libraryActive && !researchView}
+            composerStore={composerStore}
+            onSettings={() => setSettings(true)}
+            onAbout={() => setAbout(true)}
+            onQuickFind={() => setCommand(true)}
           />
           <Dialog open={command} onOpenChange={setCommand}>
             <DialogContent>
@@ -715,6 +722,11 @@ export function App() {
                     </span>
                   </Button>
                 ))}
+                <WorkbenchSessionResults
+                  open={command}
+                  query={commandQuery}
+                  onOpen={() => setCommand(false)}
+                />
                 {settingsResults.length > 0 && (
                   <p className="pt-2 text-xs text-muted-foreground">
                     {t("设置")}
@@ -820,6 +832,14 @@ export function App() {
                 }
               />
               <div className="sidebar-bottom">
+                <Button
+                  className="sidebar-rail-button mb-2 h-10 w-full gap-2 rounded-full"
+                  title={nav ? undefined : t("工作台")}
+                  onClick={() => openWorkbench()}
+                >
+                  <Hammer className="size-4" />
+                  <span className="nav-label">{t("工作台")}</span>
+                </Button>
                 <Button
                   data-tour="import"
                   className="sidebar-rail-button mb-2 h-10 w-full gap-2 rounded-full"
@@ -1058,6 +1078,7 @@ export function App() {
                       )}
                     </div>
                   </div>
+                  {bookView !== "trash" && <LibraryWorkbenchButton />}
                   <DetailSheet
                     open={!!detail}
                     onClose={() => setDetailId(null)}

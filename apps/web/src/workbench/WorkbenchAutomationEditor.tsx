@@ -24,6 +24,7 @@ import {
   ToggleGroupItem,
 } from "@neoread/ui/components/toggle-group";
 import { providerLabel } from "../ProviderIdentity";
+import { isResearchACPAgent } from "../../../../packages/neoread-core/src/research-daily";
 import { WorkbenchScopePicker } from "./WorkbenchComposer";
 import { DeliveryError } from "./WorkbenchArtifacts";
 import { WorkbenchSelect } from "./WorkbenchSelect";
@@ -135,10 +136,10 @@ export function WorkbenchAutomationEditor({
     !!workspaceId && !workspaces.some((item) => item.id === workspaceId);
   if (unavailableWorkspace)
     workspaceOptions.unshift([workspaceId, t("所选工作区不可用")]);
-  const providers = Object.entries(config?.capabilities ?? {})
-    .filter(([, capability]) => capability.text)
-    .map(([id]) => id);
-  if (config?.primary && !providers.includes(config.primary))
+  const providers = [...new Set(Object.entries(config?.capabilities ?? {})
+    .filter(([id, capability]) => capability.text && !isResearchACPAgent(id))
+    .map(([id]) => id.startsWith("api:") ? "api" : id))];
+  if (config?.primary && !isResearchACPAgent(config.primary) && !providers.includes(config.primary))
     providers.unshift(config.primary);
   if (provider && !providers.includes(provider)) providers.unshift(provider);
   const providerOptions: [string, string][] = providers.map((id) => [

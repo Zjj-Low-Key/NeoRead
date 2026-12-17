@@ -160,6 +160,8 @@ func main() {
 	}
 	context.AfterFunc(runContext, runtimeenv.Default.Stop)
 	server.StartPiWorker(runContext)
+	stopAutomations := server.StartWorkbenchAutomations(runContext)
+	defer stopAutomations()
 	stopProcessing := server.StartProcessingAsync(runContext)
 	defer func() { cancelRun(); runtimeenv.Default.Stop(); stopProcessing() }()
 	if !*connector {
@@ -193,10 +195,7 @@ func main() {
 	} else {
 		defer removeDiscovery()
 	}
-	reader := http.NewServeMux()
-	reader.Handle("/api/workbench/", http.NotFoundHandler())
-	reader.Handle("/", server.Handler())
-	serveLocal(runContext, cancelRun, listener, reader, token, *shutdownOnStdin)
+	serveLocal(runContext, cancelRun, listener, server.Handler(), token, *shutdownOnStdin)
 }
 
 func serveLocal(runContext context.Context, cancelRun context.CancelFunc, listener net.Listener, handler http.Handler, token string, shutdownOnStdin bool) {

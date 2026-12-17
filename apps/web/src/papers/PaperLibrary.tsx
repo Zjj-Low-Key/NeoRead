@@ -1128,6 +1128,7 @@ export function PaperLibrary({
               emptyState
             )}
           </section>
+          <LibraryWorkbenchButton />
           {picking && (
             <DocumentBatchBar
               className="paper-batch-bar"
