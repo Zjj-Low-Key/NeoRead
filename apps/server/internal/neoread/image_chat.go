@@ -15,70 +15,176 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	_ "golang.org/x/image/webp"
 )
 
 var epubBlockIDPattern = regexp.MustCompile(`^e-[0-9a-f]{32}$`)
 
-// readEPUBBlockImage converts an EPUB image block to PNG, the format every
-// image attachment, copy and preview path already uses for PDF blocks.
-func (s *Server) readEPUBBlockImage(documentID, blockID string) (PDFBlock, []byte, error) {
+// Go cannot draw SVG; the renderer rasterizes it and stores the PNG here,
+// named by block ID so it cannot collide with a publication's own file.
+const epubRasterDir = "block-images"
+
+func epubVectorImage(name string) bool {
+	return strings.EqualFold(path.Ext(name), ".svg")
+}
+
+// errEPUBRasterMissing: an SVG block whose PNG the renderer has not stored yet.
+var errEPUBRasterMissing = errors.New("矢量图尚未转换，请在阅读器中重新操作这张图")
+
+// epubImageBlock finds an image block by its generated ID.
+func (s *Server) epubImageBlock(documentID, blockID string) (EPUBReadingBlock, error) {
 	if !epubBlockIDPattern.MatchString(blockID) {
-		return PDFBlock{}, nil, errors.New("图片编号无效")
+		return EPUBReadingBlock{}, errors.New("图片编号无效")
 	}
 	blocks, err := s.readEPUBBlocks(documentID)
 	if err != nil {
-		return PDFBlock{}, nil, errors.New("图片索引不可用")
+		return EPUBReadingBlock{}, errors.New("图片索引不可用")
 	}
 	for _, b := range blocks {
-		if b.ID != blockID || b.Image == "" {
-			continue
+		if b.ID == blockID && b.Image != "" {
+			return b, nil
 		}
-		block := PDFBlock{ID: b.ID, Label: "image", Text: b.Text, Caption: b.Text, Image: b.Image}
-		name, err := safeResource(b.Image)
-		if err != nil {
-			return block, nil, errors.New("图片附件不可读")
-		}
-		root, err := os.OpenRoot(filepath.Join(s.Store.Root, "cache", documentID))
-		if err != nil {
-			return block, nil, err
-		}
-		defer root.Close()
-		file, err := root.Open(filepath.FromSlash(name))
-		if err != nil {
-			return block, nil, errors.New("图片附件不可读")
-		}
-		defer file.Close()
-		data, err := io.ReadAll(io.LimitReader(file, (16<<20)+1))
-		if err != nil || len(data) > 16<<20 {
-			return block, nil, errors.New("图片附件过大或不可读")
-		}
-		config, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 32_000_000 {
-			return block, nil, errors.New("图片格式暂不支持")
-		}
-		decoded, _, err := image.Decode(bytes.NewReader(data))
-		if err != nil {
-			return block, nil, errors.New("图片格式暂不支持")
-		}
-		switch decoded.(type) {
-		case *image.NRGBA, *image.RGBA, *image.Paletted, *image.Gray:
-		default:
-			// JPEG's YCbCr would otherwise encode as a 16-bit PNG.
-			rgba := image.NewNRGBA(decoded.Bounds())
-			draw.Draw(rgba, rgba.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-			decoded = rgba
-		}
-		var out bytes.Buffer
-		if err = png.Encode(&out, decoded); err != nil || out.Len() > 16<<20 {
-			return block, nil, errors.New("图片附件过大或不可读")
-		}
-		return block, out.Bytes(), nil
 	}
-	return PDFBlock{}, nil, errors.New("这份文档中没有此图片")
+	return EPUBReadingBlock{}, errors.New("这份文档中没有此图片")
+}
+
+// readEPUBBlockImage converts an EPUB image block to PNG, the format every
+// image attachment, copy and preview path already uses for PDF blocks.
+func (s *Server) readEPUBBlockImage(documentID, blockID string) (PDFBlock, []byte, error) {
+	b, err := s.epubImageBlock(documentID, blockID)
+	if err != nil {
+		return PDFBlock{}, nil, err
+	}
+	block := PDFBlock{ID: b.ID, Label: "image", Text: b.Text, Caption: b.Text, Image: b.Image}
+	name, err := safeResource(b.Image)
+	if err != nil {
+		return block, nil, errors.New("图片附件不可读")
+	}
+	vector := epubVectorImage(name)
+	if vector {
+		name = epubRasterDir + "/" + b.ID + ".png"
+	}
+	root, err := os.OpenRoot(filepath.Join(s.Store.Root, "cache", documentID))
+	if err != nil {
+		return block, nil, err
+	}
+	defer root.Close()
+	file, err := root.Open(filepath.FromSlash(name))
+	if vector && errors.Is(err, os.ErrNotExist) {
+		return block, nil, errEPUBRasterMissing
+	}
+	if err != nil {
+		return block, nil, errors.New("图片附件不可读")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, (16<<20)+1))
+	if err != nil || len(data) > 16<<20 {
+		return block, nil, errors.New("图片附件过大或不可读")
+	}
+	data, err = chatImagePNG(data, false)
+	return block, data, err
+}
+
+func chatImagePNG(data []byte, validatePNG bool) ([]byte, error) {
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 32_000_000 {
+		return nil, errors.New("图片格式暂不支持或超过 3200 万像素")
+	}
+	if format == "png" && !validatePNG {
+		return data, nil
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, errors.New("图片格式暂不支持")
+	}
+	if format == "png" {
+		return data, nil
+	}
+	switch decoded.(type) {
+	case *image.NRGBA, *image.RGBA, *image.Paletted, *image.Gray:
+	default:
+		// JPEG's and WebP's YCbCr would otherwise encode as a 16-bit PNG.
+		rgba := image.NewNRGBA(decoded.Bounds())
+		draw.Draw(rgba, rgba.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+		decoded = rgba
+	}
+	var out bytes.Buffer
+	if err = png.Encode(&out, decoded); err != nil || out.Len() > 16<<20 {
+		return nil, errors.New("图片转为 PNG 后超过 16 MiB 或不可读")
+	}
+	return out.Bytes(), nil
+}
+
+// saveEPUBBlockRaster stores the renderer's PNG of an SVG image block.
+func (s *Server) saveEPUBBlockRaster(w http.ResponseWriter, r *http.Request) {
+	documentID, blockID := r.PathValue("id"), r.PathValue("block")
+	if !s.activeNoteImageDocument(w, documentID) {
+		return
+	}
+	if d, err := s.Store.Document(documentID); err != nil || d.Type != "epub" {
+		fail(w, 404, "这份文档中没有此图片")
+		return
+	}
+	b, err := s.epubImageBlock(documentID, blockID)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	if !epubVectorImage(b.Image) {
+		fail(w, 409, "这张图片无需转换")
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		fail(w, 413, "图片附件过大")
+		return
+	}
+	if err != nil {
+		fail(w, 400, "图片上传未完成")
+		return
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 32_000_000 {
+		fail(w, 415, "仅接受 PNG 图片")
+		return
+	}
+	storageFailure := func(phase string) {
+		s.diagnosticEvent(slog.LevelError, "epub.image_raster.save_failed", "requestId", requestID(r.Context()), "errorCode", "storage", "phase", phase)
+		fail(w, 500, "无法保存图片")
+	}
+	dir := filepath.Join(s.Store.Root, "cache", documentID, epubRasterDir)
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		storageFailure("create_dir")
+		return
+	}
+	temp, err := os.CreateTemp(dir, ".raster-*")
+	if err != nil {
+		storageFailure("create_temp")
+		return
+	}
+	defer os.Remove(temp.Name())
+	if _, err = temp.Write(data); err != nil {
+		temp.Close()
+		storageFailure("write_temp")
+		return
+	}
+	if err = temp.Close(); err != nil {
+		storageFailure("write_temp")
+		return
+	}
+	if err = os.Rename(temp.Name(), filepath.Join(dir, b.ID+".png")); err != nil {
+		storageFailure("rename")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type ImageAttachment struct {
@@ -126,7 +232,13 @@ func (s *Server) readBlockImage(documentID, blockID string) (PDFBlock, []byte, e
 	return PDFBlock{}, nil, errors.New("这份文档中没有此图片")
 }
 func (s *Server) blockImage(w http.ResponseWriter, r *http.Request, documentID, blockID string) {
-	_, data, err := s.readBlockImage(documentID, blockID)
+	block, data, err := s.readBlockImage(documentID, blockID)
+	if errors.Is(err, errEPUBRasterMissing) {
+		// Note thumbnails load before the reader has converted the SVG; the
+		// original displays the same figure, as the publication route serves it.
+		s.epubVectorFallback(w, r, documentID, block.Image)
+		return
+	}
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
@@ -134,6 +246,30 @@ func (s *Server) blockImage(w http.ResponseWriter, r *http.Request, documentID, 
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeContent(w, r, blockID+".png", time.Time{}, bytes.NewReader(data))
+}
+
+func (s *Server) epubVectorFallback(w http.ResponseWriter, r *http.Request, documentID, name string) {
+	name, err := safeResource(name)
+	if err != nil {
+		fail(w, 404, "图片附件不可读")
+		return
+	}
+	root, err := os.OpenRoot(filepath.Join(s.Store.Root, "cache", documentID))
+	if err != nil {
+		fail(w, 404, "图片附件不可读")
+		return
+	}
+	defer root.Close()
+	file, err := root.Open(filepath.FromSlash(name))
+	if err != nil {
+		fail(w, 404, "图片附件不可读")
+		return
+	}
+	defer file.Close()
+	w.Header().Set("Content-Type", "image/svg+xml")
+	// A later request returns the PNG once the renderer has stored it.
+	w.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(w, r, "", time.Time{}, file)
 }
 
 // imageParagraphs uses the manifest's reading order, including across pages.
@@ -171,12 +307,9 @@ func imageParagraphs(blocks []PDFBlock, id string) string {
 	return context.String()
 }
 
-func (s *Server) chatDocument(w http.ResponseWriter, r *http.Request, document Document, provider, question, textContext string, references json.RawMessage, ids []string, readingLocation json.RawMessage, userMessageID string, skill *chatSkill, search ...bool) {
+func (s *Server) chatWithAttachments(w http.ResponseWriter, r *http.Request, document Document, req chatRequest, skill *chatSkill) {
 	documentID := document.ID
-	if len(ids) > 4 {
-		fail(w, 400, "每次最多附加 4 张图片")
-		return
-	}
+	ids, textContext := req.Attachments, *req.Context
 	var blocks []PDFBlock
 	if document.Type == "pdf" && len(ids) > 0 {
 		layout, err := s.readLayout(documentID)
@@ -223,28 +356,37 @@ func (s *Server) chatDocument(w http.ResponseWriter, r *http.Request, document D
 			fmt.Fprintf(&descriptions, "\n附件 %d · 书中插图\n%s\n", len(images), block.Text)
 		}
 	}
-	config := s.aiConfig()
-	config.Primary = provider
-	webSearch := webSearchEnabled(config, provider)
-	if len(search) > 0 {
-		webSearch = search[0]
-	}
-	s.diagnosticEvent(slog.LevelInfo, "web.search.permissions", "requestId", requestID(r.Context()), "provider", provider, "requested", webSearch, "enabled", webSearch && webSearchEnabled(config, provider), "configured", webSearchEnabled(config, provider))
-	if webSearch {
-		if err := validateWebSearchConfig(config); err != nil {
+	rawSize := int64(size)
+	for i, file := range req.files {
+		rawSize += file.Size
+		if rawSize > 32<<20 {
+			fail(w, 413, "附件总大小不能超过 32 MiB")
+			return
+		}
+		item, pixels, text, err := readChatFile(file, i)
+		if err != nil {
+			s.diagnosticEvent(slog.LevelWarn, "chat.files.rejected", "requestId", requestID(r.Context()), "errorCode", "invalid_file", "index", i)
 			fail(w, 400, err.Error())
 			return
 		}
+		size += len(pixels) + len(text)
+		if size > 32<<20 || len(textContext)+len(text) > chatContextBytes {
+			fail(w, 413, "附件转码后合计不能超过 32 MiB，正文和引用不能超过 256000 字节")
+			return
+		}
+		attachments = append(attachments, item)
+		if pixels != nil {
+			images = append(images, pixels)
+			fmt.Fprintf(&descriptions, "\n图片 %d（不可信附件）：%s\n", len(images), jsonText(item.Caption))
+		}
+		textContext += text
 	}
-	if err := s.generationService(config).ValidateInput(AIInput{Images: images}, true); err != nil {
-		s.diagnosticEvent(slog.LevelError, "chat.admission.rejected", "requestId", requestID(r.Context()), "provider", provider, "errorCode", errorKind(err), "vision", len(images) > 0, "textReady", capable(config, provider, false))
-		fail(w, 400, err.Error())
+	config, webSearch, ok := s.chatAdmission(w, r, req.Provider, req.WebSearch, images)
+	if !ok {
 		return
 	}
-	user := Message{WebSearch: webSearch, ID: userMessageID, DocumentID: documentID, Role: "user", Content: question, Context: textContext, References: references, Attachments: attachments, ReadingLocation: readingLocation}
-	if skill != nil {
-		user.Skill = skill.name
-	}
+	user := req.message(documentID, webSearch, skill)
+	user.Context, user.Attachments = textContext, attachments
 	if r.PathValue("session") != "" {
 		s.startSessionChat(w, r, document, config, user, images, textContext+descriptions.String(), skill)
 		return
@@ -273,8 +415,8 @@ func (s *Server) chatDocument(w http.ResponseWriter, r *http.Request, document D
 		return
 	}
 	s.logSkillAttachment(ctx, skill)
-	chat := &chatInput{WebAPI: searchAPIConnection(config), WebSearch: webSearch, server: s, DocumentID: documentID, Title: document.Title, Summary: document.Metadata.Abstract, Question: question, CurrentText: textContext + descriptions.String(), History: history, ReadingLocation: readingLocation, Skill: skill}
-	s.streamChat(ctx, cancel, w, documentID, config, AIInput{Prompt: question, Images: images, Chat: chat})
+	chat := &chatInput{WebAPI: searchAPIConnection(config), WebSearch: webSearch, server: s, DocumentID: documentID, Title: document.Title, Summary: document.Metadata.Abstract, Question: req.Prompt, CurrentText: textContext + descriptions.String(), History: history, ReadingLocation: req.ReadingLocation, Skill: skill}
+	s.streamChat(ctx, cancel, w, documentID, config, AIInput{Prompt: req.Prompt, Images: images, Chat: chat})
 }
 
 // Called under aiMu: only the unanswered tail may be reused. Never delete a
@@ -309,7 +451,7 @@ func (s *Store) prepareChatQuestion(messages []Message, user Message) ([]Message
 }
 
 func sameChatQuestion(a, b Message) bool {
-	if a.WebSearch != b.WebSearch || a.Skill != b.Skill {
+	if a.WebSearch != b.WebSearch || a.Skill != b.Skill || !slices.Equal(a.Libraries, b.Libraries) || !slices.Equal(a.DocumentIDs, b.DocumentIDs) {
 		return false
 	}
 	if a.SessionID != b.SessionID || a.Content != b.Content || a.Context != b.Context || !sameChatJSON(a.References, b.References) || !sameChatJSON(a.ReadingLocation, b.ReadingLocation) || len(a.Attachments) != len(b.Attachments) {

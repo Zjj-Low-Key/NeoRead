@@ -23,6 +23,7 @@ type AgentModel struct {
 	RecommendedFor  []string `json:"recommendedFor,omitempty"`
 	// API agent only: an ID the user added, and the model's own check result.
 	Custom           bool        `json:"custom,omitempty"`
+	Disabled         bool        `json:"disabled,omitempty"`
 	Capability       *Capability `json:"capability,omitempty"`
 	SupportedEfforts []string    `json:"-"`
 	DefaultEffort    string      `json:"-"`

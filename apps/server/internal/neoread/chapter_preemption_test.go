@@ -341,6 +341,13 @@ func TestChapterRequestsExtendEqualPriorityScopes(t *testing.T) {
 
 func TestPartialPDFChapterPreemptsParagraphBeforeLayout(t *testing.T) {
 	s, source, _, _ := chapterPreemptionFixture(t, false)
+	d, err := s.Store.Document("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Store.File(d), testPDF(80), 0600); err != nil {
+		t.Fatal(err)
+	}
 	m := source.(layoutManifest)
 	m.ParsedPages, m.Blocks = []int{1}, m.Blocks[:2]
 	if err := os.WriteFile(filepath.Join(s.analysisDir("doc"), "manifest.json"), []byte(jsonText(m)), 0600); err != nil {

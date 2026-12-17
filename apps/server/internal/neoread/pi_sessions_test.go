@@ -72,6 +72,21 @@ func awaitRunTest(t *testing.T, s *Server, run ChatRun) chatRunRecord {
 	t.Fatal("run did not settle")
 	return chatRunRecord{}
 }
+
+func assertAgentRunHasNoDeadline(t *testing.T, s *Server, sessionID, runID string) {
+	t.Helper()
+	s.chatMu.Lock()
+	run := s.chatRuns[sessionID]
+	s.chatMu.Unlock()
+	if run == nil || run.record.ID != runID {
+		t.Error("expected an active Agent run")
+		return
+	}
+	if deadline, ok := run.ctx.Deadline(); ok {
+		t.Errorf("Agent run imposed a deadline: %v", deadline)
+	}
+}
+
 func TestChatSessionMigrationPreservesEvidence(t *testing.T) {
 	s, _ := prepareConversationFixture(t)
 	original := Message{ID: "old-user", DocumentID: "doc", Role: "user", Content: "history", ReadingLocation: json.RawMessage(`{"type":"pdf","page":2}`), References: json.RawMessage(`[{"sourceId":"S1","contentHash":"same"}]`)}
@@ -105,6 +120,55 @@ func TestChatSessionMigrationPreservesEvidence(t *testing.T) {
 		t.Fatal("migration not idempotent", count)
 	}
 }
+func TestChatWorkspaceModeIsLocalToSessionAndClearsResume(t *testing.T) {
+	s, _ := prepareConversationFixture(t)
+	a, b := createSessionTest(t, s), createSessionTest(t, s)
+	if a.Mode != "chat" || b.Mode != "chat" {
+		t.Fatalf("new sessions should use Chat: %s, %s", a.Mode, b.Mode)
+	}
+	patch := func(p any) *httptest.ResponseRecorder {
+		return request(t, s, "PATCH", "/api/documents/doc/chat-sessions/"+a.ID, strings.NewReader(jsonText(p)))
+	}
+	if out := patch(map[string]string{"mode": "work", "workDirectory": "relative"}); out.Code != 400 {
+		t.Fatal(out.Code, out.Body.String())
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := chatRunRecord{ChatRun: ChatRun{ID: "old-run", SessionID: a.ID, Status: "failed"}, Checkpoint: &piCheckpoint{CanContinue: true}}
+	if _, err = s.Store.DB.Exec("INSERT INTO chat_runs(id,session_id,body) VALUES(?,?,?)", run.ID, a.ID, jsonText(run)); err != nil {
+		t.Fatal(err)
+	}
+	if out := patch(map[string]string{"mode": "work", "workDirectory": dir}); out.Code != 200 {
+		t.Fatal(out.Code, out.Body.String())
+	}
+	saved, err := s.Store.chatSession("doc", a.ID)
+	if err != nil || saved.Mode != "work" || saved.WorkDirectory != dir {
+		t.Fatal(saved, err)
+	}
+	other, err := s.Store.chatSession("doc", b.ID)
+	if err != nil || other.Mode != "chat" || other.WorkDirectory != "" {
+		t.Fatal(other, err)
+	}
+	latest, err := s.Store.latestChatRun(a.ID)
+	if err != nil || latest.Resumable {
+		t.Fatal(latest, err)
+	}
+	s.chatReservations = map[string]bool{a.ID: true}
+	if out := patch(map[string]string{"mode": "chat"}); out.Code != 409 {
+		t.Fatal(out.Code, out.Body.String())
+	}
+	delete(s.chatReservations, a.ID)
+	if out := patch(map[string]string{"mode": "chat"}); out.Code != 200 {
+		t.Fatal(out.Code, out.Body.String())
+	}
+	saved, err = s.Store.chatSession("doc", a.ID)
+	if err != nil || saved.Mode != "chat" || saved.WorkDirectory != "" {
+		t.Fatal(saved, err)
+	}
+}
+
 func TestPiSessionsConcurrentCancelAndDetachedSubscriber(t *testing.T) {
 	piTestRuntime(t)
 	s, _ := prepareConversationFixture(t)
@@ -245,6 +309,9 @@ func TestPiSaveFailureKeepsAcceptedState(t *testing.T) {
 func TestPiReadingToolsAndAcceptedContinuation(t *testing.T) {
 	piTestRuntime(t)
 	s, _ := prepareConversationFixture(t)
+	s.StartPiWorker(t.Context())
+	t.Cleanup(s.piWorker.close)
+	worker := awaitResidentPi(t, &s.piWorker, nil)
 	requests := 0
 	toolRead := false
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -286,10 +353,15 @@ func TestPiReadingToolsAndAcceptedContinuation(t *testing.T) {
 	if first.Status != "completed" {
 		t.Fatal(first.Error, jsonText(first.Events))
 	}
-	// A fresh worker restores accepted native entries, including the tool pair.
+	// The resident worker rebuilds the session from accepted entries, including the tool pair.
 	second := awaitRunTest(t, s, startSessionTest(t, s, session, "Continue"))
 	if second.Status != "completed" {
 		t.Fatal(second.Error, jsonText(second.Events))
+	}
+	if p := s.piWorker.acquire(); p != worker {
+		t.Fatal("the second document turn did not reuse the worker")
+	} else {
+		s.piWorker.release(p)
 	}
 	if requests != 3 || !toolRead {
 		t.Fatal(requests, toolRead)

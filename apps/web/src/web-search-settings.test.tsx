@@ -114,7 +114,7 @@ it("auto-saves a changed address only with a replacement key, retains failed edi
     save.mockResolvedValue(true);
     await act(async () =>
       [...h.host.querySelectorAll("button")]
-        .find((button) => button.textContent === "移除搜索密钥")!
+        .find((button) => button.textContent === "移除 API Key")!
         .click(),
     );
     expect(save).toHaveBeenLastCalledWith({
@@ -193,7 +193,7 @@ it("keeps Keenable on when its optional key is removed", async () => {
   try {
     await act(async () =>
       [...h.host.querySelectorAll("button")]
-        .find((button) => button.textContent === "移除搜索密钥")!
+        .find((button) => button.textContent === "移除 API Key")!
         .click(),
     );
     expect(save).toHaveBeenCalledExactlyOnceWith({

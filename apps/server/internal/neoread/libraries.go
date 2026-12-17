@@ -51,7 +51,7 @@ func validImportFolder(folder string) bool {
 // Resolve smart category rules on the server so imports use the saved tags.
 // The returned tags are inserted in the same transaction as a new document.
 func (s *Server) importCategoryTags(library, folder, smartID string) ([]string, error) {
-	if (folder != "" || smartID != "") && library != "papers" ||
+	if smartID != "" && library != "papers" ||
 		folder != "" && (!validImportFolder(folder) || smartID != "") {
 		return nil, errors.New("目标分类无效")
 	}
@@ -227,6 +227,7 @@ type errInvalidTag struct{ error }
 
 var errLabelCountChanged = errors.New("使用此标签的论文篇数已变化，请重新确认")
 
+var errTagMembershipChanged = errors.New("使用这个标签的论文有变化，请核对列表后再确认")
 var errFolderCollision = errors.New("目标位置已有同名分类")
 var errFolderPreferencesTooLarge = errors.New("偏好内容过大")
 
@@ -241,9 +242,11 @@ func tagSuffix(tag, name string) (string, bool) {
 	return "", false
 }
 
-func (s *Store) changeLabels(library, column, from, to string, paperPreferences json.RawMessage, expectedCount *int) (int, error) {
+func (s *Store) changeLabels(library, column, from, to string, preferences json.RawMessage, expectedDocumentIDs []string, expectedCount *int) (int, error) {
 	nested := column == "folders"
-	fromKey := strings.ToLower(from)
+	removePaperTag := library == "papers" && !nested && to == ""
+	// Match the same key normalizeTags de-duplicates by.
+	tagKey := strings.ToLower(from)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -265,19 +268,18 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 		next, hit := []string{}, false
 		for _, tag := range tags {
 			// Tags inside from are moving; any other tag at to is a collision.
-			if _, moving := tagSuffix(tag, from); paperPreferences != nil && to != "" && !moving {
+			if _, moving := tagSuffix(tag, from); preferences != nil && to != "" && !moving {
 				if _, occupied := tagSuffix(tag, to); occupied {
 					rows.Close()
 					return 0, errFolderCollision
 				}
 			}
-			rest, match := "", false
-			if nested {
-				rest, match = tagSuffix(tag, from)
-			} else {
-				match = strings.ToLower(strings.TrimSpace(tag)) == fromKey
-			}
-			if match {
+			if removePaperTag {
+				if strings.ToLower(strings.TrimSpace(tag)) == tagKey {
+					hit = true
+					continue
+				}
+			} else if rest, ok := tagSuffix(tag, from); ok && (nested || rest == "") {
 				hit = true
 				if to == "" {
 					continue
@@ -290,7 +292,8 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 			continue
 		}
 		b, _ := json.Marshal(next)
-		if to != "" {
+		// Removing a paper tag must preserve all surviving labels verbatim.
+		if !removePaperTag {
 			normalized, e := normalizeTags(b)
 			if e != nil {
 				rows.Close()
@@ -308,6 +311,20 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 	if expectedCount != nil && *expectedCount != len(changes) {
 		return 0, errLabelCountChanged
 	}
+	if expectedDocumentIDs != nil {
+		expected := make(map[string]bool, len(expectedDocumentIDs))
+		for _, id := range expectedDocumentIDs {
+			expected[id] = true
+		}
+		if len(expected) != len(changes) {
+			return 0, errTagMembershipChanged
+		}
+		for _, c := range changes {
+			if !expected[c.id] {
+				return 0, errTagMembershipChanged
+			}
+		}
+	}
 	for _, c := range changes {
 		if _, err = tx.Exec("UPDATE documents SET "+column+"=? WHERE id=?", c.tags, c.id); err != nil {
 			return 0, err
@@ -315,7 +332,7 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 	}
 	// Keep independently created names in the same transaction as memberships.
 	if library == "papers" && !nested {
-		deleted, err := tx.Exec("DELETE FROM paper_tag_names WHERE key=?", fromKey)
+		deleted, err := tx.Exec("DELETE FROM paper_tag_names WHERE key=?", tagKey)
 		if err != nil {
 			return 0, err
 		}
@@ -327,10 +344,10 @@ func (s *Store) changeLabels(library, column, from, to string, paperPreferences 
 			}
 		}
 	}
-	if paperPreferences != nil {
-		// Store the moved tree (including empty folders) together with paper memberships.
+	if preferences != nil {
+		// Store the moved tree (including empty folders) together with document memberships.
 		var value string
-		err = tx.QueryRow(`SELECT json_set(COALESCE((SELECT value FROM settings WHERE key='preferences:library'),'{}'),'$.papers',json(?))`, string(paperPreferences)).Scan(&value)
+		err = tx.QueryRow(`SELECT json_set(COALESCE((SELECT value FROM settings WHERE key='preferences:library'),'{}'),'$.'||?,json(?))`, library, string(preferences)).Scan(&value)
 		if err != nil {
 			return 0, err
 		}
@@ -356,10 +373,11 @@ func (s *Server) changeLibraryLabel(w http.ResponseWriter, r *http.Request, colu
 		return
 	}
 	var v struct {
-		From             string          `json:"from"`
-		To               *string         `json:"to"`
-		ExpectedCount    *int            `json:"expectedCount"`
-		PaperPreferences json.RawMessage `json:"paperPreferences"`
+		From                string          `json:"from"`
+		To                  *string         `json:"to"`
+		Preferences         json.RawMessage `json:"preferences"`
+		ExpectedDocumentIDs []string        `json:"expectedDocumentIds"`
+		ExpectedCount       *int            `json:"expectedCount"`
 	}
 	if !decode(w, r, &v) {
 		return
@@ -379,24 +397,32 @@ func (s *Server) changeLibraryLabel(w http.ResponseWriter, r *http.Request, colu
 		fail(w, 400, "请指定名称")
 		return
 	}
+	if v.ExpectedDocumentIDs != nil && (library != "papers" || column != "tags" || to != "") {
+		fail(w, 400, "无效的论文名单")
+		return
+	}
 	// A move may only change case, but never nest a folder inside itself; an empty to deletes.
 	_, recursive := tagSuffix(to, from)
 	recursive = recursive && !strings.EqualFold(to, from)
-	if v.PaperPreferences != nil && (recursive || !validImportFolder(from) || library != "papers" || column != "folders" || (to != "" && !validImportFolder(to)) || v.PaperPreferences[0] != '{') {
-		fail(w, 400, "无效的论文分类移动")
+	if v.Preferences != nil && (recursive || !validImportFolder(from) || column != "folders" || (to != "" && !validImportFolder(to)) || v.Preferences[0] != '{') {
+		fail(w, 400, "无效的分类移动")
 		return
 	}
 	if v.ExpectedCount != nil && (*v.ExpectedCount < 0 || library != "papers" || column != "tags" || to != "") {
 		fail(w, 400, "无效的论文标签删除条件")
 		return
 	}
-	count, err := s.Store.changeLabels(library, column, from, to, v.PaperPreferences, v.ExpectedCount)
+	count, err := s.Store.changeLabels(library, column, from, to, v.Preferences, v.ExpectedDocumentIDs, v.ExpectedCount)
 	if errors.Is(err, errFolderCollision) || errors.Is(err, errLabelCountChanged) {
 		fail(w, 409, err.Error())
 		return
 	}
 	if errors.Is(err, errFolderPreferencesTooLarge) {
 		fail(w, 400, err.Error())
+		return
+	}
+	if errors.Is(err, errTagMembershipChanged) {
+		fail(w, 409, err.Error())
 		return
 	}
 	var invalid errInvalidTag

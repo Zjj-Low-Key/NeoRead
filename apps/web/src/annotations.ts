@@ -1,7 +1,9 @@
+import { t } from "./i18n";
 import type {
   Annotation,
   DocumentLocation,
   HighlightColor,
+  Message,
   ReaderSelection,
   ReaderTheme,
 } from "@neoread/core";
@@ -27,13 +29,45 @@ export function annotationRequests(
 }
 
 export function activeAnnotation(items: Annotation[], ids: string[]) {
-  const matches = items.filter((item) => ids.includes(item.id));
+  // Overlapping marks open the newest; among equal times the later item wins.
+  const matches = items
+    .filter((item) => ids.includes(item.id))
+    .map((item, index) => ({ item, index }))
+    .sort(
+      (a, b) =>
+        (Date.parse(b.item.createdAt) || 0) -
+          (Date.parse(a.item.createdAt) || 0) || b.index - a.index,
+    )
+    .map(({ item }) => item);
   // Prefer an existing note when different kinds mark the same passage.
   return (
     matches.find((item) => item.note.trim()) ??
     matches.find((item) => item.kind === "note") ??
     matches[0]
   );
+}
+
+/**
+ * The text a chat question quoted, where its answer note goes. Text quoted
+ * from a saved annotation names it, and the answer is appended there.
+ */
+export function quotedSelection(question: Message) {
+  return question.references?.find(
+    (reference) => reference.kind === "selection" && reference.text.trim(),
+  );
+}
+
+/** Whether a chat answer can be appended to this annotation's note. */
+export function takesAnswerNote(annotation: Annotation) {
+  return annotation.kind !== "question" && annotation.kind !== "bookmark";
+}
+
+/** One quoted question and its answer, written as a single note. */
+export function chatAnswerNote(question: string, answer: string) {
+  const text = answer.trim();
+  // A leading heading, list, quote, table or code block keeps its own block.
+  const block = /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~|\$\$)/.test(text);
+  return `**Q**: ${question.trim()}\n\n**A**:${block ? "\n\n" : " "}${text}`;
 }
 
 export function applySavedAnnotation(
@@ -65,14 +99,41 @@ export function documentOrder(a: Annotation, b: Annotation) {
 
 /** Default highlight colors; the first is the color of older marks. */
 export const highlightColors: HighlightColor[] = [
-  { value: "#e6b94c", label: "黄色" },
-  { value: "#6cc58c", label: "绿色" },
-  { value: "#5b9fe8", label: "蓝色" },
-  { value: "#e8746b", label: "红色" },
+  {
+    value: "#e6b94c",
+    get label() {
+      return t("黄色");
+    },
+  },
+  {
+    value: "#6cc58c",
+    get label() {
+      return t("绿色");
+    },
+  },
+  {
+    value: "#5b9fe8",
+    get label() {
+      return t("蓝色");
+    },
+  },
+  {
+    value: "#e8746b",
+    get label() {
+      return t("红色");
+    },
+  },
 ];
 export const MAX_HIGHLIGHT_COLORS = 8;
 /** Colors marks may carry from earlier palettes, so they keep their names. */
-const retiredColors: HighlightColor[] = [{ value: "#a985e0", label: "紫色" }];
+const retiredColors: HighlightColor[] = [
+  {
+    value: "#a985e0",
+    get label() {
+      return t("紫色");
+    },
+  },
+];
 
 /** The user's palette, or the defaults when it is unset or empty. */
 export const highlightPalette = (
@@ -85,7 +146,7 @@ export const colorLabel = (
 ) =>
   [...palette, ...highlightColors, ...retiredColors].find(
     (c) => c.value.toLowerCase() === color.toLowerCase(),
-  )?.label || "其他颜色";
+  )?.label || t("其他颜色");
 
 export const validHighlightColor = (value: string) =>
   /^#[0-9a-f]{6}$/i.test(value);

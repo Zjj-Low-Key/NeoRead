@@ -6,7 +6,8 @@ import {
   TooltipContent,
 } from "@neoread/ui/components/tooltip";
 import { copyText } from "./clipboard";
-import { ArrowUpLeft } from "lucide-react";
+import { ArrowUpLeft, FileText } from "lucide-react";
+import { parseNeoReadLink } from "@neoread/core";
 import { CopyButton } from "../CopyButton";
 import { CachedMarkdown, Streamdown } from "@lobehub/streamdown";
 import {
@@ -22,8 +23,6 @@ import {
   type ComponentProps,
 } from "react";
 import type { Components } from "react-markdown";
-import type { Root } from "mdast";
-import { visit } from "unist-util-visit";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -37,37 +36,42 @@ import {
 } from "../reading-links";
 import "./markdown.css";
 import { remarkLatex } from "./remark-latex";
-import { ChatCitationNavigation, remarkChatCitations } from "./citations";
+import { remarkNoteHtml } from "../note-editor/remark-note-html";
+import { remarkMermaidFence } from "./mermaid-fence";
+import { useConversationCitations, remarkChatCitations } from "./citations";
 import { isNoteImagePath } from "@neoread/api";
 import { NoteImage } from "../NoteImage";
 import { ResizableTable } from "./ResizableTable";
+import { t } from "../i18n";
 
 const Code = lazy(() => import("./CodeBlock"));
 const MathFormula = lazy(() => import("./MathFormula"));
-const plugins = [remarkCjkFriendly, remarkGfm, remarkMath, remarkLatex];
-// Source-mode annotations can contain unsupported HTML. Keep it visible as
-// escaped text without enabling raw HTML rendering or changing stored Markdown.
-function remarkLiteralHtml() {
-  return (tree: Root) => {
-    visit(tree, "html", (node, index, parent) => {
-      if (parent && index !== undefined)
-        parent.children[index] = /^<br\s*\/?\s*>$/i.test(node.value.trim())
-          ? { type: "break" }
-          : { type: "text", value: node.value };
-    });
-  };
-}
+const MermaidBlock = lazy(() => import("./MermaidBlock"));
+const plugins = [
+  remarkCjkFriendly,
+  remarkGfm,
+  remarkMath,
+  remarkLatex,
+  remarkMermaidFence,
+];
+// Notes render their whitelisted color tags and `==highlight==`; any other
+// HTML stays visible as text, never raw HTML, and stored Markdown is unchanged.
+
 export const safeMarkdownURL = (url: string) =>
   /^(https?:\/\/|mailto:|#)/i.test(url)
     ? url.replace(/(?:[。，；！？]|%E3%80%82|%EF%BC%8C)+$/gi, "")
-    : "";
+    : parseNeoReadLink(url)
+      ? url
+      : "";
 // Notes may reference library-managed images; every other image stays inert.
 const NoteImages = createContext(false);
 function MarkdownImage({ src, alt, title }: ComponentProps<"img">) {
   return useContext(NoteImages) && typeof src === "string" ? (
     <NoteImage src={src} alt={alt} title={title} />
   ) : (
-    <span className="markdown-image">[图片：{alt || "未加载"}]</span>
+    <span className="markdown-image">
+      {t("[图片：{{alt}}]", { alt: alt || t("未加载") })}
+    </span>
   );
 }
 // Converted PDF tables let readers adjust column widths.
@@ -89,8 +93,30 @@ function MarkdownLink({
   children?: ReactNode;
 }) {
   const navigate = useContext(ReadingLinkNavigation);
-  const evidence = useContext(ChatCitationNavigation);
+  const noteContext = useContext(NoteImages);
+  const evidence = useConversationCitations();
   const [previewOpen, setPreviewOpen] = useState(false);
+  if (href && parseNeoReadLink(href)) {
+    // Library links open only from notes; elsewhere they stay plain text.
+    if (!noteContext) return <span>{children}</span>;
+    const cite = !!parseNeoReadLink(href)?.annotation;
+    return (
+      <a
+        href={href}
+        className={cite ? "note-cite-link" : undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          // Loaded on use: the library store stays out of chat rendering.
+          void import("../note-editor/note-links").then(({ openNoteLink }) =>
+            openNoteLink(href),
+          );
+        }}
+      >
+        {cite && <FileText aria-hidden="true" />}
+        {children}
+      </a>
+    );
+  }
   if (href?.startsWith("#neoread-evidence?")) {
     const sourceIds = [
       ...new Set(new URLSearchParams(href.split("?")[1]).getAll("source")),
@@ -114,8 +140,14 @@ function MarkdownLink({
               className="chat-source-jump"
               aria-label={
                 multiple
-                  ? `查看 ${sourceIds.length} 处原文引用`
-                  : `跳转到原文段落 ${sourceIds[0]}`
+                  ? sourceIds.some((id) => id.startsWith("R"))
+                    ? t("查看 {{count}} 处引用", { count: sourceIds.length })
+                    : t("查看 {{count}} 处原文引用", {
+                        count: sourceIds.length,
+                      })
+                  : /^R[1-9][0-9]*$/.test(sourceIds[0])
+                    ? t("打开书库资源 {{id}}", { id: sourceIds[0] })
+                    : t("跳转到原文段落 {{id}}", { id: sourceIds[0] })
               }
               onClick={() =>
                 multiple
@@ -135,7 +167,7 @@ function MarkdownLink({
           <span
             className="chat-source-preview-list"
             role="list"
-            aria-label="原文引用"
+            aria-label={t("原文引用")}
           >
             {sourceIds.map((sourceId) => {
               const preview = evidence.previews?.[sourceId];
@@ -144,7 +176,11 @@ function MarkdownLink({
                   <Button
                     variant="ghost"
                     className="chat-source-preview-card"
-                    aria-label={`跳转到原文段落 ${sourceId}`}
+                    aria-label={
+                      sourceId.startsWith("R")
+                        ? t("打开书库资源 {{id}}", { id: sourceId })
+                        : t("跳转到原文段落 {{id}}", { id: sourceId })
+                    }
                     onClick={() => {
                       setPreviewOpen(false);
                       evidence.navigate(sourceId);
@@ -156,7 +192,9 @@ function MarkdownLink({
                       </span>
                     )}
                     <span className="chat-source-preview-location">
-                      跳转到{preview?.label ?? `原文段落 ${sourceId}`}
+                      {preview?.label
+                        ? t("跳转到{{label}}", { label: preview.label })
+                        : t("跳转到原文段落 {{id}}", { id: sourceId })}
                     </span>
                   </Button>
                 </span>
@@ -212,7 +250,7 @@ function MarkdownLink({
       </a>
       {!navigate && (
         <CopyButton
-          label={`复制链接 ${href}`}
+          label={t("复制链接 {{url}}", { url: href })}
           iconClassName="size-3"
           onCopy={() => copyText(href)}
         />
@@ -250,6 +288,23 @@ const components: Components = {
       value.endsWith("\n") ||
       (node?.position && node.position.start.line !== node.position.end.line),
     );
+    const language = className?.replace("language-", "") || "text";
+    if (
+      block &&
+      language.toLowerCase() === "mermaid" &&
+      node?.properties.dataMermaidClosed
+    )
+      return (
+        <Suspense
+          fallback={
+            <pre>
+              <code>{value}</code>
+            </pre>
+          }
+        >
+          <MermaidBlock content={value} />
+        </Suspense>
+      );
     return block ? (
       <Suspense
         fallback={
@@ -258,10 +313,7 @@ const components: Components = {
           </pre>
         }
       >
-        <Code
-          content={value}
-          language={className?.replace("language-", "") || "text"}
-        />
+        <Code content={value} language={language} />
       </Suspense>
     ) : (
       <code>{children}</code>
@@ -288,14 +340,16 @@ const StaticBlock = memo(function StaticBlock({
   generating: boolean;
   literalHtml: boolean;
 }) {
-  const evidence = useContext(ChatCitationNavigation);
+  const evidence = useConversationCitations();
   const options = useMemo<
     Pick<ComponentProps<typeof CachedMarkdown>, "remarkPlugins">
   >(
     () => ({
       remarkPlugins: [
         ...plugins,
-        ...(literalHtml ? [remarkLiteralHtml] : []),
+        // Notes: whitelisted color tags and `==highlight==` render; any other
+        // HTML stays visible as text, never raw HTML.
+        ...(literalHtml ? [remarkNoteHtml] : []),
         [remarkChatCitations, { sourceIds: evidence?.sourceIds, generating }],
         [remarkReadingCitations, { blockId: citationBlockId }],
       ],
@@ -380,13 +434,13 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   resizableTables?: boolean;
 }) {
   const reduced = useMotionPreference();
-  const evidence = useContext(ChatCitationNavigation);
+  const evidence = useConversationCitations();
   const streamingPlugins = useMemo<
     ComponentProps<typeof CachedMarkdown>["remarkPlugins"]
   >(
     () => [
       ...plugins,
-      ...(literalHtml ? [remarkLiteralHtml] : []),
+      ...(literalHtml ? [remarkNoteHtml] : []),
       [remarkChatCitations, { sourceIds: evidence?.sourceIds, generating }],
     ],
     [evidence?.sourceIds, generating, literalHtml],

@@ -174,6 +174,29 @@ it("inserts the formula-only Markdown at the formula block", async () => {
   expect(host.querySelector(".katex-error")).toBeNull();
   expect(host.querySelector("img")).toBeNull();
 });
+it("renders a block matrix with its rules and sized empty blocks", async () => {
+  await render(
+    { ...base, label: "display_formula" },
+    {
+      blockId: base.id,
+      sourceHash: "formula",
+      status: "complete",
+      sentences: [],
+      formulaMarkdown:
+        "$$\n\\mathbf{C}(\\mathbf{x}_k^{(-)}) = \\left[\\begin{array}{c|c|c}\n\\rule{0pt}{2em}\\hspace{2em} & \\mathbf{B}'^T & \\hspace{2em} \\\\ \\hline\n\\mathbf{B}' & \\mathbf{A}' & \\\\ \\hline\n\\rule{0pt}{4em} & &\n\\end{array}\\right]\n$$\n",
+    },
+  );
+  for (let i = 0; i < 80 && !host.querySelector(".katex-display"); i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+  }
+  expect(host.querySelector(".katex-error")).toBeNull();
+  expect(host.querySelector("img")).toBeNull();
+  expect(host.querySelectorAll(".vertical-separator")).toHaveLength(2);
+  expect(host.querySelectorAll(".katex-hline")).toHaveLength(2);
+  expect(host.querySelectorAll(".katex-rule").length).toBeGreaterThanOrEqual(2);
+});
 it("retains the original formula image for invalid LaTeX", async () => {
   await render(
     { ...base, label: "display_formula" },
@@ -256,7 +279,7 @@ it("replaces the formula image placeholder when an asynchronous result arrives",
     "(6)",
   );
   expect(host.querySelector(".translation-formula-row img")).not.toBeNull();
-  expect(host.textContent).toContain("公式转换中");
+  expect(host.textContent).toContain("公式识别中");
   await render(
     block,
     {
@@ -270,7 +293,7 @@ it("replaces the formula image placeholder when an asynchronous result arrives",
   );
   expect(host.querySelector(".translation-formula-row .katex")).not.toBeNull();
   expect(host.querySelector(".translation-formula-row img")).toBeNull();
-  expect(host.textContent).not.toContain("公式转换中");
+  expect(host.textContent).not.toContain("公式识别中");
   expect(host.querySelector(".translation-formula-number")?.textContent).toBe(
     "(6)",
   );
@@ -464,7 +487,7 @@ it.each([
     expect(host.querySelector('[role="status"]')?.textContent).toContain(
       mismatch,
     );
-    expect(host.textContent).not.toMatch(/正在翻译中|公式转换中/);
+    expect(host.textContent).not.toMatch(/翻译中|公式识别中/);
     // The action is an icon in the paragraph's capsule, named by its label.
     const button = host.querySelector<HTMLButtonElement>("button")!;
     expect(button.getAttribute("aria-label")).toBe(label);
@@ -615,8 +638,8 @@ it("keeps a captioned table's conversion status apart from its caption", async (
 });
 
 it.each([
-  ["pending", "表格转换中…", undefined],
-  ["idle", "", "转换表格"],
+  ["pending", "表格识别中…", undefined],
+  ["idle", "", "识别表格"],
 ] as const)(
   "shows a captionless %s table by its record status",
   async (status, text, button) => {
@@ -631,7 +654,7 @@ it.each([
     expect(host.querySelector(".translation-table-status")?.textContent).toBe(
       text || undefined,
     );
-    expect(host.querySelector(`button[aria-label="转换表格"]`) !== null).toBe(
+    expect(host.querySelector(`button[aria-label="识别表格"]`) !== null).toBe(
       !!button,
     );
   },
@@ -663,7 +686,10 @@ it("resizes one table column from its handle", async () => {
 });
 
 it.each([
-  ["complete", { source: "image", status: "complete", markdown: tableMarkdown }],
+  [
+    "complete",
+    { source: "image", status: "complete", markdown: tableMarkdown },
+  ],
   ["failed", { source: "image", status: "failed", error: "表格识别失败" }],
 ] as const)(
   "shows the %s table's original image when tables show originals",
@@ -676,7 +702,9 @@ it.each([
             blockId: base.id,
             sourceHash: "caption",
             status: "complete",
-            sentences: [{ source: "Table 2. Results.", target: "表 2. 结果。" }],
+            sentences: [
+              { source: "Table 2. Results.", target: "表 2. 结果。" },
+            ],
             table,
           }}
           documentId="doc"

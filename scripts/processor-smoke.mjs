@@ -37,14 +37,6 @@ const task = getDocument({
 });
 const pdf = await task.promise;
 assert.ok(pdf.numPages > 0);
-const page = await pdf.getPage(1);
-const viewport = page.getViewport({ scale: 0.5 });
-const canvas = createCanvas(
-  Math.ceil(viewport.width),
-  Math.ceil(viewport.height),
-);
-await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-assert.ok(canvas.toBuffer("image/png").length > 100);
 await task.destroy();
 
 if (process.platform === "darwin") {
@@ -90,6 +82,11 @@ assert.ok(
     model.sha256,
   ),
 );
+// The offline worker runs below draw every page with the bundled PDFium.
+assert.match(
+  await readFile(join(base, "pdfium/licenses/pdfium.txt"), "utf8"),
+  /PDFium Authors/,
+);
 const temporary = await mkdtemp(join(tmpdir(), "neoread-offline-layout-"));
 try {
   // Exercise the actual worker with no --model override or library cache.
@@ -121,6 +118,9 @@ Socket.prototype.connect = denyNetwork;
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       encoding: "utf8",
       timeout: 60000,
+      // The worker logs ONNX verbosely for the server's startup diagnostics;
+      // WebGPU adds a line per kernel run, over 1 MB for this two-page sample.
+      maxBuffer: 64 * 1024 * 1024,
     },
   );
   if (result.error) throw result.error;
@@ -213,4 +213,6 @@ Socket.prototype.connect = denyNetwork;
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
-console.log("Packaged PDF.js, canvas and real layout-model inference passed.");
+console.log(
+  "Packaged PDF.js, PDFium, canvas and real layout-model inference passed.",
+);

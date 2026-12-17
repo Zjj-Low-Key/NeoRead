@@ -1,7 +1,8 @@
+import { t } from "./i18n";
 import { Check, CheckSquare } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
 
-/** Batch selection toggle floating at the bottom right of a library body. */
+/** Batch selection toggle in a library toolbar, after the view switcher. */
 export function LibraryBatchButton({
   active,
   disabled,
@@ -13,11 +14,10 @@ export function LibraryBatchButton({
 }) {
   return (
     <Button
-      size="icon-lg"
-      variant={active ? "default" : "outline"}
-      className="library-batch-fab"
-      aria-label={active ? "完成" : "批量"}
-      title={active ? "完成" : "批量"}
+      size="icon-sm"
+      variant={active ? "secondary" : "ghost"}
+      aria-label={active ? t("完成") : t("批量")}
+      title={active ? t("完成") : t("批量")}
       aria-pressed={active}
       disabled={disabled}
       onClick={onToggle}

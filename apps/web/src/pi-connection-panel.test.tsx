@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "@neoread/api";
+import { copyText } from "./chat/clipboard";
 import { openExternalLink } from "./reading-links";
 import { PiConnectionPanel } from "./PiConnectionPanel";
 
@@ -14,6 +15,7 @@ vi.mock("@neoread/api", () => ({
   },
 }));
 vi.mock("./reading-links", () => ({ openExternalLink: vi.fn() }));
+vi.mock("./chat/clipboard", () => ({ copyText: vi.fn(async () => true) }));
 
 type Emit = Parameters<typeof api.connectPiProvider>[2];
 type Login = {
@@ -92,6 +94,14 @@ it("starts one browser login on entry and closes itself once connected", async (
   // Progress sits outside the actions; only the reopen and cancel remain.
   expect(button("重新打开授权页面")).toBeDefined();
   expect(button("取消")).toBeDefined();
+  // The link stays reachable when no browser opens it.
+  expect(host.querySelector(`[title="${url}"]`)?.textContent).toBe(url);
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="复制授权链接"]')!
+      .click(),
+  );
+  expect(copyText).toHaveBeenCalledWith(url);
   // Nothing asks the user to paste a code or callback.
   expect(host.querySelector("input")).toBeNull();
 
@@ -154,14 +164,16 @@ it("shows the full upstream failure below the login message as text and clears i
     "x".repeat(10_000);
   await act(async () =>
     logins[0].fail(
-      Object.assign(new Error("授权服务拒绝了请求"), {
+      Object.assign(new Error("授权服务拒绝了你的 IP 位置，请检查代理后重试"), {
         upstreamStatus: 403,
         upstreamErrorBody: body,
       }),
     ),
   );
   const alert = host.querySelector('[role="alert"]')!;
-  expect(alert.textContent).toContain("授权服务拒绝了请求");
+  expect(alert.textContent).toContain(
+    "授权服务拒绝了你的 IP 位置，请检查代理后重试",
+  );
   expect(alert.textContent).toContain("HTTP 403");
   expect(alert.querySelector("pre")?.textContent === body).toBe(true);
   expect(alert.querySelector("script, img")).toBeNull();

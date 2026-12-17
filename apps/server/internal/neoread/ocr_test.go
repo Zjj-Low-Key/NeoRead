@@ -292,6 +292,9 @@ func TestOCRScanVisibleWhileLayoutRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(s.Store.File(doc), testPDF(3), 0600); err != nil {
+				t.Fatal(err)
+			}
 			setOCRChild(t, "layout")
 			exit := filepath.Join(s.Store.Root, "test-child-exit")
 			t.Setenv("NEOREAD_OCR_TEST_EXIT", exit)
@@ -342,13 +345,40 @@ func TestOCRProbeOnLegacyOpen(t *testing.T) {
 	if preserved, err := os.ReadFile(path); err != nil || string(preserved) != string(b) {
 		t.Fatal("probe changed existing layout", err)
 	}
+	// Layouts judged before outlined text counted as missing text are probed again.
 	m.ScanDetectionVersion = 1
+	if page := cachedScanCandidate(m); page == 0 {
+		t.Fatal("layout judged by the image-area rule was not probed again")
+	}
+	m.ScanDetectionVersion = currentScanDetection
 	if page := cachedScanCandidate(m); page != 0 {
 		t.Fatalf("new layout requires no probe, got page %d", page)
 	}
-	m.ScanDetectionVersion, m.Blocks[0].Label = 0, "image"
+	m.ScanDetectionVersion, m.Blocks[0].Label = 0, "aside_text"
+	if page := cachedScanCandidate(m); page != 6 {
+		t.Fatalf("empty aside text was not probed from its page, got %d", page)
+	}
+	// Outlined text leaves only figures behind; any text makes it no scan.
+	m.Blocks[0].Label, m.Blocks[0].Image = "image", "p6-b1.png"
+	if page := cachedScanCandidate(m); page != 1 {
+		t.Fatalf("figure-only layout was not probed, got page %d", page)
+	}
+	// Page numbers and running heads are not body text.
+	for n := 1; n <= 12; n++ {
+		m.Blocks = append(m.Blocks, PDFBlock{ID: fmt.Sprintf("p%d-b9", n), Label: "page_number", Page: n, Text: fmt.Sprintf("Journal of Examples %d", n)})
+	}
+	if page := cachedScanCandidate(m); page != 1 {
+		t.Fatalf("layout with only page furniture was not probed, got page %d", page)
+	}
+	// Body text on more than a fifth of the pages rules out a scan.
+	for n := 1; n <= 3; n++ {
+		m.Blocks = append(m.Blocks, PDFBlock{ID: fmt.Sprintf("p%d-b1", n), Label: "text", Page: n, Text: strings.Repeat("Native body text. ", 15)})
+	}
 	if page := cachedScanCandidate(m); page != 0 {
-		t.Fatalf("image-only layout requires no probe, got page %d", page)
+		t.Fatalf("layout with body text requires no probe, got page %d", page)
+	}
+	if page := cachedScanCandidate(layoutManifest{Pages: 3}); page != 0 {
+		t.Fatalf("empty layout requires no probe, got page %d", page)
 	}
 }
 

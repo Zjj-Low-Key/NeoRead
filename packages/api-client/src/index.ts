@@ -1,5 +1,9 @@
 import { consumeAnnotationStream } from "./annotation-stream";
-import { diagnosticFetch, reportDiagnostic } from "./diagnostics";
+import {
+  diagnosticFetch,
+  reportDiagnostic,
+  reportRequestFinish,
+} from "./diagnostics";
 import {
   uploadAttachment,
   type AttachmentUploadOptions,
@@ -9,6 +13,8 @@ import {
   diagnosticRoute,
 } from "../../neoread-core/src/diagnostics";
 export { setDiagnosticReporter, reportDiagnostic } from "./diagnostics";
+import { randomUUID } from "./random-uuid";
+export { randomUUID };
 import {
   consumeTranslationStream,
   type TranslationEvent,
@@ -25,13 +31,22 @@ import createClient from "openapi-fetch";
 import type { components, paths } from "./schema";
 import type {
   ChatRun,
+  ChatRunInstruction,
   DocumentChatSession,
+  WorkbenchArtifact,
+  WorkbenchArtifactDetail,
+  WorkbenchAutomation,
+  WorkbenchAutomationInput,
+  WorkbenchAutomationRun,
+  WorkbenchFolderPlan,
   Document,
   DocumentOverview,
   OverviewJob,
   TagBoard,
   DocumentLocation,
+  LibraryResourceRef,
   Annotation,
+  AnnotationCard,
   SearchResult,
   Provider,
   Message,
@@ -54,6 +69,7 @@ import type {
 } from "@neoread/core";
 let sessionToken = "";
 export type CustomPrompt = { id: string; description: string; prompt: string };
+export type WorkbenchActivity = components["schemas"]["WorkbenchActivity"];
 export type SkillSummary = components["schemas"]["SkillSummary"];
 export type SkillDraft = components["schemas"]["SkillDraft"];
 export function configureAPI(token: string) {
@@ -90,25 +106,26 @@ export function blockImageURL(
   );
 }
 export const client = createClient<paths>();
+const requestStarted = new WeakMap<Request, number>();
 client.use({
   onRequest({ request }) {
     request.headers.set("Authorization", `Bearer ${sessionToken}`);
-    reportDiagnostic({
-      level: "info",
-      event: "api.start",
-      route: diagnosticRoute(new URL(request.url).pathname),
-      method: request.method,
-    });
+    requestStarted.set(request, performance.now());
     return request;
   },
   onResponse({ request, response }) {
-    reportDiagnostic({
+    const started = requestStarted.get(request);
+    reportRequestFinish({
       level: response.ok ? "info" : "error",
       event: "api.finish",
       route: diagnosticRoute(new URL(request.url).pathname),
       method: request.method,
       status: response.status,
       requestId: response.headers.get("X-NeoRead-Request-ID") || undefined,
+      durationMs:
+        started === undefined
+          ? undefined
+          : Math.round(performance.now() - started),
     });
     return response;
   },
@@ -150,6 +167,13 @@ export class PiLoginError extends RequestError {
     super(message);
   }
 }
+const workbenchArtifactsPath = "/api/workbench/artifacts";
+const workbenchAutomationsPath = "/api/workbench/automations";
+const artifactPath = (id: string) =>
+  `${workbenchArtifactsPath}/${encodeURIComponent(id)}`;
+const automationPath = (id: string) =>
+  `${workbenchAutomationsPath}/${encodeURIComponent(id)}`;
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await diagnosticFetch(path, {
     ...init,
@@ -193,7 +217,7 @@ async function saveDocumentNote(id: string, body: string) {
 let annotationQueue = Promise.resolve();
 let annotationSession = "";
 function annotationRequest<T>(path: string, init: RequestInit): Promise<T> {
-  annotationSession ||= crypto.randomUUID();
+  annotationSession ||= randomUUID();
   const operation = annotationQueue.then(() =>
     request<T>(path, {
       ...init,
@@ -217,8 +241,10 @@ export type ChapterTranslationStatus =
   paths["/api/documents/{id}/translations/chapter-status"]["post"]["responses"]["200"]["content"]["application/json"];
 export type OCRStatus = components["schemas"]["OCRStatus"];
 export type OCRAction = components["schemas"]["OCRAction"];
+export type GPUStatus = components["schemas"]["GPUStatus"];
+export type GPUAction = components["schemas"]["GPUAction"];
 
-async function fetchMarkdownExport(
+function fetchMarkdownExport(
   id: string,
   format: "markdown" | "zip",
   signal?: AbortSignal,
@@ -228,18 +254,28 @@ async function fetchMarkdownExport(
   },
   annotations = false,
 ): Promise<Blob> {
-  const response = await diagnosticFetch(
+  return fetchExport(
     `/api/documents/${encodeURIComponent(id)}/translations/export?format=${format}${annotations ? "&annotations=1" : ""}`,
-    {
-      method: selection ? "POST" : "GET",
-      headers: {
-        Authorization: `Bearer ${sessionToken}`,
-        ...(selection && { "Content-Type": "application/json" }),
-      },
-      body: selection && JSON.stringify(selection),
-      signal,
-    },
+    signal,
+    selection,
   );
+}
+
+/** Downloads an export; a body makes it a JSON POST. */
+async function fetchExport(
+  path: string,
+  signal?: AbortSignal,
+  body?: object,
+): Promise<Blob> {
+  const response = await diagnosticFetch(path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${sessionToken}`,
+      ...(body && { "Content-Type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+    signal,
+  });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new RequestError(data.error || `导出失败 (${response.status})`);
@@ -247,8 +283,24 @@ async function fetchMarkdownExport(
   return response.blob();
 }
 
+export type EPUBExportEntry = components["schemas"]["EPUBExportEntry"];
+
 export function isNoteImagePath(path: string): boolean {
   return /^assets\/[0-9a-f]{64}\.(png|jpg|gif|webp)$/.test(path);
+}
+
+function chatSessionsPath(documentId: string): string {
+  return documentId === ""
+    ? "/api/chat-sessions"
+    : `/api/documents/${encodeURIComponent(documentId)}/chat-sessions`;
+}
+
+function chatSessionPath(documentId: string, sessionId: string): string {
+  return `${chatSessionsPath(documentId)}/${encodeURIComponent(sessionId)}`;
+}
+
+function chatRunPath(documentId: string, sessionId: string, runId: string): string {
+  return `${chatSessionPath(documentId, sessionId)}/runs/${encodeURIComponent(runId)}`;
 }
 
 export const api = {
@@ -259,6 +311,15 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": file.type || "application/octet-stream" },
         body: file,
+      },
+    ),
+  saveEPUBImageRaster: (id: string, blockId: string, png: Blob) =>
+    request<void>(
+      `/api/documents/${encodeURIComponent(id)}/blocks/${encodeURIComponent(blockId)}/image`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "image/png" },
+        body: png,
       },
     ),
   noteImage: async (path: string, signal?: AbortSignal): Promise<Blob> => {
@@ -531,6 +592,19 @@ export const api = {
     notesMarkdown: string,
     signal?: AbortSignal,
   ) => fetchMarkdownExport(id, "zip", signal, { sources, notesMarkdown }),
+  /** The original EPUB; `navigation` (when set) replaces its table of contents. */
+  exportEPUB: (
+    id: string,
+    navigation: EPUBExportEntry[] | null,
+    signal?: AbortSignal,
+  ) =>
+    fetchExport(
+      `/api/documents/${encodeURIComponent(id)}/export/epub`,
+      signal,
+      {
+        navigation,
+      },
+    ),
   translate: (id: string, blockId = "", force = false) =>
     request<{ queued: boolean }>(`/api/documents/${id}/translations`, {
       method: "POST",
@@ -660,6 +734,12 @@ export const api = {
     request<Processing>(`/api/documents/${id}/processing`, { method: "POST" }),
   blocks: (id: string, signal?: AbortSignal) =>
     request<PDFBlock[]>(`/api/documents/${id}/blocks`, { signal }),
+  /** Whether the document already reads in the reader's first language. */
+  documentLanguage: (id: string, language: "zh" | "en", signal?: AbortSignal) =>
+    request<{ sameLanguage: boolean }>(
+      `/api/documents/${id}/language?language=${language}`,
+      { signal },
+    ),
   aiConfig: (signal?: AbortSignal) =>
     request<AIConfig>("/api/ai/config", { signal }),
   agentQuota: (provider: "codex" | "claude", signal?: AbortSignal) =>
@@ -796,10 +876,12 @@ export const api = {
       >;
       readingStatus?: ReadingStatus;
     },
+    options: { signal?: AbortSignal } = {},
   ) =>
     request<Document>(`/api/documents/${id}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
+      signal: options.signal,
     }),
   saveCover: (id: string, image: Blob) =>
     request<void>(`/api/documents/${encodeURIComponent(id)}/cover`, {
@@ -824,7 +906,8 @@ export const api = {
     annotation: Pick<
       Annotation,
       "kind" | "location" | "quote" | "note" | "color"
-    >,
+    > &
+      Pick<Partial<Annotation>, "answerId">,
   ) =>
     annotationRequest<components["schemas"]["SavedAnnotation"]>(
       `/api/documents/${id}/annotations`,
@@ -847,6 +930,8 @@ export const api = {
     patch: {
       note?: string;
       answerId?: string;
+      /** Appends a chat answer to the note once; not with note or answerId. */
+      appendAnswer?: { id: string; text: string };
       resolved?: boolean;
       color?: string;
       tags?: string[];
@@ -857,6 +942,24 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify(patch),
+      },
+    ),
+  /**
+   * Replaces an annotation's note card; null clears it. Card moves are layout,
+   * not edits, so they skip the undo session.
+   */
+  updateAnnotationCard: (
+    id: string,
+    annotation: string,
+    card: AnnotationCard | null,
+    signal?: AbortSignal,
+  ) =>
+    request<Annotation>(
+      `/api/documents/${encodeURIComponent(id)}/annotations/${encodeURIComponent(annotation)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ card }),
+        signal,
       },
     ),
   documentNote: (id: string) =>
@@ -899,54 +1002,155 @@ export const api = {
     }),
   messages: (id: string, signal?: AbortSignal) =>
     request<Message[]>(`/api/documents/${id}/messages`, { signal }),
-  chatSessions: (id: string, signal?: AbortSignal) =>
-    request<DocumentChatSession[]>(`/api/documents/${id}/chat-sessions`, {
+  chooseChatWorkDirectory: (signal?: AbortSignal) =>
+    request<{ directory: string }>("/api/chat-workspaces/choose-directory", {
+      method: "POST",
       signal,
     }),
-  createChatSession: (id: string, provider: string) =>
-    request<DocumentChatSession>(`/api/documents/${id}/chat-sessions`, {
+  chatWorkspaces: (signal?: AbortSignal) =>
+    request<components["schemas"]["ChatWorkspace"][]>("/api/chat-workspaces", {
+      signal,
+    }),
+  registerChatWorkspace: (directory: string) =>
+    request<components["schemas"]["ChatWorkspace"]>("/api/chat-workspaces", {
       method: "POST",
-      body: JSON.stringify({ provider }),
+      body: JSON.stringify({ directory }),
+    }),
+  renameChatWorkspace: (id: string, name: string) =>
+    request<components["schemas"]["ChatWorkspace"]>(
+      `/api/chat-workspaces/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify({ name }) },
+    ),
+  deleteChatWorkspaceSessions: (id: string) =>
+    request<{ deleted: number }>(
+      `/api/chat-workspaces/${encodeURIComponent(id)}/sessions`,
+      { method: "DELETE" },
+    ),
+  removeChatWorkspace: (id: string) =>
+    request<{ ok: boolean }>(`/api/chat-workspaces/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  workbenchActivity: (signal?: AbortSignal) =>
+    request<WorkbenchActivity[]>("/api/workbench/activity", { signal }),
+  dismissWorkbenchActivity: (runId: string) =>
+    request<undefined>(`/api/workbench/activity/${encodeURIComponent(runId)}`, {
+      method: "DELETE",
+    }),
+  workbenchArtifacts: (signal?: AbortSignal) =>
+    request<WorkbenchArtifact[]>(workbenchArtifactsPath, { signal }),
+  workbenchArtifact: (id: string, signal?: AbortSignal) =>
+    request<WorkbenchArtifactDetail>(artifactPath(id), { signal }),
+  saveWorkbenchArtifact: (sessionId: string, messageId: string) =>
+    request<WorkbenchArtifactDetail>(workbenchArtifactsPath, {
+      method: "POST",
+      body: JSON.stringify({ sessionId, messageId }),
+    }),
+  updateWorkbenchArtifact: (id: string, changes: { content: string; revision: string }) =>
+    request<WorkbenchArtifactDetail>(artifactPath(id), {
+      method: "PATCH",
+      body: JSON.stringify(changes),
+    }),
+  deleteWorkbenchReport: (id: string): Promise<void> =>
+    request<undefined>(artifactPath(id), { method: "DELETE" }),
+  workbenchArtifactFile: async (id: string, signal?: AbortSignal) => {
+    const response = await diagnosticFetch(`${artifactPath(id)}/file`, {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      signal,
+    });
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => undefined);
+      const message = body && typeof body === "object" && "error" in body &&
+        typeof body.error === "string" ? body.error : `无法读取产出 (${response.status})`;
+      throw new RequestError(message, undefined, undefined, response.status);
+    }
+    return response.blob();
+  },
+  copyWorkbenchArtifact: (id: string) =>
+    request<WorkbenchArtifactDetail>(`${artifactPath(id)}/copy`, { method: "POST" }),
+  workbenchAutomations: (signal?: AbortSignal) =>
+    request<WorkbenchAutomation[]>(workbenchAutomationsPath, { signal }),
+  createWorkbenchAutomation: (input: WorkbenchAutomationInput) =>
+    request<WorkbenchAutomation>(workbenchAutomationsPath, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateWorkbenchAutomation: (id: string, patch: Partial<WorkbenchAutomationInput> & { enabled?: boolean }) =>
+    request<WorkbenchAutomation>(automationPath(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteWorkbenchAutomation: (id: string): Promise<void> =>
+    request<undefined>(automationPath(id), { method: "DELETE" }),
+  runWorkbenchAutomation: (id: string) =>
+    request<WorkbenchAutomationRun>(`${automationPath(id)}/run`, { method: "POST" }),
+  workbenchAutomationRuns: (id: string, signal?: AbortSignal) =>
+    request<WorkbenchAutomationRun[]>(`${automationPath(id)}/runs`, { signal }),
+  workbenchAutomationRunsForSession: (sessionId: string, signal?: AbortSignal) =>
+    request<WorkbenchAutomationRun[]>(
+      `${workbenchAutomationsPath}/runs?${new URLSearchParams({ sessionId })}`,
+      { signal },
+    ),
+  chatSessions: (id: string, signal?: AbortSignal) =>
+    request<DocumentChatSession[]>(chatSessionsPath(id), { signal }),
+  createChatSession: (id: string, provider: string, title?: string, workspaceId?: string) =>
+    request<DocumentChatSession>(chatSessionsPath(id), {
+      method: "POST",
+      body: JSON.stringify({ provider, title, workspaceId }),
     }),
   updateChatSession: (
     id: string,
     sessionId: string,
-    patch: { title?: string; provider?: string },
+    patch: components["schemas"]["UpdateGlobalChatSession"] &
+      components["schemas"]["UpdateDocumentChatSession"],
   ) =>
     request<DocumentChatSession>(
-      `/api/documents/${id}/chat-sessions/${sessionId}`,
+      chatSessionPath(id, sessionId),
       { method: "PATCH", body: JSON.stringify(patch) },
     ),
-  deleteChatSession: (id: string, sessionId: string) =>
-    request<{ ok: boolean }>(
-      `/api/documents/${id}/chat-sessions/${sessionId}`,
-      { method: "DELETE" },
-    ),
+  /** An empty documentId deletes a workbench session. */
+  deleteChatSession: (documentId: string, sessionId: string) =>
+    request<{ ok: boolean }>(chatSessionPath(documentId, sessionId), {
+      method: "DELETE",
+    }),
+  forkChatSession: (sessionId: string) =>
+    request<DocumentChatSession>(`${chatSessionPath("", sessionId)}/fork`, { method: "POST" }),
   sessionMessages: (id: string, sessionId: string, signal?: AbortSignal) =>
-    request<Message[]>(
-      `/api/documents/${id}/chat-sessions/${sessionId}/messages`,
-      { signal },
+    request<Message[]>(`${chatSessionPath(id, sessionId)}/messages`, { signal }),
+  applyWorkbenchFolderPlan: (sessionId: string, messageId: string) =>
+    request<WorkbenchFolderPlan>(
+      `${chatSessionPath("", sessionId)}/messages/${encodeURIComponent(messageId)}/folder-plan/apply`,
+      { method: "POST" },
     ),
   startChatRun: (
     id: string,
     sessionId: string,
-    input: {
+    input: Pick<Message, "libraries" | "documentIds"> & {
       provider: string;
       prompt: string;
       skill?: string;
       context: string;
       userMessageId?: string;
       webSearch?: boolean;
-      references: SourceReference[];
-      attachments: string[];
+      references?: SourceReference[];
+      attachments?: string[];
+      files?: File[];
       readingLocation?: DocumentLocation;
     },
-  ) =>
-    request<ChatRun>(`/api/documents/${id}/chat-sessions/${sessionId}/chat`, {
+  ) => {
+    const { files, ...question } = input;
+    const json = JSON.stringify(question);
+    let body: string | FormData = json;
+    if (files?.length) {
+      body = new FormData();
+      body.append("input", json);
+      for (const file of files) body.append("files", file);
+    }
+    return request<ChatRun>(`${chatSessionPath(id, sessionId)}/chat`, {
       method: "POST",
-      body: JSON.stringify(input),
+      body,
       signal: AbortSignal.timeout(30_000),
-    }),
+    });
+  },
   continueChatRun: (
     id: string,
     sessionId: string,
@@ -954,7 +1158,7 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     request<ChatRun>(
-      `/api/documents/${id}/chat-sessions/${sessionId}/runs/${runId}/continue`,
+      `${chatRunPath(id, sessionId, runId)}/continue`,
       {
         method: "POST",
         signal: signal
@@ -964,9 +1168,23 @@ export const api = {
     ),
   cancelChatRun: (id: string, sessionId: string, runId: string) =>
     request<{ ok: boolean }>(
-      `/api/documents/${id}/chat-sessions/${sessionId}/runs/${runId}/cancel`,
+      `${chatRunPath(id, sessionId, runId)}/cancel`,
       { method: "POST", signal: AbortSignal.timeout(30_000) },
     ),
+  steerChatRun: (
+    id: string,
+    sessionId: string,
+    runId: string,
+    input: Pick<ChatRunInstruction, "id" | "text">,
+    signal?: AbortSignal,
+  ) =>
+    request<ChatRunInstruction>(`${chatRunPath(id, sessionId, runId)}/steer`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000),
+    }),
   liveReadSource: (
     id: string,
     session: string,
@@ -978,6 +1196,19 @@ export const api = {
     request<SourceReference>(
       `/api/documents/${encodeURIComponent(id)}/chat-sessions/${encodeURIComponent(session)}/runs/${encodeURIComponent(run)}/read-sources/${encodeURIComponent(attempt)}/${encodeURIComponent(source)}`,
       { signal },
+    ),
+  resolveLibraryPassage: (resource: LibraryResourceRef) =>
+    request<DocumentLocation>(
+      `/api/documents/${encodeURIComponent(resource.documentId)}/library-passage`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          blockId: resource.blockId,
+          page: resource.page,
+          href: resource.href,
+          contentHash: resource.contentHash,
+        }),
+      },
     ),
   validateEvidence: (id: string, message: string, source: string) =>
     request<{ valid: boolean }>(
@@ -1066,11 +1297,12 @@ export const api = {
     library: LibraryMode,
     from: string,
     to?: string,
-    paperPreferences?: LibraryPreferences["papers"],
+    /** The library's sidebar preferences, saved in the same transaction. */
+    preferences?: LibraryPreferences[LibraryMode],
   ) =>
     request<{ changed: number }>(`/api/libraries/${library}/folders`, {
       method: "POST",
-      body: JSON.stringify({ from, to, paperPreferences }),
+      body: JSON.stringify({ from, to, preferences }),
     }),
   paperTagCatalog: () =>
     request<PaperTagCatalog>("/api/libraries/papers/tag-catalog"),
@@ -1079,10 +1311,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name }),
     }),
-  changeLibraryTag: (library: LibraryMode, from: string, to?: string, expectedCount?: number) =>
+  changeLibraryTag: (
+    library: LibraryMode,
+    from: string,
+    to?: string,
+    expectedDocumentIds?: string[] | number,
+  ) =>
     request<{ changed: number }>(`/api/libraries/${library}/tags`, {
       method: "POST",
-      body: JSON.stringify({ from, to, expectedCount }),
+      body: JSON.stringify(typeof expectedDocumentIds === "number" ? { from, to, expectedCount: expectedDocumentIds } : { from, to, expectedDocumentIds }),
     }),
   backfillPaperTitles: () =>
     request<{ translated: number; failed: number }>(
@@ -1165,11 +1402,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  gpu: () => request<GPUStatus>("/api/gpu"),
+  updateGPU: (payload: GPUAction) =>
+    request<GPUStatus>("/api/gpu", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   settings: () => request<Partial<ReaderTheme>>("/api/settings"),
-  saveSettings: (theme: ReaderTheme) =>
+  saveSettings: (
+    theme: ReaderTheme,
+    options: { signal?: AbortSignal } = {},
+  ) =>
     request<ReaderTheme>("/api/settings", {
       method: "PUT",
       body: JSON.stringify(theme),
+      signal: options.signal,
     }),
 };
 export async function chat(
@@ -1243,7 +1490,7 @@ export async function watchChatRun(
   emit: (event: ChatStreamEvent) => void,
 ) {
   const response = await diagnosticFetch(
-    `/api/documents/${id}/chat-sessions/${sessionId}/runs/${runId}/events`,
+    `${chatRunPath(id, sessionId, runId)}/events`,
     { headers: { Authorization: `Bearer ${sessionToken}` }, signal },
   );
   if (!response.ok) {

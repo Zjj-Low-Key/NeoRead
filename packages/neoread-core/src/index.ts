@@ -198,11 +198,10 @@ export interface JournalRankConfig {
   selected: string[];
   available: { key: string; name: string }[];
 }
-export interface PaperLibraryPreferences {
-  /** Category (folder) order, including categories without papers. */
+/** Sidebar organization kept separately by the book and paper libraries. */
+export interface LibrarySidebarPreferences {
+  /** Category (folder) order, including categories without documents. */
   categories?: string[];
-  /** Categories that collect every paper carrying all of their tags. */
-  smartCategories?: SmartCategory[];
   /** Pinned sidebar entries: "view:<id>", "folder:<path>", "smart:<id>" or "doc:<id>". */
   pinned?: string[];
   /** Hidden built-in views ("view:<id>") and categories ("folder:<path>", "smart:<id>"). */
@@ -211,12 +210,16 @@ export interface PaperLibraryPreferences {
   collapsed?: string[];
   /** Folded sidebar sections, by heading ("置顶", "阅读", "分类", "最近阅读"). */
   collapsedSections?: string[];
-  /** A category also lists papers filed in its subcategories (default on). */
+  /** A category also lists documents filed in its subcategories (default on). */
   subcategoryItems?: boolean;
-  /** Paper pairs ("<id>:<id>", ids sorted) marked as not duplicates. */
-  notDuplicates?: string[];
   /** Colored categories; the n-th one is toggled with the number key n. */
   colorCategories?: { name: string; color: string }[];
+}
+export interface PaperLibraryPreferences extends LibrarySidebarPreferences {
+  /** Categories that collect every paper carrying all of their tags. */
+  smartCategories?: SmartCategory[];
+  /** Paper pairs ("<id>:<id>", ids sorted) marked as not duplicates. */
+  notDuplicates?: string[];
   sort?: PaperSort;
   /** Reverse the natural order of `sort`. */
   sortReverse?: boolean;
@@ -241,6 +244,12 @@ export interface PaperLibraryPreferences {
   citationStyle?: "gb7714" | "apa" | "bibtex" | "ris" | "csl-json";
   citationOrder?: "author" | "year" | "custom";
 }
+export interface BookLibraryPreferences extends LibrarySidebarPreferences {
+  /** Width of the book detail panel in CSS pixels. */
+  detailWidth?: number;
+  /** Size of book cards relative to the default. */
+  cardScale?: number;
+}
 export interface SmartCategory {
   id: string;
   name: string;
@@ -256,12 +265,7 @@ export interface LibraryPreferences {
   /** Show saved title translations in both libraries (default off). */
   showBilingualTitles?: boolean;
   papers?: PaperLibraryPreferences;
-  books?: {
-    /** Width of the book detail panel in CSS pixels. */
-    detailWidth?: number;
-    /** Size of book cards relative to the default. */
-    cardScale?: number;
-  };
+  books?: BookLibraryPreferences;
 }
 /** First-run guide and release notes, stored with the library. */
 export interface GuidePreferences {
@@ -349,8 +353,33 @@ export interface Annotation {
   answerId?: string;
   /** A question closed without an answer. */
   resolved?: boolean;
+  /** Chat answers appended to the note, each once. */
+  answerIds?: string[];
   /** The reader's labels for filtering annotations. */
   tags?: string[];
+  /** Where the always-shown note card sits; absent → its default place. */
+  card?: AnnotationCard;
+}
+/** Order of a paragraph, used when its block ID no longer exists. */
+export type AnnotationCardOrder =
+  | { chapter: number; block: number }
+  | { page: number; block: number };
+/** Where an always-shown note card sits; every field is optional. */
+export interface AnnotationCard {
+  /** Resized box in card units, shared by every view; absent → fit text. */
+  w?: number;
+  h?: number;
+  /** Original PDF page: card top-left from the annotation end, card units. */
+  page?: { x: number; y: number };
+  /** Reflowed, translated and EPUB text: relative to one paragraph box. */
+  text?: {
+    blockId: string;
+    side: "source" | "translation";
+    /** 0,0 = box top-left, 1,1 = bottom-right; unclamped. */
+    u: number;
+    v: number;
+    order?: AnnotationCardOrder;
+  };
 }
 export interface SearchResult {
   id: string;
@@ -363,6 +392,8 @@ export interface SelectionAnchor {
   x: number;
   top: number;
   bottom: number;
+  /** Top of the selection's first painted line; editors open above it. */
+  first?: number;
 }
 export interface ReaderSelection {
   /** Independent sides selected together, saved as separate highlights. */
@@ -371,9 +402,14 @@ export interface ReaderSelection {
   context?: { before: string; after: string };
   /** Transient renderer viewport position; never persist as a document anchor. */
   anchor?: SelectionAnchor;
+  /** Set when the text was quoted from a saved annotation, not the reader. */
+  annotationId?: string;
   text: string;
   location: DocumentLocation;
 }
+/** Annotation tool modes: anything but "select" annotates text as it is selected. */
+export type AnnotationTool = "select" | "highlight" | "underline" | "note";
+export type AnnotationToolbarPosition = "top" | "bottom" | "left" | "right";
 export interface ReaderAnnotationTarget {
   ids: string[];
   anchor: SelectionAnchor;
@@ -394,8 +430,6 @@ export interface ReaderLayout {
 export interface ReaderTheme {
   /** Ordered open documents and the selected document; null selects the library. */
   readingSession?: { documentIds: string[]; activeId: string | null };
-  /** Open documents in tabs; otherwise opening one replaces the current document. */
-  documentTabs?: boolean;
   /** App-controlled motion preference; independent of the operating system. */
   reducedMotion?: boolean;
   readerLayout?: Partial<ReaderLayout>;
@@ -403,11 +437,15 @@ export interface ReaderTheme {
   autoCopySelection?: boolean;
   /** Remembered library navigation sidebar width, in CSS pixels. */
   librarySidebarWidth?: number;
+  /** Remembered workbench sidebar width, in CSS pixels. */
+  workbenchSidebarWidth?: number;
+  /** Remembered library quick chat panel width, in CSS pixels. */
+  quickChatWidth?: number;
+  /** The language the reader reads natively: matching documents skip translation. */
+  primaryLanguage?: "zh" | "en";
   autoTranslatePDF?: boolean;
   /** 0 means manual only; otherwise auto translate papers up to this many pages. */
   autoTranslateMaxPages?: number;
-  /** Minimum layout score for figure panels, 0.2–0.5; lower finds more subfigures. */
-  layoutPanelConfidence?: number;
   /** Concurrent formula and table image conversions, 1–5. */
   formulaConcurrency?: number;
   /** Concurrent text translation batches, 1–5. */
@@ -417,8 +455,6 @@ export interface ReaderTheme {
   /** Contrast used for PDF text and paper while the dark reading appearance is active. */
   pdfDarkContrast?: "high" | "soft";
   autoGenerateOverview?: boolean;
-  /** Estimated total document-agent context; output and history reserve is included. */
-  documentContextTokens?: number;
   appearance?: Appearance;
   /** Following the system: the palette used while the system is light. */
   systemLightMode?: Exclude<PaletteMode, "dark">;
@@ -451,6 +487,7 @@ export interface ReaderTheme {
   /** AI conversation font: "sans-serif" keeps the interface font. */
   assistantFontFamily?: string;
   assistantFontWeight?: "normal" | "bold";
+  showAgentTokenUsage?: boolean;
   /** "sans-serif", "serif" or an installed font family name. */
   translationFontFamily?: string;
   linkTranslationAnnotations?: boolean;
@@ -458,6 +495,8 @@ export interface ReaderTheme {
   textReflow?: boolean;
   /** Show only reflowed source text in PDF original mode. */
   sourceReflow?: boolean;
+  /** The reading mode switch shows icons without labels; on unless false. */
+  readingModeIconsOnly?: boolean;
   /** Translation panes show formula images instead of their conversion. */
   formulaOriginal?: boolean;
   /** Translation panes show table images instead of their conversion; on unless false. */
@@ -469,21 +508,44 @@ export interface ReaderTheme {
   highlightColors?: HighlightColor[];
   /** Reflowable EPUB text scrolls vertically unless pages are chosen. */
   epubFlow?: "scroll" | "paginated";
-  /** Show annotation note cards for visible notes without hovering. */
+  /**
+   * Show note cards without hovering: pinned to the original PDF page, and at
+   * a default place in reflowed, translated and EPUB text.
+   */
   alwaysShowAnnotationCards?: boolean;
   /** Annotation note card opacity, 0.2–1. */
   annotationCardOpacity?: number;
   /**
-   * Per annotation: card top-left from the end of its annotation and an
-   * optional resized box, in card units (CSS px at 100% PDF zoom).
+   * Legacy, read only: per annotation, in card units (CSS px at 100% PDF
+   * zoom), the card's top-left from the end of its annotation on the PDF page
+   * and an optional resized box. Cards now store `Annotation.card`; this
+   * applies only to annotations without one.
    */
   annotationCardLayouts?: Record<
     string,
-    { x: number; y: number; w?: number; h?: number }
+    { x?: number; y?: number; w?: number; h?: number }
   >;
   /** The text selection toolbar opens on right click instead of on selecting. */
   selectionToolbarOnContextMenu?: boolean;
+  /** Tools left out of the text selection toolbar; tools added later show by default. */
+  hiddenSelectionTools?: SelectionTool[];
+  /** Shows the floating annotation tool bar; hidden, selecting is the only tool. */
+  annotationToolbarShown?: boolean;
+  /** Edge of the reading area the floating annotation tool bar docks to. */
+  annotationToolbarPosition?: AnnotationToolbarPosition;
 }
+/** The text selection toolbar's tools, in toolbar order. */
+export const selectionTools = [
+  "highlight",
+  "underline",
+  "note",
+  "question",
+  "askAI",
+  "quote",
+  "citeNote",
+  "translate",
+] as const;
+export type SelectionTool = (typeof selectionTools)[number];
 export function validBrandColor(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -509,14 +571,12 @@ export interface HighlightColor {
   label: string;
 }
 export const defaultTheme: ReaderTheme = {
-  documentTabs: true,
   reducedMotion: false,
   autoCopySelection: false,
   autoTranslatePDF: true,
   pdfDarkImageMode: "adaptive",
   pdfDarkContrast: "soft",
   autoGenerateOverview: false,
-  documentContextTokens: 0,
   appearance: defaultAppearance,
   mode: defaultAppearance,
   fontSize: 1.15,
@@ -530,21 +590,29 @@ export const defaultTheme: ReaderTheme = {
   assistantFontScale: 1,
   assistantFontFamily: "sans-serif",
   assistantFontWeight: "normal",
+  showAgentTokenUsage: false,
   translationFontFamily: "serif",
   translationFontWeight: "bold",
   linkTranslationAnnotations: true,
   textReflow: false,
   sourceReflow: false,
+  readingModeIconsOnly: true,
   formulaOriginal: false,
   tableOriginal: true,
   blockFocus: true,
   epubFlow: "scroll",
   alwaysShowAnnotationCards: true,
-  annotationCardOpacity: 0.9,
+  annotationCardOpacity: 0.8,
   selectionToolbarOnContextMenu: false,
 };
 export type PDFBlockAction =
-  "attach" | "preview" | "copy" | "explain" | "translate";
+  | "attach"
+  | "preview"
+  | "copy"
+  | "explain"
+  | "translate"
+  | "note"
+  | "removeNote";
 export interface ReadingAnchor {
   blockId: string;
   fraction: number;
@@ -574,6 +642,16 @@ export interface LinkPreview {
   /** Re-render the crop from the PDF at the requested physical pixel width. */
   renderImage?: (width: number, signal: AbortSignal) => Promise<string>;
 }
+/**
+ * A paragraph-specific icon action in a hovered block's toolbar, shown before
+ * the shared ones. `icon` is an element of the renderer's UI framework.
+ */
+export interface ReaderBlockTool {
+  action: string;
+  label: string;
+  icon: unknown;
+  run: () => void;
+}
 export interface ReaderEvents {
   /** Show (or hide with null) a preview of an internal link's target. */
   linkPreview?: (preview: LinkPreview | null) => void;
@@ -598,6 +676,8 @@ export interface ReaderEvents {
     action: PDFBlockAction,
     translation?: ReaderSelection,
   ) => void;
+  /** Paragraph-specific actions for a hovered EPUB paragraph's toolbar. */
+  epubBlockTools?: (block: EPUBReadingBlock) => ReaderBlockTool[];
   blockHover?: (block: PDFBlock | null) => void;
   annotation?: (target: ReaderAnnotationTarget | null) => void;
   /** Hover preview only; never select or copy annotation text. */
@@ -676,6 +756,8 @@ export interface ReaderAdapter {
   focusBlock?(blockId: string, layout: "source" | "parallel"): Promise<void>;
   /** Center the paragraph containing a saved location, like clicking it. */
   focusLocation?(location: DocumentLocation): Promise<void>;
+  /** Scroll a saved annotation into view at once, keeping the zoom. */
+  jumpToAnnotation?(location: DocumentLocation): Promise<void>;
   /** Center the source block for a chat reference when one can be located. */
   focusReference?(location: DocumentLocation, text: string): Promise<boolean>;
   /** Briefly mark the source block after following a chat reference. */
@@ -691,6 +773,8 @@ export interface ReaderAdapter {
   /** Drop a saved snapshot after newer input supersedes its restoration. */
   discardSourceZoom?(): void;
   cancelBlockFocus?(): void;
+  /** Re-render the hovered paragraph's toolbar after its tools changed. */
+  refreshBlockTools?(): void;
   destroy(): Promise<void>;
 }
 export function locationLabel(location?: DocumentLocation): string {
@@ -727,6 +811,8 @@ export interface SourceReference {
   text: string;
   location: DocumentLocation;
   kind?: "selection" | "section";
+  /** The saved annotation a selection was quoted from, if not the reader. */
+  annotationId?: string;
 }
 export interface ImageAttachment {
   id: string;
@@ -734,6 +820,29 @@ export interface ImageAttachment {
   label: string;
   caption?: string;
 }
+export interface WorkToolTrace {
+  engine: "pi" | "go";
+  request?: string;
+  output?: string;
+  result?: string;
+  diff?: string;
+  exitCode?: number;
+  durationMs?: number;
+  truncated?: boolean;
+}
+export interface LibraryResourceRef {
+  id: string;
+  kind: "document" | "passage" | "annotation";
+  documentId: string;
+  title: string;
+  label?: string;
+  blockId?: string;
+  page?: number;
+  href?: string;
+  annotationId?: string;
+  contentHash?: string;
+}
+
 export interface ToolActivity {
   id: string;
   kind: "search" | "web" | "tool";
@@ -751,6 +860,8 @@ export interface ToolActivity {
   detail?: string;
   startedAt: string;
   finishedAt?: string;
+  work?: WorkToolTrace;
+  resources?: LibraryResourceRef[];
 }
 export interface WebSource {
   id: string;
@@ -762,11 +873,42 @@ export interface WebSource {
   publishedAt?: string;
   truncated?: boolean;
 }
+export type WorkTimelinePart =
+  | { kind: "reasoning" | "commentary"; text: string }
+  | { kind: "tool"; toolId: string };
+
+export interface WorkbenchFolderPlan {
+  library: LibraryMode;
+  create: string[];
+  assignments: {
+    documentId: string;
+    title: string;
+    to: string;
+    from?: string;
+    before: string[];
+  }[];
+  deleteFolders?: { path: string; documentCount: number }[];
+  trashPapers?: { documentId: string; title: string; createdAt: string }[];
+  appliedAt?: string;
+}
+
 export interface Message {
+  usage?: TokenCounts;
   /** Local skill name explicitly selected for this user question. */
   skill?: string;
   webSearch?: boolean;
   tools?: ToolActivity[];
+  workTimeline?: WorkTimelinePart[];
+  workbenchReportDraft?: {
+    title: string;
+    content: string;
+    published?: boolean;
+    resources?: LibraryResourceRef[];
+  };
+  workbenchFolderPlan?: WorkbenchFolderPlan;
+  chatRun?: ChatRun;
+  /** History-only applied instructions inherited by a fork, not a managed run. */
+  appliedInstructions?: ChatRunInstruction[];
   webSources?: WebSource[];
   sessionId?: string;
   /** Provider-returned thinking, displayed separately and never added to answer context. */
@@ -775,6 +917,8 @@ export interface Message {
   readingLocation?: DocumentLocation;
   attachments?: ImageAttachment[];
   context?: string;
+  libraries?: LibraryMode[];
+  documentIds?: string[];
   references?: SourceReference[];
   id: string;
   documentId: string;
@@ -790,6 +934,8 @@ export interface ProcessingStage {
 }
 export interface Processing {
   retranslating?: boolean;
+  /** A re-recognition still parsing its new layout; nothing is translated yet. */
+  reparsing?: boolean;
   /** Changes when a reparse publishes new source; readers reload source and translations. */
   layoutRevision?: string;
   autoTranslateMaxPages?: number;
@@ -895,7 +1041,7 @@ export interface AICapability {
 }
 export interface APIConnection {
   /** openai is Chat Completions. "auto" only appears in configurations saved before the explicit choice. */
-  protocol?: "openai" | "responses" | "anthropic" | "auto";
+  protocol?: "openai" | "responses" | "anthropic" | "gemini" | "auto";
   url: string;
   model: string;
   key?: string;
@@ -933,6 +1079,8 @@ export interface AIConfig {
   visionEfforts?: Record<string, Record<string, ReasoningEffort>>;
   /** Model IDs the user added beside the API endpoint's /models list. */
   apiModels?: string[];
+  /** API models kept in the list but never chosen or recommended. */
+  apiDisabledModels?: string[];
   /** Named connections; model settings are not stored with a profile. */
   apiProfiles?: APIProfile[];
   activeAPIProfile?: string;
@@ -960,6 +1108,8 @@ export interface AgentModel {
   recommendedFor?: ModelTask[];
   /** API agent: a model ID the user added. */
   custom?: boolean;
+  /** API agent: the user disabled this model. */
+  disabled?: boolean;
   /** API agent: this model's own check result. */
   capability?: AICapability;
 }
@@ -1085,6 +1235,13 @@ export type {
 export type { UpdateProgress } from "./update-progress";
 export type { CommandLineStatus } from "./command-line";
 
+export interface ChatRunInstruction {
+  id: string;
+  text: string;
+  status: "queued" | "applied" | "not-applied";
+  createdAt?: string;
+}
+
 export interface ChatRun {
   id: string;
   sessionId: string;
@@ -1096,13 +1253,101 @@ export interface ChatRun {
   resumable?: boolean;
   startedAt: string;
   finishedAt?: string;
+  instructions?: ChatRunInstruction[];
+  stoppedOutput?: {
+    content?: string;
+    reasoning?: string;
+    tools?: ToolActivity[];
+    workTimeline?: WorkTimelinePart[];
+  };
 }
+export type ChatSessionMode = "chat" | "work";
+export type WorkPermission = "read-only" | "workspace-write" | "workspace-native" | "full-access";
 export interface DocumentChatSession {
+  mode?: ChatSessionMode;
+  workDirectory?: string;
+  workPermission?: WorkPermission;
   id: string;
   documentId: string;
   title: string;
   provider: string;
   createdAt: string;
   updatedAt: string;
+  pinned?: boolean;
+  archived?: boolean;
+  automation?: boolean;
   latestRun?: ChatRun;
+}
+
+export interface WorkbenchArtifact {
+  id: string;
+  title: string;
+  kind: "markdown" | "file";
+  source: "manual" | "agent" | "automation";
+  createdAt: string;
+  sessionId: string;
+  messageId?: string;
+  chatRunId?: string;
+  automationId?: string;
+  automationRunId?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  sessionTitle?: string;
+  filename?: string;
+  mediaType?: string;
+  size?: number;
+}
+
+export interface WorkbenchArtifactDetail extends WorkbenchArtifact {
+  content?: string;
+  revision?: string;
+  resources?: LibraryResourceRef[];
+  available: boolean;
+  changed?: boolean;
+  savedCopy?: boolean;
+}
+
+export interface WorkbenchAutomationRule {
+  kind: "once" | "daily" | "weekly" | "monthly" | "paper-import";
+  timeZone: string;
+  at?: string;
+  time?: string;
+  weekdays?: number[];
+  dayOfMonth?: number;
+}
+
+export interface WorkbenchAutomationInput {
+  name: string;
+  prompt: string;
+  workspaceId?: string;
+  provider: string;
+  model?: string;
+  libraries: LibraryMode[];
+  documentIds?: string[];
+  target: "reuse" | "new";
+  rule: WorkbenchAutomationRule;
+}
+
+export interface WorkbenchAutomationRun {
+  id: string;
+  automationId: string;
+  sessionId?: string;
+  chatRunId?: string;
+  userMessageId?: string;
+  status: "queued" | "running" | "completed" | "failed" | "interrupted";
+  trigger: "schedule" | "manual" | "paper-import";
+  scheduledAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+export interface WorkbenchAutomation extends WorkbenchAutomationInput {
+  id: string;
+  status: "enabled" | "paused" | "ended" | "deleted";
+  createdAt: string;
+  updatedAt: string;
+  nextAt?: string;
+  sessionId?: string;
+  lastRun?: WorkbenchAutomationRun;
 }

@@ -34,6 +34,13 @@ type documentText struct {
 	Blocks      []textBlock `json:"blocks"`
 }
 
+func libraryPDFText(block PDFBlock) string {
+	if isImageAsset(block) {
+		return strings.TrimSpace(block.Caption)
+	}
+	return strings.TrimSpace(block.Text)
+}
+
 // readDocumentText returns the readable blocks of a document in reading order.
 func (s *Server) readDocumentText(d Document, translations bool) (documentText, error) {
 	out := documentText{DocumentID: d.ID, Type: d.Type, Blocks: []textBlock{}}
@@ -73,10 +80,7 @@ func (s *Server) readDocumentText(d Document, translations bool) (documentText, 
 			if isPDFPageDecoration(b) {
 				continue
 			}
-			text := strings.TrimSpace(b.Text)
-			if isImageAsset(b) {
-				text = strings.TrimSpace(b.Caption)
-			}
+			text := libraryPDFText(b)
 			// A captionless table has no source text but may have converted Markdown.
 			if text == "" && !(translations && isTable(b)) {
 				continue
@@ -202,6 +206,7 @@ type searchHit struct {
 	BlockID    string `json:"blockId"`
 	Side       string `json:"side"`
 	Excerpt    string `json:"excerpt"`
+	SourceHash string `json:"-"`
 }
 
 // searchTerms splits a query into lowercase terms; a block must contain all.
@@ -250,6 +255,7 @@ type librarySearchCoverage struct {
 	Failed      int            `json:"failed"`
 	Reasons     map[string]int `json:"failureCounts,omitempty"`
 	lastFailure error
+	matched     int
 }
 
 // searchLibrary scans the text of every document in reading order. Documents
@@ -291,11 +297,18 @@ func (s *Server) searchLibrary(ctx context.Context, docs []Document, terms []str
 				if side.text == "" || !matchesAll(side.text, terms) {
 					continue
 				}
+				if coverage != nil {
+					coverage.matched++
+				}
 				if offset > 0 {
 					offset--
 					break
 				}
-				hits = append(hits, searchHit{DocumentID: d.ID, Title: d.Title, Type: d.Type, Unit: b.Unit, Href: b.Href, BlockID: b.ID, Side: side.name, Excerpt: searchExcerpt(side.text, terms[0])})
+				hit := searchHit{DocumentID: d.ID, Title: d.Title, Type: d.Type, Unit: b.Unit, Href: b.Href, BlockID: b.ID, Side: side.name, Excerpt: searchExcerpt(side.text, terms[0])}
+				if coverage != nil {
+					hit.SourceHash = libraryContentHash(b.Text)
+				}
+				hits = append(hits, hit)
 				if len(hits) == limit {
 					return hits, nil
 				}

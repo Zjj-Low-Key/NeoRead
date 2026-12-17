@@ -1,4 +1,13 @@
-import type { Annotation, ReaderAnnotationTarget } from "@neoread/core";
+import type {
+  Annotation,
+  PDFBlock,
+  ReaderAnnotationTarget,
+} from "@neoread/core";
+import {
+  createFigureNoteMarker,
+  figureNotes,
+  setFigureNoteIds,
+} from "./figure-notes";
 import {
   addNoteAnchorSource,
   noteAnchorsChanged,
@@ -9,6 +18,11 @@ import {
 // Observe the text layer without intercepting text selection or PDF links.
 export class PDFAnnotationLayer {
   private annotations: Annotation[] = [];
+  private blocks: PDFBlock[] = [];
+  /** Annotations on image blocks: a corner badge, without a tint over the image. */
+  private figures = new Set<string>();
+  /** Noted image blocks; matched when annotations or blocks change, not per page render. */
+  private figureBlocks = new Map<string, string[]>();
   private pressed?: { x: number; y: number };
   private geometryStyles = new WeakMap<
     HTMLElement,
@@ -16,18 +30,26 @@ export class PDFAnnotationLayer {
   >();
   private removeNoteAnchors: () => void;
   /**
-   * Cards are clipped to the reader viewport by this layer beside the scroll
-   * container; PDF.js never clears it and reader listeners never see it.
+   * Always-shown cards, inside the scroll container beside the pages: they
+   * scroll with the page on the compositor and the container clips them.
+   * PDF.js never clears it and reader listeners skip the cards.
    */
   private cardLayer = document.createElement("div");
   /** Live annotation ends, stable per annotation so positioning can subscribe. */
   private noteEnds = new Map<
     string,
-    { page: Element; anchor: NoteAnchorElement }
+    {
+      page: Element;
+      /** The note marker at the annotation's last line. */
+      anchor: NoteAnchorElement;
+      /** The annotation's first line, where a new card opens above it. */
+      start: NoteAnchorElement;
+    }
   >();
   constructor(
     private host: HTMLElement,
     private activate: (target: ReaderAnnotationTarget) => void,
+    private hover: (target: ReaderAnnotationTarget | null) => void = () => {},
   ) {
     host.addEventListener("pointermove", this.move);
     host.addEventListener("pointerleave", this.clear);
@@ -35,7 +57,7 @@ export class PDFAnnotationLayer {
     host.addEventListener("click", this.click, true);
     host.addEventListener("scroll", this.clear, { passive: true });
     this.cardLayer.className = "neoread-card-layer";
-    host.parentElement?.append(this.cardLayer);
+    host.append(this.cardLayer);
     this.removeNoteAnchors = addNoteAnchorSource((id) => {
       const end = this.noteEnd(id);
       const rect = end && visibleIn(host, end.anchor.getBoundingClientRect());
@@ -44,11 +66,16 @@ export class PDFAnnotationLayer {
       const factor = parseFloat(
         getComputedStyle(end.page).getPropertyValue("--scale-factor"),
       );
+      // Zoomed pages scroll sideways; the layer clips cards at their width.
+      const width = `${host.querySelector(":scope > .pdfViewer")?.scrollWidth ?? 0}px`;
+      if (this.cardLayer.style.minWidth !== width)
+        this.cardLayer.style.minWidth = width;
       return {
         rect,
         scale: factor > 0 ? factor / (96 / 72) : 1,
         element: end.anchor,
-        container: this.cardLayer.isConnected ? this.cardLayer : undefined,
+        start: end.start,
+        container: this.cardLayer,
       };
     });
   }
@@ -66,27 +93,39 @@ export class PDFAnnotationLayer {
     if (!page) return;
     let end = this.noteEnds.get(id);
     if (end?.page !== page) {
+      const boxOf = (last: boolean) => {
+        const current = this.annotations.find((item) => item.id === id);
+        const rects =
+          current?.location.type === "pdf" ? current.location.rects : undefined;
+        return last ? rects?.at(-1) : rects?.[0];
+      };
+      const marker = () => {
+        const rect = boxOf(true);
+        if (!rect) return new DOMRect();
+        const bounds = page.getBoundingClientRect();
+        // Matches .neoread-note-marker: 9px square, raised by 5px.
+        return new DOMRect(
+          bounds.left + (rect.x + rect.width) * bounds.width,
+          bounds.top + rect.y * bounds.height - 5,
+          9,
+          9,
+        );
+      };
+      const firstLine = () => {
+        const rect = boxOf(false);
+        if (!rect) return new DOMRect();
+        const bounds = page.getBoundingClientRect();
+        return new DOMRect(
+          bounds.left + rect.x * bounds.width,
+          bounds.top + rect.y * bounds.height,
+          rect.width * bounds.width,
+          rect.height * bounds.height,
+        );
+      };
       end = {
         page,
-        anchor: {
-          contextElement: page,
-          getBoundingClientRect: () => {
-            const current = this.annotations.find((item) => item.id === id);
-            const rect =
-              current?.location.type === "pdf"
-                ? current.location.rects?.at(-1)
-                : undefined;
-            if (!rect) return new DOMRect();
-            const bounds = page.getBoundingClientRect();
-            // Matches .neoread-note-marker: 9px square, raised by 5px.
-            return new DOMRect(
-              bounds.left + (rect.x + rect.width) * bounds.width,
-              bounds.top + rect.y * bounds.height - 5,
-              9,
-              9,
-            );
-          },
-        },
+        anchor: { contextElement: page, getBoundingClientRect: marker },
+        start: { contextElement: page, getBoundingClientRect: firstLine },
       };
       this.noteEnds.set(id, end);
     }
@@ -94,9 +133,19 @@ export class PDFAnnotationLayer {
   }
   setAnnotations(annotations: Annotation[]) {
     this.annotations = annotations;
+    this.matchFigures();
+  }
+  setBlocks(blocks: PDFBlock[]) {
+    this.blocks = blocks;
+    this.matchFigures();
+  }
+  private matchFigures() {
+    this.figureBlocks = figureNotes(this.annotations, this.blocks);
+    this.figures = new Set([...this.figureBlocks.values()].flat());
     this.paint();
   }
   paint = () => {
+    const figures = this.figureBlocks;
     const byPage = new Map<number, Annotation[]>();
     for (const annotation of this.annotations) {
       if (annotation.location.type !== "pdf" || annotation.kind === "bookmark")
@@ -125,7 +174,7 @@ export class PDFAnnotationLayer {
         []) {
         if (annotation.location.type !== "pdf") continue;
         const rects = annotation.location.rects ?? [];
-        if (!rects.length) continue;
+        if (!rects.length || this.figures.has(annotation.id)) continue;
         let group = remaining.get(annotation.id);
         remaining.delete(annotation.id);
         if (!group) {
@@ -177,6 +226,7 @@ export class PDFAnnotationLayer {
       }
       for (const group of remaining.values()) group.remove();
       this.placeNotes(page, byPage.get(Number(page.dataset.pageNumber)) ?? []);
+      this.placeFigures(page, figures);
       let next = page.querySelector<HTMLElement>(
         ":scope > .neoread-annotation",
       );
@@ -207,7 +257,11 @@ export class PDFAnnotationLayer {
     ))
       stale.set(marker.dataset.annotationId!, marker);
     for (const annotation of annotations) {
-      if (annotation.location.type !== "pdf" || !annotation.note?.trim())
+      if (
+        annotation.location.type !== "pdf" ||
+        !annotation.note?.trim() ||
+        this.figures.has(annotation.id)
+      )
         continue;
       const rect = annotation.location.rects?.at(-1);
       if (!rect) continue;
@@ -224,6 +278,41 @@ export class PDFAnnotationLayer {
         top = `${rect.y * 100}%`,
         color = annotation.color || "#facc15";
       if (marker.style.left !== left) marker.style.left = left;
+      if (marker.style.top !== top) marker.style.top = top;
+      if (marker.style.getPropertyValue("--annotation-color") !== color)
+        marker.style.setProperty("--annotation-color", color);
+    }
+    for (const marker of stale.values()) marker.remove();
+  }
+  /** One badge per noted figure, inside the image's top-right corner. */
+  private placeFigures(page: HTMLElement, figures: Map<string, string[]>) {
+    const number = Number(page.dataset.pageNumber);
+    const stale = new Map<string, HTMLElement>();
+    for (const marker of page.querySelectorAll<HTMLElement>(
+      ":scope > .figure-note-marker",
+    ))
+      stale.set(marker.dataset.blockId!, marker);
+    for (const [blockId, ids] of figures) {
+      const block = this.blocks.find((b) => b.id === blockId);
+      if (block?.page !== number) continue;
+      let marker = stale.get(blockId);
+      stale.delete(blockId);
+      if (marker) setFigureNoteIds(marker, ids);
+      else {
+        marker = createFigureNoteMarker(ids, () => ({
+          hover: this.hover,
+          select: this.activate,
+        }));
+        marker.dataset.blockId = blockId;
+        page.append(marker);
+      }
+      const { x, y, width } = block.bounds;
+      // The badge's CSS centers it on this corner.
+      const right = `${(1 - x - width) * 100}%`,
+        top = `${y * 100}%`,
+        color =
+          this.annotations.find((a) => a.id === ids[0])?.color || "#facc15";
+      if (marker.style.right !== right) marker.style.right = right;
       if (marker.style.top !== top) marker.style.top = top;
       if (marker.style.getPropertyValue("--annotation-color") !== color)
         marker.style.setProperty("--annotation-color", color);
@@ -249,10 +338,12 @@ export class PDFAnnotationLayer {
     const ids: string[] = [];
     let hit;
     for (const annotation of this.annotations) {
+      // Figures open from their badge; the image itself keeps block actions.
       if (
         annotation.kind === "bookmark" ||
         annotation.location.type !== "pdf" ||
-        annotation.location.page !== Number(page.dataset.pageNumber)
+        annotation.location.page !== Number(page.dataset.pageNumber) ||
+        this.figures.has(annotation.id)
       )
         continue;
       const rect = annotation.location.rects?.find(
@@ -265,12 +356,23 @@ export class PDFAnnotationLayer {
       }
     }
     if (!hit) return;
+    // Every box of the matched annotations, so the card opens above the
+    // highlight's first line whichever line the pointer is on.
+    const boxes = this.annotations
+      .filter((annotation) => ids.includes(annotation.id))
+      .flatMap((annotation) =>
+        annotation.location.type === "pdf"
+          ? (annotation.location.rects ?? [])
+          : [],
+      );
     return {
       ids,
       anchor: {
         x: event.clientX,
-        top: bounds.top + hit.y * bounds.height,
-        bottom: bounds.top + (hit.y + hit.height) * bounds.height,
+        top: bounds.top + Math.min(...boxes.map((r) => r.y)) * bounds.height,
+        bottom:
+          bounds.top +
+          Math.max(...boxes.map((r) => r.y + r.height)) * bounds.height,
       },
     };
   }
@@ -319,7 +421,7 @@ export class PDFAnnotationLayer {
     this.host.removeEventListener("click", this.click, true);
     this.host.removeEventListener("scroll", this.clear);
     this.host
-      .querySelectorAll(".neoread-annotation")
+      .querySelectorAll(".neoread-annotation, .figure-note-marker")
       .forEach((el) => el.remove());
   }
 }

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { consumeChatStream, type ChatStreamEvent } from "./chat-stream";
+import {
+  consumeChatStream,
+  decodeFrame,
+  type ChatStreamEvent,
+} from "./chat-stream";
 import fixtures from "../../../docs/fixtures/agent-streaming-v1.json";
 const encode = (text: string) => new TextEncoder().encode(text);
 function stream(chunks: Uint8Array[]) {
@@ -64,6 +68,38 @@ describe("frozen SSE consumption", () => {
       (event) => events.push(event),
     );
     expect(events).toEqual([{ event: "done", data: { ok: true } }]);
+  });
+  it("accepts a refusal classification and rejects a non-string classification", () => {
+    expect(
+      decodeFrame('event: error\ndata: {"error":"拒绝回答","kind":"content_policy"}'),
+    ).toEqual({
+      event: "error",
+      data: { error: "拒绝回答", kind: "content_policy" },
+    });
+    expect(() =>
+      decodeFrame('event: error\ndata: {"error":"失败","kind":42}'),
+    ).toThrow(expect.objectContaining({ kind: "protocol" }));
+  });
+  it("keeps steering acknowledgements separate from streamed answer text", async () => {
+    const instruction = { id: "a".repeat(32), text: "比较实验数据", createdAt: "2026-12-07T07:30:04Z" };
+    const frames = [
+      ["delta", { text: "初步结果" }],
+      ["run_instruction", { ...instruction, status: "applied" }],
+      ["delta", { text: "；补充对比" }],
+      ["done", { ok: true }],
+    ] satisfies [string, unknown][];
+    const events: ChatStreamEvent[] = [];
+    await consumeChatStream(
+      stream(frames.map(([event, data]) => encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))),
+      new AbortController().signal,
+      (event) => events.push(event),
+    );
+    expect(events).toEqual([
+      { event: "delta", data: { text: "初步结果" } },
+      { event: "run_instruction", data: { ...instruction, status: "applied" } },
+      { event: "delta", data: { text: "；补充对比" } },
+      { event: "done", data: { ok: true } },
+    ]);
   });
   it("rejects a read-source grant without its attempt identity, even before a valid done", async () => {
     const wire =
@@ -187,4 +223,30 @@ it("accepts large valid tool output and answer events without host size gates", 
   );
   expect(seen[0]).toEqual({ event: "delta", data: { text } });
   expect(seen.at(-1)?.event).toBe("done");
+});
+
+it("distinguishes a Work draft promotion and a replay seed at the SSE boundary", () => {
+  const frame = (event: string, data: object) =>
+    decodeFrame(`event: ${event}\ndata: ${JSON.stringify(data)}`);
+  const seed = [
+    { kind: "reasoning", text: "检查引用" },
+    { kind: "tool", toolId: "read" },
+  ];
+  expect(frame("status", { status: "reading", workTimeline: seed })).toEqual({
+    event: "status",
+    data: { status: "reading", workTimeline: seed },
+  });
+  expect(frame("draft", { text: "", reset: true, keep: true })).toEqual({
+    event: "draft",
+    data: { text: "", reset: true, keep: true },
+  });
+  expect(() =>
+    frame("draft", { text: "尚未确定", reset: false, keep: true }),
+  ).toThrow();
+  expect(() =>
+    frame("status", {
+      status: "reading",
+      workTimeline: [{ kind: "tool", text: "missing ID" }],
+    }),
+  ).toThrow();
 });

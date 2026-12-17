@@ -67,7 +67,7 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 		b.WriteString("\n摘要：" + jsonText(c.Summary))
 	}
 	if len(c.History) > 0 {
-		b.WriteString("\n对话历史：" + jsonText(conversationHistory(c.History)))
+		b.WriteString("\n对话历史：" + jsonText(conversationHistory(c.History, c.appliedInstructions)))
 	}
 	if c.CurrentText != "" {
 		b.WriteString("\n用户摘录：" + jsonText(c.CurrentText))
@@ -83,7 +83,7 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 		selector = nil // The selected figure may not be on the currently visible page.
 	}
 	if len(selector) > 0 {
-		raw, err := c.runChatDocumentTool(ctx, "read_passage", selector)
+		raw, err := c.runChatDocumentTool(ctx, "read_passage", selector, id())
 		if err != nil {
 			return "", err
 		}
@@ -96,15 +96,15 @@ func (a acpAdapter) readingPrompt(ctx context.Context, in AIInput) (string, erro
 
 func (c *chatInput) acpTool(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 	if c.WebSearch && isWebTool(name) {
-		return c.runChatWebTool(ctx, name, args)
+		return c.runChatWebTool(ctx, name, args, "")
 	}
 	if c.Agent != nil {
 		if name == "read_pdf_pages" && c.Agent.canViewPages {
-			return c.runChatDocumentTool(ctx, name, args)
+			return c.runChatDocumentTool(ctx, name, args, id())
 		}
 		for _, tool := range documentTextToolDefinitions {
 			if name == tool.Name {
-				return c.runChatDocumentTool(ctx, name, args)
+				return c.runChatDocumentTool(ctx, name, args, id())
 			}
 		}
 	}

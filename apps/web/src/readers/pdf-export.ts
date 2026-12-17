@@ -6,6 +6,7 @@ import type {
   PDFPageProxy,
   PDFDocumentProxy,
 } from "pdfjs-dist/types/src/display/api";
+import { t } from "../i18n";
 
 // Writes NeoRead's PDF annotations into a copy of the original as standard PDF
 // annotations through PDF.js's incremental save, followed by an optional
@@ -73,8 +74,9 @@ export function lineBoxes(rects: Rect[]): Rect[] {
 export function commentText(annotation: Annotation, answer?: string) {
   const note = annotation.note.trim();
   if (annotation.kind !== "question") return note;
-  const parts = [`问题：${note}`];
-  if (answer?.trim()) parts.push(`回答：${answer.trim()}`);
+  const parts = [t("问题：{{note}}", { note })];
+  if (answer?.trim())
+    parts.push(t("回答：{{answer}}", { answer: answer.trim() }));
   return parts.join("\n\n");
 }
 
@@ -234,13 +236,15 @@ export interface ExportContext {
   /** Chat message text by ID, for answered questions. */
   answers?: Record<string, string>;
   navigation?: (pdf: PDFDocumentProxy) => Promise<TOCItem[]>;
+  /** Notes on images: a corner mark keeps the image itself unhighlighted. */
+  figures?: ReadonlySet<string>;
 }
 
 export async function annotatedPDF(
   getDocument: (params: DocumentInitParameters) => PDFDocumentLoadingTask,
   source: DocumentInitParameters,
   annotations: Annotation[],
-  { answers = {}, navigation }: ExportContext = {},
+  { answers = {}, navigation, figures }: ExportContext = {},
 ): Promise<AnnotatedPDF> {
   const task = getDocument(source);
   try {
@@ -278,7 +282,24 @@ export async function annotatedPDF(
         }
       } else if (inRange(location.page) && location.rects?.length) {
         const page = await pdf.getPage(location.page);
-        pages.set(location.page, displayQuads(page, location.rects));
+        const r = location.rects[0];
+        const side = Math.min(0.02, r.width, r.height);
+        pages.set(
+          location.page,
+          displayQuads(
+            page,
+            figures?.has(annotation.id)
+              ? [
+                  {
+                    x: r.x + r.width - side,
+                    y: r.y,
+                    width: side,
+                    height: side,
+                  },
+                ]
+              : location.rects,
+          ),
+        );
       }
       if (!pages.size) {
         skipped++;

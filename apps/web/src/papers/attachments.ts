@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api, type PaperAttachment } from "@neoread/api";
 import type { Document } from "@neoread/core";
 import { toast } from "sonner";
+import { t } from "../i18n";
 import { refreshLibrary } from "../store";
 import { downloadBlob } from "../download";
 import { openLink } from "./actions";
@@ -139,19 +140,35 @@ export async function downloadAttachment(
   );
   if (!signal?.aborted) downloadBlob(blob, item.filename);
 }
+/** The desktop app opens files with the system's default app. */
+export const canOpenWithSystem = () =>
+  typeof window !== "undefined" && !!window.neoreadDesktop?.openPaperAttachment;
+/**
+ * Opens a file attachment with the system's default app on desktop. Types the
+ * app will not hand to the system, such as executables, are downloaded, as on
+ * the web.
+ */
+export async function openAttachmentFile(item: PaperAttachment) {
+  const open =
+    typeof window === "undefined"
+      ? undefined
+      : window.neoreadDesktop?.openPaperAttachment;
+  if (open && (await open(item.documentId, item.id)) === "opened") return;
+  await downloadAttachment(item);
+}
 export function openAttachment(doc: Document, item: PaperAttachment) {
   if (item.kind === "link") openLink(item.url);
   else if (attachmentPreviewKind(item))
     useAttachments.setState({ preview: { doc, item } });
   else
-    void downloadAttachment(item).catch((e: Error) => toast.error(e.message));
+    void openAttachmentFile(item).catch((e: Error) => toast.error(e.message));
 }
 
 /** Uploads live outside the detail panel, so selecting another paper keeps them running. */
 export async function uploadAttachments(doc: Document, files: File[]) {
   if (!files.length) return;
   if (useAttachments.getState().uploads[doc.id]?.running) {
-    toast.info("这篇论文的附件仍在上传，请等待完成或取消");
+    toast.info(t("这篇论文的附件仍在上传，请等待完成或取消"));
     return;
   }
   const controller = new AbortController();
@@ -181,7 +198,7 @@ export async function uploadAttachments(doc: Document, files: File[]) {
     }
     if (entry.file!.size > 512 * 1024 * 1024) {
       entry.status = "failed";
-      entry.error = "文件超过 512 MB";
+      entry.error = t("文件超过 512 MB");
       update();
       continue;
     }
@@ -227,8 +244,18 @@ export async function uploadAttachments(doc: Document, files: File[]) {
   const duplicates = entries.filter((e) => e.status === "duplicate").length;
   if (failed)
     toast.error(
-      `《${doc.title}》：${done} 个附件已添加，${failed} 个失败，可重试`,
+      t("《{{title}}》：{{done}} 个附件已添加，{{failed}} 个失败，可重试", {
+        title: doc.title,
+        done,
+        failed,
+      }),
     );
-  else if (done) toast.success(`已为《${doc.title}》添加 ${done} 个附件`);
-  else if (duplicates) toast.info("这些附件已在论文中");
+  else if (done)
+    toast.success(
+      t("已为《{{title}}》添加 {{count}} 个附件", {
+        title: doc.title,
+        count: done,
+      }),
+    );
+  else if (duplicates) toast.info(t("这些附件已在论文中"));
 }

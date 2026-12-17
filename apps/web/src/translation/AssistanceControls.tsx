@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, FileSearch, Pause, RotateCcw, Languages } from "lucide-react";
+import { FileSearch, Pause, RotateCcw, Languages } from "lucide-react";
 import type { Document, Processing } from "@neoread/core";
 import { api } from "@neoread/api";
 import { Button } from "@neoread/ui/components/button";
@@ -11,10 +11,11 @@ import {
   AlertDialogTitle,
   AlertDialogDescription,
   AlertDialogFooter,
-  AlertDialogCancel,
 } from "@neoread/ui/components/alert-dialog";
 import { toast } from "sonner";
 import { trackReparsePublication } from "../reparse-document";
+import { t } from "../i18n";
+import { translationDetail } from "./failure";
 
 type Action = "start" | "pause" | "resume";
 
@@ -65,67 +66,66 @@ export function AssistanceControls({
   const parsingPending = paperParsing && job.status !== "failed";
   const [action, label]: [Action, string] =
     job?.enabled && (job.status === "failed" || job.status === "paused")
-      ? ["resume", job.status === "failed" ? "重试翻译" : "继续翻译"]
+      ? ["resume", job.status === "failed" ? t("重试翻译") : t("继续翻译")]
       : job?.enabled && !complete
-        ? ["pause", "暂停翻译"]
+        ? ["pause", t("暂停翻译")]
         : !job?.enabled
           ? job?.startedAt && !job.manualTranslation
-            ? ["resume", "继续翻译"]
-            : ["start", "翻译"]
-          : ["start", "翻译完成"];
+            ? ["resume", t("继续翻译")]
+            : ["start", t("翻译", { context: "action" })]
+          : ["start", t("翻译完成")];
   const finished = complete;
   const actionLabel = paperParsing
     ? job.status === "failed"
-      ? "重试解析"
+      ? t("重试识别")
       : job.status === "running"
-        ? "解析中"
-        : "等待解析"
-    : job?.retranslating
+        ? t("识别中")
+        : t("等待识别")
+    : job?.reparsing
       ? action === "pause"
-        ? "暂停重译"
-        : "继续重译"
-      : label;
+        ? t("暂停识别")
+        : t("继续识别")
+      : job?.retranslating
+        ? action === "pause"
+          ? t("暂停重译")
+          : t("继续重译")
+        : label;
   const run = () => api.setAssistance(documentId, action);
   return (
     <div className="assistance-controls">
-      <Button
-        variant="ghost"
-        size={finished ? "icon-sm" : "sm"}
-        aria-label={actionLabel}
-        disabled={busy || !job || finished || parsingPending}
-        title={
-          finished
-            ? "翻译完成"
-            : job?.enabled
-              ? job.detail
-              : "使用当前 AI 连接翻译全文与公式"
-        }
-        onClick={async () => {
-          const operation = ++serial.current;
-          setBusy(true);
-          try {
-            const next = await run();
-            if (next && operation === serial.current) setSaved(next);
-          } catch (e) {
-            if (operation === serial.current) toast.error((e as Error).message);
-          } finally {
-            if (operation === serial.current) setBusy(false);
-          }
-        }}
-      >
-        {paperParsing ? (
-          <FileSearch />
-        ) : finished ? (
-          <Check aria-hidden="true" />
-        ) : action === "pause" ? (
-          <Pause />
-        ) : action === "resume" && job?.status === "failed" ? (
-          <RotateCcw aria-hidden="true" />
-        ) : (
-          <Languages />
-        )}
-        {!finished && actionLabel}
-      </Button>
+      {!finished && (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={actionLabel}
+          disabled={busy || !job || parsingPending}
+          title={job?.enabled ? translationDetail(job.detail) : t("翻译全文和公式")}
+          onClick={async () => {
+            const operation = ++serial.current;
+            setBusy(true);
+            try {
+              const next = await run();
+              if (next && operation === serial.current) setSaved(next);
+            } catch (e) {
+              if (operation === serial.current)
+                toast.error((e as Error).message);
+            } finally {
+              if (operation === serial.current) setBusy(false);
+            }
+          }}
+        >
+          {paperParsing ? (
+            <FileSearch />
+          ) : action === "pause" ? (
+            <Pause />
+          ) : action === "resume" && job?.status === "failed" ? (
+            <RotateCcw aria-hidden="true" />
+          ) : (
+            <Languages />
+          )}
+          {actionLabel}
+        </Button>
+      )}
       {finished && (
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
           <AlertDialogTrigger
@@ -134,23 +134,23 @@ export function AssistanceControls({
                 variant="ghost"
                 size="icon-sm"
                 disabled={busy}
-                title="重新解析并翻译"
-                aria-label="重新解析并翻译"
+                title={t("重新识别并翻译")}
+                aria-label={t("重新识别并翻译")}
               />
             }
           >
             <RotateCcw aria-hidden="true" />
           </AlertDialogTrigger>
-          <AlertDialogContent>
+          <AlertDialogContent showCloseButton={!busy}>
             <AlertDialogHeader>
-              <AlertDialogTitle>重新解析并翻译全文？</AlertDialogTitle>
+              <AlertDialogTitle>{t("重新识别并翻译全文？")}</AlertDialogTitle>
               <AlertDialogDescription>
-                将在后台重新解析全文版面，再使用当前 Agent
-                翻译模型和已保存的翻译提示词翻译新版的所有段落，包括未变化的段落。这是手动翻译请求，不受自动翻译页数上限限制。解析成功前保留现有内容；仍能对应原文的旧译文会在新结果完成后逐段替换。
+                {t(
+                  "会重新识别全文并全部重译。完成前旧译文照常显示，不受自动翻译页数限制。",
+                )}
               </AlertDialogDescription>
             </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+            <AlertDialogFooter variant="action">
               <Button
                 disabled={busy}
                 onClick={async () => {
@@ -165,7 +165,7 @@ export function AssistanceControls({
                       trackReparsePublication(doc, next);
                       setConfirming(false);
                       setSaved(next);
-                      toast.success("已开始重新解析并翻译全文");
+                      toast.success(t("已开始重新识别并翻译全文"));
                     }
                   } catch (e) {
                     if (operation === serial.current)
@@ -175,7 +175,7 @@ export function AssistanceControls({
                   }
                 }}
               >
-                {busy ? "正在开始…" : "开始重新解析并翻译"}
+                {busy ? t("正在开始…") : t("开始重新识别并翻译")}
               </Button>
             </AlertDialogFooter>
           </AlertDialogContent>

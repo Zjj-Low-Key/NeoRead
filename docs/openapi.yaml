@@ -201,6 +201,45 @@
                 },
             },
         },
+      "/api/documents/{id}/blocks/{block}/image":
+        {
+          "parameters":
+            [
+              {
+                "name": "id",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string" },
+              },
+              {
+                "name": "block",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "pattern": "^e-[0-9a-f]{32}$" },
+              },
+            ],
+          "put":
+            {
+              "summary": "Store the renderer's PNG of an EPUB SVG image block for image chat, preview and copy",
+              "requestBody":
+                {
+                  "required": true,
+                  "content":
+                    {
+                      "image/png":
+                        { "schema": { "type": "string", "format": "binary" } },
+                    },
+                },
+              "responses":
+                {
+                  "204": { "description": "Stored" },
+                  "404": { "description": "Missing document or image block" },
+                  "409": { "description": "The block's image is not SVG" },
+                  "413": { "description": "Image exceeds 16 MiB" },
+                  "415": { "description": "Body is not a PNG" },
+                },
+            },
+        },
       "/api/documents/{id}/note-images":
         {
           "parameters":
@@ -1777,7 +1816,7 @@
                                   "folder":
                                     {
                                       "type": "string",
-                                      "description": "Optional target paper category. Applied only to a newly imported paper; an existing document keeps its folders.",
+                                      "description": "Optional target category in either library. Applied only to a newly imported document; an existing document keeps its folders.",
                                     },
                                   "smartCategory":
                                     {
@@ -2295,6 +2334,17 @@
                                       "type": "string",
                                       "description": "Message ID of this document; empty clears",
                                     },
+                                  "appendAnswer":
+                                    {
+                                      "type": "object",
+                                      "required": ["id", "text"],
+                                      "properties":
+                                        {
+                                          "id": { "type": "string", "description": "Assistant message ID of this document" },
+                                          "text": { "type": "string", "description": "Question and answer appended after a blank line" },
+                                        },
+                                      "description": "Appends a chat answer to the note once; a repeat returns the annotation unchanged. Not with note or answerId. 404 when the annotation is gone.",
+                                    },
                                   "resolved": { "type": "boolean" },
                                   "color":
                                     {
@@ -2308,8 +2358,17 @@
                                       "maxItems": 10,
                                       "description": "Replaces the tags; trimmed and de-duplicated without regard to case",
                                     },
+                                  "card":
+                                    {
+                                      "oneOf":
+                                        [
+                                          { "$ref": "#/components/schemas/AnnotationCard" },
+                                          { "type": "null" },
+                                        ],
+                                      "description": "Replaces the whole note card; null clears it. Send without the undo session: card moves are not undoable edits.",
+                                    },
                                 },
-                              "description": "At least one of note, answerId, resolved, color or tags",
+                              "description": "At least one of note, answerId, appendAnswer, resolved, color, tags or card",
                             },
                         },
                     },
@@ -2505,6 +2564,46 @@
                       },
                   },
                 ],
+            },
+        },
+      "/api/documents/{id}/library-passage":
+        {
+          "post":
+            {
+              "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+              "requestBody":
+                {
+                  "required": true,
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "type": "object",
+                              "required": ["blockId", "contentHash"],
+                              "properties":
+                                {
+                                  "blockId": { "type": "string" },
+                                  "contentHash": { "type": "string" },
+                                  "page": { "type": "integer", "minimum": 1 },
+                                  "href": { "type": "string" },
+                                },
+                            },
+                        },
+                    },
+                },
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Verified passage location",
+                      "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DocumentLocation" } } },
+                    },
+                  "400": { "description": "Invalid passage reference" },
+                  "404": { "description": "Document no longer available" },
+                  "409": { "description": "Passage location is no longer valid" },
+                },
             },
         },
       "/api/search":
@@ -2963,6 +3062,48 @@
                     {
                       "description": "Updated OCR status",
                       "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OCRStatus" } } },
+                    },
+                  "default":
+                    {
+                      "description": "Error",
+                      "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } },
+                    },
+                },
+            },
+        },
+      "/api/gpu":
+        {
+          "get":
+            {
+              "description": "Read whether PDF layout parsing may and does use GPU acceleration, and whether an automatic switch to CPU awaits acknowledgement.",
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "GPU acceleration status",
+                      "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GPUStatus" } } },
+                    },
+                  "default":
+                    {
+                      "description": "Error",
+                      "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } },
+                    },
+                },
+            },
+          "post":
+            {
+              "description": "Turn GPU acceleration on or off, or acknowledge the automatic switch to CPU. Enabling without a discrete GPU on Windows returns 409. Turning it on or off also acknowledges the notice.",
+              "requestBody":
+                {
+                  "required": true,
+                  "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GPUAction" } } },
+                },
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Updated GPU acceleration status",
+                      "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GPUStatus" } } },
                     },
                   "default":
                     {
@@ -3998,6 +4139,76 @@
                         {
                           "text/markdown": { "schema": { "type": "string" } },
                           "application/zip":
+                            {
+                              "schema":
+                                { "type": "string", "format": "binary" },
+                            },
+                        },
+                    },
+                  "default":
+                    {
+                      "description": "Error",
+                      "content":
+                        {
+                          "application/json":
+                            {
+                              "schema":
+                                { "$ref": "#/components/schemas/Error" },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+      "/api/documents/{id}/export/epub":
+        {
+          "post":
+            {
+              "summary": "Download the original EPUB with the edited table of contents",
+              "description": "Without navigation the original entries are copied unchanged. With navigation the nav document and NCX are rewritten from it, and bookmark blocks get an id anchor in their chapter (an existing element id is reused). The stored original is never modified.",
+              "parameters":
+                [
+                  {
+                    "name": "id",
+                    "in": "path",
+                    "required": true,
+                    "schema": { "type": "string" },
+                  },
+                ],
+              "requestBody":
+                {
+                  "required": true,
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties":
+                                {
+                                  "navigation":
+                                    {
+                                      "type": ["array", "null"],
+                                      "items":
+                                        {
+                                          "$ref": "#/components/schemas/EPUBExportEntry",
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "EPUB download",
+                      "content":
+                        {
+                          "application/epub+zip":
                             {
                               "schema":
                                 { "type": "string", "format": "binary" },
@@ -5257,7 +5468,7 @@
                               "type": "object",
                               "properties":
                                 {
-                                  "paperPreferences": { "type": "object", "additionalProperties": true, "description": "When renaming, moving or deleting (omit to) a paper folder, persist updated paper library preferences in the same transaction." },
+                                  "preferences": { "type": "object", "additionalProperties": true, "description": "When renaming, moving or deleting (omit to) a folder, persist this library's updated sidebar preferences in the same transaction." },
                                   "from": { "type": "string", "minLength": 1 },
                                   "to":
                                     {
@@ -5337,6 +5548,12 @@
                                       "type": "integer",
                                       "minimum": 0,
                                       "description": "For paper tag deletion, reject with 409 if the confirmed paper count has changed",
+                                    },
+                                  "expectedDocumentIds":
+                                    {
+                                      "type": "array",
+                                      "items": { "type": "string" },
+                                      "description": "For paper tag removal, return 409 without changing any document if the affected document IDs differ from the preview.",
                                     },
                                   "to":
                                     {
@@ -5812,6 +6029,112 @@
                 },
             },
         },
+      "/api/chat-workspaces":
+        {
+          "post": {
+            "summary": "Register an existing local directory without creating a session; return its existing registration if already registered",
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "directory"
+                    ],
+                    "properties": {
+                      "directory": {
+                        "type": "string",
+                        "description": "An existing absolute directory selected by a native picker."
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "responses": {
+              "200": {
+                "description": "Registered canonical directory",
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "$ref": "#/components/schemas/ChatWorkspace"
+                    }
+                  }
+                }
+              },
+              "400": {
+                "description": "Missing, relative, or inaccessible directory",
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  }
+                }
+              },
+              "default": {
+                "description": "Error",
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "get":
+            {
+              "summary": "List local Work directories",
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Registered workspaces",
+                      "content":
+                        {
+                          "application/json":
+                            {
+                              "schema":
+                                {
+                                  "type": "array",
+                                  "items": { "$ref": "#/components/schemas/ChatWorkspace" },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+      "/api/chat-workspaces/choose-directory":
+        {
+          "post":
+            {
+              "summary": "Open the local host’s native folder chooser",
+              "responses":
+                {
+                  "200":
+                    {
+                      "description": "Selected directory, or an empty string when cancelled",
+                      "content":
+                        {
+                          "application/json":
+                            {
+                              "schema":
+                                {
+                                  "type": "object",
+                                  "required": ["directory"],
+                                  "properties": { "directory": { "type": "string" } },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
       "/api/documents/{id}/chat-sessions":
         {
           "get":
@@ -5933,7 +6256,7 @@
         {
           "patch":
             {
-              "summary": "Rename a session or change its backend while idle",
+              "summary": "Rename a session or change its backend or mode while idle",
               "parameters":
                 [
                   {
@@ -5957,20 +6280,7 @@
                       "application/json":
                         {
                           "schema":
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties":
-                                {
-                                  "title":
-                                    { "type": "string", "maxLength": 80 },
-                                  "provider":
-                                    {
-                                      "enum":
-                                        ["api", "codex", "claude", "kimi"],
-                                    },
-                                },
-                            },
+                            { "$ref": "#/components/schemas/UpdateDocumentChatSession" },
                         },
                     },
                 },
@@ -6161,6 +6471,7 @@
                   "required": true,
                   "content":
                     {
+                      "multipart/form-data": { "schema": { "$ref": "#/components/schemas/ChatFileUpload" } },
                       "application/json":
                         {
                           "schema":
@@ -6180,7 +6491,7 @@
                                       "items":
                                         {
                                           "type": "string",
-                                          "pattern": "^p[1-9][0-9]*-b[1-9][0-9]*$",
+                                          "pattern": "^(p[1-9][0-9]*-b[1-9][0-9]*|e-[0-9a-f]{32}|local-[0-9a-f]{64})$",
                                         },
                                     },
                                   "userMessageId":
@@ -6455,12 +6766,1928 @@
                 },
             },
         },
+      "/api/workbench/activity": {
+        "get": {
+          "summary": "Running and unseen completed Workbench turns, newest first",
+          "responses": {
+            "200": {
+              "description": "Active inbox entries",
+              "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/WorkbenchActivity" } } } }
+            }
+          }
+        }
+      },
+      "/api/workbench/activity/{run}": {
+        "delete": {
+          "summary": "Mark a completed Workbench turn as viewed without deleting its history",
+          "parameters": [{ "in": "path", "name": "run", "required": true, "schema": { "type": "string" } }],
+          "responses": { "204": { "description": "No unseen completion for this run" } }
+        }
+      },
+      "/api/workbench/artifacts": {
+        "get": {
+          "summary": "List local output metadata without loading payloads",
+          "responses": {
+            "200": {
+              "description": "Outputs, newest first",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/WorkbenchArtifact"
+                    }
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        },
+        "post": {
+          "summary": "Confirm a Workbench report draft and publish it as a Markdown output",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sessionId",
+                    "messageId"
+                  ],
+                  "properties": {
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "messageId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Published report, or the existing output for the same message",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchArtifactDetail"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "No completed report draft for this Workbench session and message",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "A newer report draft in this conversation supersedes this unconfirmed draft",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/artifacts/{artifact}": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "get": {
+          "summary": "Read one output and the availability of its original file",
+          "responses": {
+            "200": {
+              "description": "Output details and references",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchArtifactDetail"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        },
+        "delete": {
+          "summary": "Delete one saved Markdown report without changing its source",
+          "responses": {
+            "204": {"description": "Report deleted"},
+            "404": {"$ref": "#/components/responses/WorkbenchError"},
+            "default": {"$ref": "#/components/responses/WorkbenchError"}
+          }
+        },
+        "patch": {
+          "summary": "Edit the body of a saved Markdown report without changing its origin",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "content",
+                    "revision"
+                  ],
+                  "properties": {
+                    "content": {
+                      "type": "string",
+                      "description": "Nonblank Markdown body."
+                    },
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$",
+                      "description": "Content revision from the detail being edited."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Updated report with its current content revision",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchArtifactDetail"
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "404": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "409": {
+              "description": "Stale revision or not a Markdown report",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/artifacts/{artifact}/file": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "get": {
+          "summary": "Download a validated output attachment; refuse missing or changed source files",
+          "responses": {
+            "200": {
+              "description": "Attachment with a validated Content-Type",
+              "content": {
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "404": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "409": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/artifacts/{artifact}/copy": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "post": {
+          "summary": "Keep an immutable local copy of a validated file output",
+          "responses": {
+            "200": {
+              "description": "Output with a stored copy",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchArtifactDetail"
+                  }
+                }
+              }
+            },
+            "409": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "413": {
+              "$ref": "#/components/responses/WorkbenchError"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/automations": {
+        "get": {
+          "summary": "List automation rules and historical entries without opening their conversations",
+          "responses": {
+            "200": {
+              "description": "Rules and status",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/WorkbenchAutomation"
+                    }
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        },
+        "post": {
+          "summary": "Save an automation rule without running it",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchAutomationInput"
+                }
+              }
+            }
+          },
+          "responses": {
+            "201": {
+              "description": "Saved rule",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchAutomation"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/automations/{automation}": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "patch": {
+          "summary": "Edit a rule, or pause or resume its future occurrences",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchAutomationPatch"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Updated rule",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchAutomation"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        },
+        "delete": {
+          "summary": "Remove the schedule, retaining prior executions, conversations and outputs",
+          "responses": {
+            "204": {
+              "description": "Removed rule; no response body"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/automations/{automation}/run": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "post": {
+          "summary": "Queue a manual execution without changing the next scheduled time",
+          "responses": {
+            "202": {
+              "description": "Execution accepted, not yet complete",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchAutomationRun"
+                  }
+                }
+              }
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/automations/{automation}/runs": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "get": {
+          "summary": "List saved execution history, including for removed rules",
+          "responses": {
+            "200": {
+              "$ref": "#/components/responses/WorkbenchAutomationRuns"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/workbench/automations/runs": {
+        "get": {
+          "summary": "List automation executions for one workbench conversation",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "sessionId",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "$ref": "#/components/responses/WorkbenchAutomationRuns"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/chat-workspaces/{workspace}": {
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "patch": {
+          "summary": "Rename a registered workspace without changing its directory",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "A nonempty display label of at most 80 characters after trimming."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Renamed workspace",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ChatWorkspace"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Invalid display label",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Workspace not found",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "delete": {
+          "summary": "Unregister a non-default workspace without deleting files or history",
+          "responses": {
+            "200": {
+              "description": "Workspace unregistered",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "ok"
+                    ],
+                    "properties": {
+                      "ok": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Workspace not found",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Workspace is the default or still has a session bound to it, including document sessions",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-workspaces/{workspace}/sessions": {
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "delete": {
+          "summary": "Permanently delete all document-free sessions in a workspace, including sessions without a directory for the default workspace",
+          "description": "Transcripts, runs and provider conversations are removed. Usage records, automation history and published outputs stay.",
+          "responses": {
+            "200": {
+              "description": "Number of sessions deleted",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "deleted"
+                    ],
+                    "properties": {
+                      "deleted": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Workspace not found",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "A session in the workspace is running or reserved; nothing deleted",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions": {
+        "get": {
+          "summary": "List document-free sessions and their latest runs",
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/DocumentChatSession"
+                    }
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "post": {
+          "summary": "Create a document-free session",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDocumentChatSession"
+                }
+              }
+            }
+          },
+          "responses": {
+            "201": {
+              "description": "Created",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/DocumentChatSession"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Explicit workspace is not registered",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Explicit workspace directory changed or is unavailable, or the session cannot be created now",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "patch": {
+          "summary": "Rename or organize a document-free session, or change its backend, workspace or permission while idle",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateGlobalChatSession"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/DocumentChatSession"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "delete": {
+          "summary": "Permanently delete an idle document-free session with its transcript, runs and provider conversations",
+          "responses": {
+            "200": {
+              "description": "Deleted",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "ok"
+                    ],
+                    "properties": {
+                      "ok": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Session not found",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "The session is running or reserved",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/fork": {
+        "post": {
+          "summary": "Fork a workbench session at its latest completed answer",
+          "description": "Create an independent session in the same workspace with a copy of the completed history. Running turns, checkpoints, automation bindings and published outputs are not copied.",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "201": {
+              "description": "Created",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/DocumentChatSession"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Workbench session is missing"
+            },
+            "409": {
+              "description": "Session has no completed answer"
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/messages": {
+        "get": {
+          "summary": "Read a document-free session transcript",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Message"
+                    }
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/messages/{message}/folder-plan/apply": {
+        "post": {
+          "summary": "Confirm and apply the exact library plan saved on a Workbench assistant message",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "message",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Applied plan, also returned on repeat confirmation",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/WorkbenchFolderPlan"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "The library no longer matches the reviewed plan; no changes were applied",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/chat": {
+        "post": {
+          "summary": "Start a document-free run; one active run per session, at most four globally",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "multipart/form-data": { "schema": { "$ref": "#/components/schemas/ChatFileUpload" } },
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "provider",
+                    "prompt",
+                    "context"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "enum": [
+                        "codex",
+                        "claude",
+                        "kimi",
+                        "api"
+                      ]
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "context": {
+                      "const": "",
+                      "description": "Document-free runs require empty reader context."
+                    },
+                    "references": {
+                      "type": "array",
+                      "maxItems": 0
+                    },
+                    "attachments": {
+                      "type": "array", "maxItems": 4,
+                      "items": { "type": "string", "pattern": "^local-[0-9a-f]{64}$" }
+                    },
+                    "userMessageId": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{32}$",
+                      "description": "Stable client-generated user message ID. Reuse only to regenerate the same unanswered last question with unchanged prompt, skill and library scope."
+                    },
+                    "skill": {
+                      "type": "string",
+                      "description": "Name from GET /api/skills, without the leading slash. Applies to this question only."
+                    },
+                    "webSearch": {
+                      "type": "boolean",
+                      "description": "Omission uses saved search settings. Explicit true requires those settings to permit search; false opts out. Saved questions retain their permission on regeneration."
+                    },
+                    "libraries": {
+                      "$ref": "#/components/schemas/ChatLibraries"
+                    },
+                    "documentIds": {
+                      "$ref": "#/components/schemas/ChatDocumentIds"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "202": {
+              "description": "Accepted",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ChatRun"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/runs/{run}/events": {
+        "get": {
+          "summary": "Replay and subscribe to a document-free run; disconnecting never cancels it",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "run",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Incremental ChatStream SSE; done follows successful persistence",
+              "content": {
+                "text/event-stream": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/runs/{run}/cancel": {
+        "post": {
+          "summary": "Cancel a document-free run and wait for it to settle",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "run",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "ok"
+                    ],
+                    "properties": {
+                      "ok": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/runs/{run}/continue": {
+        "post": {
+          "summary": "Continue a document-free run from its persisted Pi checkpoint without repeating the user message",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "run",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "202": {
+              "description": "Continuation accepted; same logical run identity",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ChatRun"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "No checkpoint, identity changed, active run, or other error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/chat-sessions/{session}/runs/{run}/steer": {
+        "post": {
+          "summary": "Queue text for the existing interactive Workbench run",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "run",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "$ref": "#/components/requestBodies/ChatRunInstruction"
+          },
+          "responses": {
+            "202": {
+              "$ref": "#/components/responses/ChatRunInstruction"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
+      "/api/documents/{id}/chat-sessions/{session}/runs/{run}/steer": {
+        "post": {
+          "summary": "Queue text for the existing interactive reader run",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "session",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "run",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "$ref": "#/components/requestBodies/ChatRunInstruction"
+          },
+          "responses": {
+            "202": {
+              "$ref": "#/components/responses/ChatRunInstruction"
+            },
+            "default": {
+              "$ref": "#/components/responses/WorkbenchError"
+            }
+          }
+        }
+      },
     },
   "components":
     {
       "securitySchemes": { "session": { "type": "http", "scheme": "bearer" } },
+      "responses": {
+        "WorkbenchError": {
+          "description": "The operation could not be completed",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Error"
+              }
+            }
+          }
+        },
+        "WorkbenchAutomationRuns": {
+          "description": "Saved executions, newest first; queued is not completed",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkbenchAutomationRun"
+                }
+              }
+            }
+          }
+        },
+        "ChatRunInstruction": {
+          "description": "Instruction accepted into this run; delivery is reported on the existing event stream.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRunInstruction"
+              }
+            }
+          }
+        }
+      },
+      "requestBodies": {
+        "ChatRunInstruction": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "text"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "Nonempty text, at most 16000 UTF-8 bytes."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "schemas":
         {
+          "ChatFileUpload": {
+            "type": "object", "required": ["input", "files"],
+            "properties": {
+              "input": { "type": "string", "description": "The JSON request for this endpoint. At most four attachments including reader figures. Local IDs are only for regenerating an unanswered turn." },
+              "files": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "format": "binary" }, "description": "PNG, JPEG, GIF, WebP or UTF-8 text (including extracted PDF text), 16 MiB each, 32 MiB total. Attachment text plus quotes must fit 256000 bytes." }
+            }
+          },
+          "ChatLibraries": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "books",
+                "papers"
+              ]
+            },
+            "description": "Libraries selected for a document-free question, persisted in canonical order."
+          },
+          "ChatDocumentIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Documents selected for a document-free question, persisted in canonical order."
+          },
+          "WorkbenchFolderPlan": {
+            "type": "object",
+            "description": "Canonical, user-reviewable library changes from one completed Workbench turn. Folder deletion and paper trash are each separate from all other actions.",
+            "required": [
+              "library",
+              "create",
+              "assignments"
+            ],
+            "properties": {
+              "library": {
+                "type": "string",
+                "enum": [
+                  "books",
+                  "papers"
+                ]
+              },
+              "create": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "assignments": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "documentId",
+                    "title",
+                    "to",
+                    "before"
+                  ],
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string",
+                      "description": "Only this membership is replaced. Omission adds the destination without removing any membership."
+                    },
+                    "before": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Folder memberships verified at staging time."
+                    }
+                  }
+                }
+              },
+              "deleteFolders": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "object",
+                  "required": ["path", "documentCount"],
+                  "properties": { "path": { "type": "string" }, "documentCount": { "type": "integer" } }
+                }
+              },
+              "trashPapers": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "required": ["documentId", "title", "createdAt"],
+                  "properties": { "documentId": { "type": "string" }, "title": { "type": "string" }, "createdAt": { "type": "string" } }
+                }
+              },
+              "deletionSnapshot": { "type": "string", "description": "Server-generated opaque fingerprint of a folder deletion preview." },
+              "appliedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "ChatRunInstruction": {
+            "type": "object",
+            "required": [
+              "id",
+              "text",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "queued",
+                  "applied",
+                  "not-applied"
+                ]
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "WorkbenchActivity": {
+            "type": "object",
+            "required": ["runId", "sessionId", "questionId", "title", "workspace", "directory", "startedAt", "completed"],
+            "properties": {
+              "runId": { "type": "string" },
+              "sessionId": { "type": "string" },
+              "questionId": { "type": "string" },
+              "title": { "type": "string" },
+              "workspace": { "type": "string" },
+              "directory": { "type": "string" },
+              "startedAt": { "type": "string", "format": "date-time" },
+              "completed": { "type": "boolean" }
+            }
+          },
+          "WorkbenchArtifact": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "kind",
+              "source",
+              "createdAt",
+              "sessionId"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "markdown",
+                  "file"
+                ]
+              },
+              "source": {
+                "enum": [
+                  "manual",
+                  "agent",
+                  "automation"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "messageId": {
+                "type": "string"
+              },
+              "chatRunId": {
+                "type": "string"
+              },
+              "automationId": {
+                "type": "string"
+              },
+              "automationRunId": {
+                "type": "string"
+              },
+              "workspaceId": {
+                "type": "string"
+              },
+              "sessionTitle": {
+                "type": "string"
+              },
+              "workspaceName": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "WorkbenchArtifactDetail": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkbenchArtifact"
+              }
+            ],
+            "type": "object",
+            "required": [
+              "available"
+            ],
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "resources": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LibraryResourceRef"
+                }
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "Current content revision for an editable Markdown report."
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "changed": {
+                "type": "boolean"
+              },
+              "savedCopy": {
+                "type": "boolean"
+              }
+            }
+          },
+          "WorkbenchAutomationRule": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "timeZone"
+            ],
+            "description": "A local schedule. After restart, missed occurrences are skipped, never replayed.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "paper-import"
+                ]
+              },
+              "timeZone": {
+                "type": "string",
+                "description": "IANA time zone used for local clock times."
+              },
+              "at": {
+                "type": "string",
+                "description": "Local date and time, YYYY-MM-DDTHH:mm, for a one-time occurrence."
+              },
+              "time": {
+                "type": "string",
+                "description": "Local HH:mm for a repeating calendar occurrence."
+              },
+              "weekdays": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 7
+                }
+              },
+              "dayOfMonth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              }
+            }
+          },
+          "WorkbenchAutomationFields": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "workspaceId": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "libraries": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "books",
+                    "papers"
+                  ]
+                }
+              },
+              "documentIds": {
+                "type": "array",
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "target": {
+                "enum": [
+                  "reuse",
+                  "new"
+                ]
+              },
+              "rule": {
+                "$ref": "#/components/schemas/WorkbenchAutomationRule"
+              }
+            }
+          },
+          "WorkbenchAutomationInput": {
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkbenchAutomationFields"
+              }
+            ],
+            "unevaluatedProperties": false,
+            "required": [
+              "name",
+              "prompt",
+              "provider",
+              "libraries",
+              "target",
+              "rule"
+            ]
+          },
+          "WorkbenchAutomationPatch": {
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkbenchAutomationFields"
+              }
+            ],
+            "unevaluatedProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          },
+          "WorkbenchAutomationRun": {
+            "type": "object",
+            "required": [
+              "id",
+              "automationId",
+              "status",
+              "trigger",
+              "scheduledAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "automationId": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "chatRunId": {
+                "type": "string"
+              },
+              "userMessageId": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "completed",
+                  "failed",
+                  "interrupted"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "schedule",
+                  "manual",
+                  "paper-import"
+                ]
+              },
+              "scheduledAt": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string"
+              },
+              "finishedAt": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          },
+          "WorkbenchAutomation": {
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkbenchAutomationFields"
+              }
+            ],
+            "required": [
+              "id",
+              "name",
+              "prompt",
+              "provider",
+              "libraries",
+              "target",
+              "rule",
+              "status",
+              "createdAt",
+              "updatedAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "enabled",
+                  "paused",
+                  "ended",
+                  "deleted"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "nextAt": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "lastRun": {
+                "$ref": "#/components/schemas/WorkbenchAutomationRun"
+              }
+            }
+          },
+          "UpdateGlobalChatSession": {
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChatSessionChanges"
+              }
+            ],
+            "unevaluatedProperties": false,
+            "description": "Changing only sidebar flags leaves the session's updatedAt and active runs unchanged.",
+            "properties": {
+              "pinned": {
+                "type": "boolean",
+                "description": "Set or clear the sidebar pin independently of archive state."
+              },
+              "archived": {
+                "type": "boolean",
+                "description": "Archive or restore the session without deleting its transcript or changing its pin."
+              }
+            }
+          },
+          "CreateDocumentChatSession": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "provider"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "provider": {
+                "enum": [
+                  "api",
+                  "codex",
+                  "claude",
+                  "kimi"
+                ]
+              },
+              "workspaceId": {
+                "type": "string",
+                "description": "Create the session in this registered workspace. If omitted, use the default workspace when available."
+              }
+            }
+          },
+          "ChatSessionChanges": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "provider": {
+                "enum": [
+                  "api",
+                  "codex",
+                  "claude",
+                  "kimi"
+                ]
+              },
+              "workPermission": {
+                "$ref": "#/components/schemas/WorkPermission"
+              },
+              "trustedDirectory": {
+                "type": "string",
+                "description": "Canonical directory confirmed by the user for workspace-native or full-access."
+              },
+              "workspaceId": {
+                "type": "string",
+                "description": "Select a registered workspace."
+              },
+              "workDirectory": {
+                "type": "string",
+                "description": "An existing absolute directory selected by a native picker. Registers and selects it."
+              }
+            }
+          },
           "PaperRefreshProgress":
             {
               "type": "object",
@@ -7067,7 +9294,14 @@
                       "type": "boolean",
                       "description": "A question closed without an answer",
                     },
+                  "answerIds":
+                    {
+                      "type": "array",
+                      "items": { "type": "string" },
+                      "description": "Chat answers appended to the note, each once",
+                    },
                   "tags": { "type": "array", "items": { "type": "string" } },
+                  "card": { "$ref": "#/components/schemas/AnnotationCard" },
                 },
               "required":
                 [
@@ -7080,6 +9314,83 @@
                   "color",
                   "createdAt",
                 ],
+            },
+          "AnnotationCard":
+            {
+              "type": "object",
+              "description": "Where an always-shown note card sits. Every field is optional; without one the card opens at its default place.",
+              "properties":
+                {
+                  "w":
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 10000,
+                      "description": "Resized width in card units (CSS px at 100% PDF zoom), shared by every view; given with h",
+                    },
+                  "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+                  "page":
+                    {
+                      "type": "object",
+                      "description": "Original PDF page: the card's top-left from the annotation end, in card units",
+                      "required": ["x", "y"],
+                      "properties":
+                        {
+                          "x": { "type": "number" },
+                          "y": { "type": "number" },
+                        },
+                    },
+                  "text":
+                    {
+                      "type": "object",
+                      "description": "Reflowed, translated and EPUB text: the card's top-left relative to one paragraph box",
+                      "required": ["blockId", "side", "u", "v"],
+                      "properties":
+                        {
+                          "blockId": { "type": "string", "minLength": 1, "maxLength": 256 },
+                          "side": { "enum": ["source", "translation"] },
+                          "u":
+                            {
+                              "type": "number",
+                              "minimum": -1000,
+                              "maximum": 1000,
+                              "description": "Fraction of the box width from its left edge; unclamped",
+                            },
+                          "v":
+                            {
+                              "type": "number",
+                              "minimum": -1000,
+                              "maximum": 1000,
+                              "description": "Fraction of the box height from its top edge; unclamped",
+                            },
+                          "order":
+                            {
+                              "description": "Finds a nearby paragraph when blockId is gone: EPUB chapter, or PDF page, and the block's index",
+                              "oneOf":
+                                [
+                                  {
+                                    "type": "object",
+                                    "required": ["chapter", "block"],
+                                    "properties":
+                                      {
+                                        "chapter": { "type": "integer", "minimum": 0 },
+                                        "block": { "type": "integer", "minimum": 0 },
+                                      },
+                                  },
+                                  {
+                                    "type": "object",
+                                    "required": ["page", "block"],
+                                    "properties":
+                                      {
+                                        "page": { "type": "integer", "minimum": 0 },
+                                        "block": { "type": "integer", "minimum": 0 },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
             },
           "SavedAnnotation":
             {
@@ -7255,6 +9566,51 @@
               "type": "object",
               "properties":
                 {
+                  "usage": { "$ref": "#/components/schemas/TokenCounts" },
+                  "workbenchReportDraft": {
+                    "type": "object",
+                    "description": "Standalone report submitted by a completed Workbench turn, separate from the chat reply.",
+                    "required": [
+                      "title",
+                      "content"
+                    ],
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "content": {
+                        "type": "string",
+                        "description": "Report Markdown."
+                      },
+                      "published": {
+                        "type": "boolean",
+                        "description": "The Agent published this report when the turn completed."
+                      },
+                      "resources": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/LibraryResourceRef"
+                        }
+                      }
+                    }
+                  },
+                  "workbenchFolderPlan": {
+                    "$ref": "#/components/schemas/WorkbenchFolderPlan"
+                  },
+                  "libraries": {
+                    "$ref": "#/components/schemas/ChatLibraries"
+                  },
+                  "documentIds": {
+                    "$ref": "#/components/schemas/ChatDocumentIds"
+                  },
+                  "chatRun": {
+                    "$ref": "#/components/schemas/ChatRun"
+                  },
+                  "appliedInstructions": {
+                    "type": "array",
+                    "description": "Applied instructions inherited by this forked user message. Does not identify a runnable attempt.",
+                    "items": { "$ref": "#/components/schemas/ChatRunInstruction" }
+                  },
                   "id": { "type": "string" },
                   "documentId": { "type": "string" },
                   "role": { "enum": ["user", "assistant"] },
@@ -7334,6 +9690,11 @@
                       "type": "array",
                       "items": { "$ref": "#/components/schemas/ToolActivity" },
                     },
+                  "workTimeline":
+                    {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/WorkTimelinePart" },
+                    },
                   "webSources":
                     {
                       "type": "array",
@@ -7397,6 +9758,24 @@
                   "documentId": { "type": "string", "description": "Required for dismiss." },
                 },
             },
+          "GPUStatus":
+            {
+              "type": "object",
+              "required": ["supported", "enabled", "notice"],
+              "properties":
+                {
+                  "supported": { "type": "boolean", "description": "False on Linux and on Windows without a discrete GPU." },
+                  "reason": { "type": "string", "enum": ["platform", "no_discrete_gpu"], "description": "Why GPU acceleration is unsupported; absent when supported. Linux reports platform." },
+                  "enabled": { "type": "boolean", "description": "Whether PDF layout parsing uses GPU acceleration." },
+                  "notice": { "type": "boolean", "description": "GPU acceleration was turned off after a GPU failure recovered on CPU; not yet acknowledged." },
+                },
+            },
+          "GPUAction":
+            {
+              "type": "object",
+              "required": ["action"],
+              "properties": { "action": { "type": "string", "enum": ["enable", "disable", "dismiss"] } },
+            },
           "Settings": { "type": "object", "additionalProperties": true },
           "ChatStreamEvent":
             {
@@ -7447,6 +9826,7 @@
                               {
                                 "text": { "type": "string" },
                                 "reset": { "type": "boolean" },
+                                "keep": { "type": "boolean" },
                               },
                           },
                       },
@@ -7469,6 +9849,11 @@
                                   {
                                     "type": "string",
                                     "enum": ["reading", "reading-image"],
+                                  },
+                                "workTimeline":
+                                  {
+                                    "type": "array",
+                                    "items": { "$ref": "#/components/schemas/WorkTimelinePart" },
                                   },
                               },
                           },
@@ -7581,6 +9966,26 @@
               "properties": { "error": { "type": "string" } },
               "required": ["error"],
             },
+          "EPUBExportEntry":
+            {
+              "type": "object",
+              "required": ["label", "href"],
+              "properties":
+                {
+                  "label": { "type": "string" },
+                  "href":
+                    {
+                      "type": "string",
+                      "description": "Publication path with an optional fragment; empty for a heading without a link",
+                    },
+                  "blockId": { "type": "string" },
+                  "children":
+                    {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/EPUBExportEntry" },
+                    },
+                },
+            },
           "ProcessingStage":
             {
               "type": "object",
@@ -7604,6 +10009,7 @@
                   "enabled": { "type": "boolean" },
                   "manualTranslation": { "type": "boolean", "readOnly": true },
                   "retranslating": { "type": "boolean", "readOnly": true },
+                  "reparsing": { "type": "boolean", "readOnly": true },
                   "translationScopeKind":
                     {
                       "type": "string",
@@ -7798,7 +10204,7 @@
                     {
                       "type": "string",
                       "description": "openai is Chat Completions. Responses return the protocol in use; auto is accepted only for configurations saved before the explicit choice.",
-                      "enum": ["openai", "responses", "anthropic", "auto"],
+                      "enum": ["openai", "responses", "anthropic", "gemini", "auto"],
                       "default": "openai",
                     },
                   "url": { "type": "string" },
@@ -7818,7 +10224,7 @@
                   "protocol":
                     {
                       "type": "string",
-                      "enum": ["openai", "responses", "anthropic", "auto"],
+                      "enum": ["openai", "responses", "anthropic", "gemini", "auto"],
                     },
                   "url": { "type": "string" },
                   "key": { "type": "string", "writeOnly": true },
@@ -7876,6 +10282,11 @@
                     {
                       "type": "boolean",
                       "description": "api provider: a model ID the user added.",
+                    },
+                  "disabled":
+                    {
+                      "type": "boolean",
+                      "description": "api provider: the user disabled this model; it is never chosen or recommended.",
                     },
                   "capability":
                     {
@@ -7992,6 +10403,12 @@
                     {
                       "type": "array",
                       "description": "Model IDs the user added beside the api endpoint's /models list.",
+                      "items": { "type": "string" },
+                    },
+                  "apiDisabledModels":
+                    {
+                      "type": "array",
+                      "description": "api models the user disabled. They stay listed but are never chosen, recommended or counted as capable. Omitted on PUT keeps the saved list.",
                       "items": { "type": "string" },
                     },
                   "apiProfiles":
@@ -8577,6 +10994,36 @@
                 ],
               "properties":
                 {
+                  "instructions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ChatRunInstruction"
+                    }
+                  },
+                  "stoppedOutput": {
+                    "type": "object",
+                    "description": "Display-only transcript recovered for a manually stopped run. Not a saved assistant answer.",
+                    "properties": {
+                      "content": {
+                        "type": "string"
+                      },
+                      "reasoning": {
+                        "type": "string"
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/ToolActivity"
+                        }
+                      },
+                      "workTimeline": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/WorkTimelinePart"
+                        }
+                      }
+                    }
+                  },
                   "id": { "type": "string" },
                   "sessionId": { "type": "string" },
                   "documentId": { "type": "string" },
@@ -8599,6 +11046,45 @@
                   "finishedAt": { "type": "string" },
                 },
             },
+          "ChatWorkspace":
+            {
+              "type": "object",
+              "required": ["id", "directory", "name", "isDefault"],
+              "properties":
+                {
+                  "id": { "type": "string" },
+                  "directory": { "type": "string" },
+                  "name": { "type": "string" },
+                  "isDefault": { "type": "boolean" },
+                },
+            },
+          "WorkPermission": { "enum": ["read-only", "workspace-write", "workspace-native", "full-access"] },
+          "UpdateDocumentChatSession":
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties":
+                {
+                  "title": { "type": "string", "maxLength": 80 },
+                  "provider": { "enum": ["api", "codex", "claude", "kimi"] },
+                  "mode": { "enum": ["chat", "work"] },
+                  "workPermission": { "$ref": "#/components/schemas/WorkPermission" },
+                  "trustedDirectory": {
+                    "type": "string",
+                    "description": "Canonical directory confirmed by the user for workspace-native or full-access."
+                  },
+                  "workspaceId":
+                    {
+                      "type": "string",
+                      "description": "Select a registered workspace. Work without a workspace ID or directory initializes or reuses the default.",
+                    },
+                  "workDirectory":
+                    {
+                      "type": "string",
+                      "description": "An existing absolute directory selected by a native picker. Registers and selects it in Work mode.",
+                    },
+                },
+            },
           "DocumentChatSession":
             {
               "type": "object",
@@ -8608,18 +11094,85 @@
                   "documentId",
                   "title",
                   "provider",
+                  "mode",
                   "createdAt",
                   "updatedAt",
+                  "workPermission",
                 ],
               "properties":
                 {
+                  "pinned": {
+                    "type": "boolean",
+                    "description": "Document-free sessions only; false when omitted."
+                  },
+                  "archived": {
+                    "type": "boolean",
+                    "description": "Document-free sessions only; false when omitted."
+                  },
+                  "automation": {
+                    "type": "boolean",
+                    "description": "This conversation contains automation runs, even after deletion of its task."
+                  },
                   "id": { "type": "string" },
                   "documentId": { "type": "string" },
                   "title": { "type": "string" },
                   "provider": { "type": "string" },
+                  "mode": { "enum": ["chat", "work"] },
+                  "workDirectory": { "type": "string" },
+                  "workPermission": { "$ref": "#/components/schemas/WorkPermission" },
                   "createdAt": { "type": "string" },
                   "updatedAt": { "type": "string" },
                   "latestRun": { "$ref": "#/components/schemas/ChatRun" },
+                },
+            },
+          "WorkTimelinePart":
+            {
+              "oneOf":
+                [
+                  {
+                    "type": "object",
+                    "required": ["kind", "toolId"],
+                    "properties": { "kind": { "const": "tool" }, "toolId": { "type": "string" } },
+                  },
+                  {
+                    "type": "object",
+                    "required": ["kind", "text"],
+                    "properties": { "kind": { "enum": ["reasoning", "commentary"] }, "text": { "type": "string" } },
+                  },
+                ],
+            },
+          "WorkToolTrace":
+            {
+              "type": "object",
+              "required": ["engine"],
+              "properties":
+                {
+                  "engine": { "enum": ["pi", "go"] },
+                  "request": { "type": "string" },
+                  "output": { "type": "string" },
+                  "result": { "type": "string" },
+                  "diff": { "type": "string" },
+                  "exitCode": { "type": "integer" },
+                  "durationMs": { "type": "integer" },
+                  "truncated": { "type": "boolean" },
+                },
+            },
+          "LibraryResourceRef":
+            {
+              "type": "object",
+              "required": ["id", "kind", "documentId", "title"],
+              "properties":
+                {
+                  "id": { "type": "string" },
+                  "kind": { "enum": ["document", "passage", "annotation"] },
+                  "documentId": { "type": "string" },
+                  "title": { "type": "string" },
+                  "label": { "type": "string" },
+                  "blockId": { "type": "string" },
+                  "page": { "type": "integer" },
+                  "href": { "type": "string" },
+                  "annotationId": { "type": "string" },
+                  "contentHash": { "type": "string" },
                 },
             },
           "ToolActivity":
@@ -8640,6 +11193,8 @@
                   "detail": { "type": "string" },
                   "startedAt": { "type": "string" },
                   "finishedAt": { "type": "string" },
+                  "work": { "$ref": "#/components/schemas/WorkToolTrace" },
+                  "resources": { "type": "array", "items": { "$ref": "#/components/schemas/LibraryResourceRef" } },
                 },
             },
           "WebSource":

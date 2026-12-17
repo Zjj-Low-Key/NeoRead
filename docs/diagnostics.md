@@ -30,6 +30,8 @@ Zotero / EndNote 批量导入成功后，`import.translation_policy` 记录本�
 
 桌面运行日志在应用 `userData/logs` 下；正式版与 `NeoRead Dev` 的路径分开。Go 服务通过 `--logs` 和 `--session` 使用同一目录与会话 ID，每个进程写独立文件。独立服务默认使用 `<library>/logs`。日志单文件约 5 MiB；单条完整授权错误正文可以使文件超过轮转大小。运行日志按最后修改时间最多保留 7 天、目录总量约 100 MiB；启动和轮转时以及运行中定期清理最旧文件。
 
+本地 HTTP 请求只在值得排查时记录：服务端 `http.finish` 与前端 `api.finish` 只写非读取请求（GET / HEAD / OPTIONS 以外）、状态码 ≥ 400 或耗时 ≥ 1 秒的请求，不再写 `http.start` / `api.start`。轮询、章节和页面资源等常规快速读取此前占日志九成以上；它们的 `requestId` 仍经响应头返回，下游事件照常携带。网络失败与取消仍记 `api.failed` / `api.cancelled`。
+
 原有 `<library>/cache/<documentId>/translation-failures/*.txt` 也纳入导出。它们继续遵循原有每份文档最多 10 个文件的保留策略，不在运行日志目录的 100 MiB 限额内。导出不修改或删除这些源文件。
 
 ZIP 包含：
@@ -147,15 +149,20 @@ ZIP 包含：
 
 - `chat.library_tool.start` 和 `chat.library_tool.finish` 使用同一个 `taskId`，同时记录 `requestId`、`runId` 和工具名。终态有阶段、原因码和耗时。参数校验、工具未授权、数据读取失败、部分结果、超时和主动取消可以区分。
 - `chat.library_import.file.start` 和 `chat.library_import.file.finish` 还带批内文件序号、格式和目标书库。失败原因可以定位到打开源文件、暂存、格式校验、写入原件、数据库事务和处理任务入队。批次终态汇总已导入、已存在、失败和取消数。
+- 联网导入使用同一组书库工具事件，工具名为 `library_import_paper`，失败阶段区分工具参数校验、在线解析或下载、暂存和入库。诊断不记录论文链接、DOI 或标题。
 - 筛选和正文工具记录受控范围、分页、结果数或是否有译文。搜索会报告因未解析或读取失败而未完整检索的文档数。聊天执行记录显示简短结果和失败提示，诊断事件仅保存受控字段，不采集原始路径、标题、搜索词、筛选文本、正文、工具结果或底层错误文本。
 
 ## Pi 模型失败诊断
+
+`generation.start.operation` 区分 `translation`、`chat` 和其他生成。按 `requestId` 关联同一翻译批次的重试，按 `attemptId` 对照 `generation.finish` 和 `pi.worker.failed`，`requestCount` 是该 worker 内的请求数，不等于失败段数。`protocol` 标识模型协议。未知事件保留原有 `providerEvent=unrecognized` 语义，另记首个 `unknownSseEvent` 和 `unknownJsonType`，只允许协议词组成的有限长度名称；其他值仍为 `unrecognized`。`unknownEventCount` 分别累计两种字段，最多 10000。正常完成但含扩展事件时查看 `pi.worker.unknown_event`；直连协议查看 `api.finish`。
+
+`content_policy` 表示有明确内容过滤证据；`refusal` 仅表示模型拒绝，不推断具体原因。`incomplete_response` 表示未取得完整结果，包括 Responses 在处理中提前结束。HTTP 200、未知事件名或 `in_progress` 均不足以判断安全拒绝。翻译失败文件不再保存原始模型输出；历史缺失事件无法恢复。
 
 `pi.worker.failed` 记录一次 Pi 生成 worker 的失败或取消，覆盖聊天和非聊天生成；登录、模型目录和额度继续使用各自已有事件。它通过 `attemptId` 关联 `generation.start / finish`，通过 `runId` 关联 worker，并保留可用的 HTTP `requestId`。后台聊天及继续请求只传递起源请求 ID，仍独立于 HTTP 连接取消。
 
 事件包含失败阶段 `phase`、细分原因 `reasonCode`、Pi 停止原因 `stopReason`、提供方停止原因 `providerStopReason`、最后收到的协议事件 `providerEvent`、提供方状态 `providerStatus`、白名单提供方错误码 `providerErrorCode`、上游 HTTP 状态、受限网络错误码、模型请求次数、是否已有可见文字或思考，以及 worker 报告的可续接状态。不逐片段写日志；HTTP 200、部分输出和可续接均不表示回答已完成或保存成功。
 
-例如，HTTP 错误为 `http_error`；发起请求失败为 `fetch_failed`；流内失败为 `provider_error`；输出达到限制为 `output_limit`；提供方拒绝为 `content_policy`；Responses 完成状态不合法为 `invalid_completion_status`；空回答为 `empty_answer`；进度保存失败为 `checkpoint_failed`。进程异常退出、无效 worker 事件及缺失完成结果也有各自原因。请求次数包括 Pi 的重试和工具后续请求，阶段和上游状态对应最后一次模型请求，`partialOutput` 覆盖整个运行。
+例如，HTTP 错误为 `http_error`；发起请求失败为 `fetch_failed`；流内失败为 `provider_error`；输出达到限制为 `output_limit`；明确内容过滤为 `content_policy`；Responses 完成状态不合法为 `invalid_completion_status`；空回答为 `empty_answer`；进度保存失败为 `checkpoint_failed`。进程异常退出、无效 worker 事件及缺失完成结果也有各自原因。请求次数包括 Pi 的重试和工具后续请求，阶段和上游状态对应最后一次模型请求，`partialOutput` 覆盖整个运行。
 
 Worker 只提取固定枚举和计数，Go 接收端再次白名单校验；未知值归为 `unrecognized`，缺失值为 `none` 或 0。原始错误文案、错误栈、任意模型名、地址、工具参数和正文均不进入该事件。旧 worker 没有诊断字段时仍记录通用原因及 Go 侧观察到的部分输出。这些字段用于缩小故障范围：SDK 未暴露的底层原因仍可能需要上游日志，不能仅凭 `provider_error` 判定断网或某种具体服务故障；旧诊断包中已经丢失的信息无法补回。
 
@@ -169,9 +176,15 @@ API 厂商规则、实际强度映射、上游错误分类和请求关联字段�
 
 ## PDF 本地解析诊断
 
-`pdf.parse.start / spawned / stage / finish` 使用 `runId` 和 `documentId` 关联一次解析。记录原生 Canvas、ONNX Runtime 加载、PDF.js 加载、输出目录准备、模型校验、CPU 推理会话创建、PDF 读取与打开、逐页渲染/推理/文本提取、附件与清单写入等阶段。`stage` 是正在执行的阶段；后续阶段出现表示前一阶段已返回。失败时记录白名单异常类型和系统错误码、异常指纹，最终事件记录退出码、耗时、取消状态，以及标准错误的字节数、有限尾部指纹和截断标记。
+`pdf.parse.start / spawned / stage / finish` 使用 `runId` 和 `documentId` 关联一次解析，并记录 `ortProvider`（`auto` 优先启用内置 ONNX WebGPU 后端，或降级为 `cpu`）。记录原生 Canvas、ONNX Runtime、PDFium（`pdfium_load`）加载、PDF.js 加载、输出目录准备、模型校验、推理会话创建（`session_create`）、PDF 读取与打开（PDF.js 为 `pdf_open`，PDFium 为 `pdfium_open`）、逐页渲染/推理/文本提取、附件与清单写入等阶段。页面由 PDFium 渲染；`pdfium_open` 失败表示 PDF.js 能打开而 PDFium 打不开此文件。`stage` 是正在执行的阶段；后续阶段出现表示前一阶段已返回。失败时记录白名单异常类型和系统错误码、异常指纹，最终事件记录退出码、耗时、取消状态，以及标准错误的字节数、有限尾部指纹和截断标记。
 
-不保存原始异常消息、调用栈或子进程标准错误正文，它们可能含 PDF 正文、文件名和用户路径。即使原生进程直接崩溃，Go 仍记录最后收到的阶段和退出码；尚未进入 JavaScript 时，最后阶段为 `bootstrap`。`exitCode=-1` 表示没有正常退出码（例如未启动或被信号终止），应结合阶段判断。`timeout` 表示解析子进程达到时间上限。
+不保存原始异常消息、调用栈或子进程标准错误正文，它们可能含 PDF 正文、文件名和用户路径。即使原生进程直接崩溃，Go 仍记录最后收到的阶段和退出码；尚未进入 JavaScript 时，最后阶段为 `bootstrap`。`exitCode=-1` 表示没有正常退出码（例如未启动或被信号终止）；被信号终止时 `signal` 记录信号名称（如 `segmentation fault`、`trace/breakpoint trap`、`killed`），否则为空。Windows 上崩溃体现在 `exitCodeHex`。`timeout` 表示解析子进程达到时间上限。本地解析失败时，`processing.finish` 的 `errorCode` 为 `local_parse`，不归入 `upstream`。
+
+解析子进程在 `page_render` 阶段崩溃（被信号终止，或 Windows 上以异常码退出）时，服务端跳过该页的渲染重新解析整个范围，每份文档最多跳过 3 页。每次运行各有一组 `pdf.parse.start / finish`：`start` 的 `skipRenderPages` 列出本次跳过的页，`finish` 的 `page` 是最后阶段所在页。被跳过的页只保留文字，不生成版面块，清单的 `warnings` 中有对应说明。
+
+在 `ortProvider=auto` 下，若解析或扫描抽查子进程在 `session_create`、`page_inference` 或 `page_ocr`（仅 PaddleOCR）阶段异常退出或崩溃，或在这些阶段卡住超时（模型加载 60 秒、首页推理 60 秒、之后每页推理 30 秒、PaddleOCR 文字识别 120 秒；系统文字识别不使用 GPU，不计时也不视为 GPU 故障；只约束 GPU，CPU 不设阶段上限），服务端结束该子进程，记录一条 `warn` 级别的 `pdf.parse.gpu_fallback`（`reason` 为 `crash` 或 `timeout`，含阶段、页码；崩溃时另含退出码与信号），并立即用 `NEOREAD_ORT_EP=cpu` 重试本次任务。子进程创建 WebGPU 会话抛错后会在进程内改用 CPU 并输出 `gpu_fallback` 事件，服务端同样记录 `pdf.parse.gpu_fallback`（`reason=session_error`）。上述任一情况下任务最终在 CPU 上成功时，记录 `pdf.parse.gpu_disabled`，关闭设置中的「GPU 加速」（`settings` 表 `layout.gpu=off`），并留下待确认通知（`layout.gpu_notice=1`），界面据此提示一次；保存失败记录 `pdf.parse.gpu_disable_failed`。CPU 也失败时不改设置，下次任务仍先用 GPU。用户在设置中手动开关时记录 `pdf.parse.gpu_preference`。Linux 版始终使用 CPU，`/api/gpu` 返回 `reason=platform`，设置中不显示该开关。
+
+Windows 上只有检测到独立显卡时才使用 WebGPU：服务端用 DXGI 列出适配器，对每个硬件适配器创建 D3D12 设备并读取 `D3D12_FEATURE_DATA_ARCHITECTURE.UMA`，`UMA=false`（自有显存）才算独显。只有核显、只有软件适配器（WARP，`Microsoft Basic Render Driver`），或检测失败时，服务端首次解析前记录一条 `info` 级别的 `pdf.parse.no_discrete_gpu`（`adapters` 为全部适配器名称），本次服务生命周期内直接使用 `NEOREAD_ORT_EP=cpu`。核显上 WebGPU 版面推理曾长时间无响应（issue #419），WARP 则用 CPU 模拟 GPU，均不如 CPU 后端可靠。
 
 `ocr.scan.detected` 表示发现扫描正文，不表示文字识别已经完成。旧缓存的只读抽查记录 `ocr.scan_probe.start / finish`；实际识别进入 `pdf.parse.stage` 的 `page_ocr`。长 PDF 正常推进不会因为总时长超过 30 分钟而中断；超时针对后台 worker 无进展。`ocr.download.start / finish` 通过 `taskId` 对照用户主动下载模型的结果，记录模型版本、字节数、受控失败原因，不含 PDF 内容或 OCR 文本。
 
@@ -181,7 +194,7 @@ API 厂商规则、实际强度映射、上游错误分类和请求关联字段�
 
 阶段事件同步写入子进程管道，避免原生代码突然退出时丢失缓冲区内的最后阶段。每个阶段记录 Node/Electron 版本、进程 RSS、JS 堆与外部内存、系统可用及总内存；`session_create` 额外记录 ONNX Runtime 版本。系统可用内存是采样值，不能单独证明或排除内存不足。
 
-开启 ONNX 初始化详细输出后，Go 在内存中按固定特征提取 `nativeDiagnostics`：线程池创建、会话初始化、图优化、张量初始化、初始化完成，以及 Crashpad 未连接、分配失败、Node 致命错误等。只导出固定分类码，不保存原始行；未知消息仍仅保留字节数与尾部指纹。分类跨管道分片且保留早期特征，内存使用有上限。分类码表示观察到的消息，不能替代原生崩溃栈或作为单独的根因证明。
+开启 ONNX 初始化详细输出后，Go 在内存中按固定特征提取 `nativeDiagnostics`：线程池创建、会话初始化、WebGPU 或 CPU 执行后端启用与算子图划分、图优化、张量初始化、初始化完成，以及 Crashpad 未连接、分配失败、Node 致命错误等。只导出固定分类码，不保存原始行；未知消息仍仅保留字节数与尾部指纹。分类跨管道分片且保留早期特征，内存使用有上限。分类码表示观察到的消息，不能替代原生崩溃栈或作为单独的根因证明。会话初始化完成后，ONNX 的 info / verbose 行（WebGPU 下每个算子一行，每页上千行）不再分类，也不进入 `nativeTrace`；ONNX 警告、错误以及 Node / Electron 的失败消息照常分类。
 
 最终事件的 `nativeTrace` 额外保留最近 32 个白名单原生源码文件名与行号（例如 `inference_session.cc:534`），不含本机路径和原始消息。它用于对照原生库源码缩小初始化内部的失败范围。
 
@@ -189,9 +202,25 @@ API 厂商规则、实际强度映射、上游错误分类和请求关联字段�
 
 ## Pi worker 管道通信
 
-`pi.worker.start` 记录 worker 的 `runId`、操作类别及进程号。`pi.worker.send` 对发送给 worker 的 `start`、`toolResult`、`checkpointAck` 等消息记录 `phase=start/finish`、耗时和安全 `errorCode`，不记录提示词、令牌、工具参数或结果正文。某次发送只有开始而没有结束时，可定位到宿主向 worker 写入管道的等待；仍需结合 worker 进程、工具活动和模型终态区分后续等待位置。
+`pi.worker.start` 记录本次操作的 `runId`、操作类别、进程号及是否复用常驻 worker。常驻进程单独记录 `pi.resident.ready`、`pi.resident.exit` 和启动失败，便于区分单轮模型错误与进程退出。`pi.worker.send` 对发送给 worker 的 `start`、`toolResult`、`checkpointAck` 等消息记录 `phase=start/finish`、耗时和安全 `errorCode`，不记录提示词、令牌、工具参数或结果正文。某次发送只有开始而没有结束时，可定位到宿主向 worker 写入管道的等待；仍需结合 worker 进程、工具活动和模型终态区分后续等待位置。
 
-宿主独立持续读取 worker 的 stdout，再按原顺序处理事件。这样在回传 PDF 图片等大工具结果时，worker 同时发送的检查点仍能被接收，避免 Windows 双向管道背压互相等待。正常完成须读到 stdout EOF 并确认进程正常退出；取消或协议失败时主动关闭管道、等待读取协程退出并回收 worker。provider 完成及本地保存后才确认回答完成的约定不变。
+宿主独立持续读取 worker 的 stdout，再按原顺序处理事件。这样在回传 PDF 图片等大工具结果时，worker 同时发送的检查点仍能被接收，避免 Windows 双向管道背压互相等待。常驻 worker 发送终态后再接收下一轮；一次性 worker 还须读到 stdout EOF 并确认进程正常退出。取消或协议失败时宿主关闭管道并回收进程。Provider 完成及本地保存后才确认回答完成。
+
+## Work 诊断
+
+「工作区内修改（同完全权限）」和「完全权限」共用原生 Work 进程。未确认或目录不一致时记录 `chat.session.trust_required`，只记录会话、请求和所选权限，不记目录。
+
+`chat.session.mode_changed`、`chat.session.work_permission_changed` 记录会话切换 Work 与权限档位；`chat.workspace.default_failed / picker_failed` 记录默认工作区与目录选择失败。运行前的失败记录为 `chat.workspace.setup_failed`，`errorCode` 为 `create_config_directory`、`invalid_permission`、`open_workspace` 或 `tools_unsupported`，不记录工作区路径和系统错误文案。
+
+完全权限的 Work 使用按会话常驻的独立 worker。`pi.work.ready / not_ready / exit` 可通过进程号与 `pi.worker.start` 关联，区分首次启动、单轮失败和进程关闭。Windows 无法绑定进程组时记录 `pi.worker.process_group_failed` 并拒绝启动。MCP 服务器发送的日志在会话进程退出时收集；连接问题的界面通知仍实时写入 stderr。
+
+桌面退出时先关闭服务的标准输入，再等待后端清理 Work 和其他运行中的任务。优雅关闭失败时记录 `server.stop_failed`，再请求结束后端进程。
+
+Pi、扩展和 MCP 服务器只以文本报告问题，因此 worker 的 stderr 与 MCP 服务器发来的日志按原文收集，作为上文“原始异常不进入诊断”的例外。每行记为一条 `pi.worker.log`：`pid`（与 `pi.worker.start` 关联运行）、`stream`（`stderr` 或 `mcp`）、`line` 和 `truncated`。单行超过 16 KiB 截断，每个进程最多保留 2000 行，超出的行数记为 `pi.worker.log_dropped`。`line` 只替换已配置的 API Key 等密钥，不做路径、URL 或凭据格式的通用脱敏，可能包含本机路径、命令输出、扩展或 MCP 返回的内容；Node 自身的运行时警告也会出现在这里。
+
+Work worker 会把以下信息写入 stderr：扩展加载失败（`[pi extension] load failed`，含路径和错误）、扩展钩子抛错（`[pi extension] <钩子> failed`，含路径和堆栈），以及 Pi 扩展的界面通知（`[pi info|warning|error]`）。MCP 服务器连接失败、需要登录等状态通过界面通知报告；其余界面调用仍按无界面处理，选择和确认不会等待用户。
+
+每次 Work 运行结束记录一条 `chat.work.finish`，带 `runId`、`sessionId`、权限档位、结局（`completed` 或错误类别）、耗时，以及 Pi 工具和 NeoRead 宿主工具调用数、完成/失败/取消/未结束数和被拒绝的工具调用数（同时计入失败数）。工具参数、输出和文件内容只保存在对话记录中。
 
 ## 联网搜索配置与权限
 

@@ -19,7 +19,10 @@ export function GuideHost({
   onOpenChange,
   onAction,
 }: {
-  /** The library has loaded. */
+  /**
+   * The library has loaded and the first-language question is answered, so
+   * the tour never opens underneath it.
+   */
   ready: boolean;
   version: string;
   hasDocuments: boolean;
@@ -29,7 +32,7 @@ export function GuideHost({
 }) {
   const [onboarding, setOnboarding] = useState(false);
   const [release, setRelease] = useState<ReleaseItem[] | null>(null);
-  const [topic, setTopic] = useState(guideTopics[0].id);
+  const [topic, setTopic] = useState(() => guideTopics()[0].id);
   const preferences = useRef<GuidePreferences>({});
   const launched = useRef(false);
   const save = (patch: GuidePreferences) => {

@@ -2,6 +2,7 @@ import ReactDOM from "react-dom/client";
 import { configureAPI } from "@neoread/api";
 import { App } from "./App";
 import { installCloseFlush } from "./close-flush";
+import { installInternalDragGuard } from "./external-file-drop";
 import { AppCrash, ErrorBoundary } from "./ErrorBoundary";
 import "./style.css";
 import { installDiagnostics } from "./diagnostics";
@@ -11,6 +12,8 @@ import { installTeXCopy } from "./chat/tex-text";
 import { migrateReaderPreferences } from "./legacy-preferences";
 import { initialDesktopTheme } from "./appearance";
 import { useReaderStore } from "./store";
+import { setLanguage, storedLanguage } from "./i18n";
+import { LanguageBoundary } from "./i18n/LanguageBoundary";
 migrateReaderPreferences();
 if (window.neoreadDesktop?.startupAppearance) {
   useReaderStore
@@ -39,6 +42,8 @@ if (token) {
 configureAPI(token);
 const removeDiagnostics = installDiagnostics(token);
 if (import.meta.hot) import.meta.hot.dispose(removeDiagnostics);
+const language = storedLanguage();
+await setLanguage(language);
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 if (
   window.neoreadDesktop &&
@@ -70,6 +75,10 @@ if (
   void import("./chat/WebSearchPreview").then(({ default: Preview }) =>
     root.render(<Preview />),
   );
+} else if (import.meta.env.DEV && location.pathname === "/__work-trace") {
+  void import("./chat/WorkTracePreview").then(({ default: Preview }) =>
+    root.render(<Preview />),
+  );
 } else if (import.meta.env.DEV && location.pathname === "/__link-preview") {
   void import("./LinkPreviewDemo").then(({ default: Preview }) =>
     root.render(<Preview />),
@@ -77,6 +86,10 @@ if (
 } else if (import.meta.env.DEV && location.pathname === "/__formula-caption") {
   void import("./translation/FormulaCaptionPreview").then(
     ({ default: Preview }) => root.render(<Preview />),
+  );
+} else if (import.meta.env.DEV && location.pathname === "/__note-editor") {
+  void import("./note-editor/NoteEditorPreview").then(({ default: Preview }) =>
+    root.render(<Preview />),
   );
 } else if (import.meta.env.DEV && location.pathname === "/__guide") {
   void import("./guide/GuidePreview").then(({ default: Preview }) =>
@@ -89,9 +102,13 @@ if (
 } else {
   const removeCloseFlush = installCloseFlush();
   if (import.meta.hot) import.meta.hot.dispose(removeCloseFlush);
+  const removeDragGuard = installInternalDragGuard();
+  if (import.meta.hot) import.meta.hot.dispose(removeDragGuard);
   root.render(
-    <ErrorBoundary fallback={<AppCrash />}>
-      <App />
-    </ErrorBoundary>,
+    <LanguageBoundary initial={language}>
+      <ErrorBoundary fallback={<AppCrash />}>
+        <App />
+      </ErrorBoundary>
+    </LanguageBoundary>,
   );
 }

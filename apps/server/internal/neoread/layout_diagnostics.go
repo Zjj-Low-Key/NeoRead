@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Child stdout/stderr is untrusted: never persist raw messages, paths or text.
@@ -33,7 +35,7 @@ type layoutDiagnostic struct {
 func (e layoutDiagnostic) valid() bool {
 	return (e.OnnxVersion == "" || layoutVersion.MatchString(e.OnnxVersion)) && (e.NodeVersion == "" || layoutVersion.MatchString(e.NodeVersion)) &&
 		(e.ElectronVersion == "" || layoutVersion.MatchString(e.ElectronVersion)) &&
-		e.RSSBytes >= 0 && e.HeapUsedBytes >= 0 && e.ExternalBytes >= 0 && e.FreeMemoryBytes >= 0 && e.TotalMemoryBytes >= 0 && slices.Contains([]string{"canvas_load", "onnx_load", "worker_load", "pdfjs_load", "arguments", "output_prepare", "model_verify", "session_create", "pdf_read", "pdf_open", "pdf_metadata", "page_load", "page_render", "page_inference", "page_text", "page_ocr", "page_output", "manifest_write", "complete"}, e.Stage) &&
+		e.RSSBytes >= 0 && e.HeapUsedBytes >= 0 && e.ExternalBytes >= 0 && e.FreeMemoryBytes >= 0 && e.TotalMemoryBytes >= 0 && slices.Contains([]string{"canvas_load", "onnx_load", "pdfium_load", "worker_load", "pdfjs_load", "arguments", "output_prepare", "model_verify", "session_create", "pdf_read", "pdf_open", "pdfium_open", "pdf_metadata", "page_load", "page_render", "page_inference", "page_text", "page_ocr", "page_output", "manifest_write", "complete"}, e.Stage) &&
 		slices.Contains([]string{"start", "failed"}, e.Status) && e.Page >= 0 && e.DurationMs >= 0 &&
 		slices.Contains([]string{"", "unknown", "Error", "TypeError", "RangeError", "SyntaxError", "PasswordException", "InvalidPDFException", "MissingPDFException", "UnknownErrorException"}, e.ErrorType) &&
 		slices.Contains([]string{"", "unknown", "ENOENT", "EACCES", "EPERM", "ENOSPC", "ENOMEM", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"}, e.ErrorCode) &&
@@ -52,6 +54,7 @@ type layoutStderr struct {
 	pending []byte
 	codes   []string
 	trace   []string
+	ready   bool
 }
 
 func (w *layoutStderr) Write(p []byte) (int, error) {
@@ -111,6 +114,8 @@ var layoutNativePatterns = []struct{ text, code string }{
 	{"Dynamic block base set to", "ort_threadpool_configure"},
 	{"Initializing session", "ort_session_initialize"},
 	{"Adding default CPU execution provider", "ort_cpu_provider"},
+	{"WebGPU EP ", "ort_webgpu_provider"},
+	{"placed on [WebGpuExecutionProvider]", "ort_webgpu_partition"},
 	{"GraphTransformer", "ort_graph_transform"},
 	{"Saving initialized tensors", "ort_tensor_initialize"},
 	{"Session successfully initialized", "ort_session_ready"},
@@ -118,9 +123,15 @@ var layoutNativePatterns = []struct{ text, code string }{
 
 // Only source basenames compiled into the native runtimes are accepted. The
 // bounded trace helps locate unknown failures without retaining message text.
-var layoutNativeLocation = regexp.MustCompile(`(?:crashpad_client_win|inference_session|device_discovery|device_discovery_common|threadpool|graph|graph_transformer|graph_transformer_mgr|bfc_arena|allocator|session_state|env|cpu_execution_provider)\.cc[:(]([0-9]{1,6})`)
+var layoutNativeLocation = regexp.MustCompile(`(?:crashpad_client_win|inference_session|device_discovery|device_discovery_common|threadpool|graph|graph_transformer|graph_transformer_mgr|bfc_arena|allocator|session_state|env|cpu_execution_provider|webgpu_provider_factory|webgpu_execution_provider|webgpu_context)\.cc[:(]([0-9]{1,6})`)
 
 func (w *layoutStderr) classify(line string) {
+	// Once a session is ready, ONNX info and verbose lines are only its
+	// per-kernel trace (thousands per page under WebGPU); warnings, errors and
+	// Node/Electron failures are still classified.
+	if w.ready && (strings.Contains(line, "[I:onnxruntime") || strings.Contains(line, "[V:onnxruntime")) {
+		return
+	}
 	if strings.Contains(line, "onnxruntime") || strings.Contains(line, "crashpad_client_win.cc") {
 		for _, location := range layoutNativeLocation.FindAllString(line, -1) {
 			location = strings.ReplaceAll(location, "(", ":")
@@ -139,6 +150,7 @@ func (w *layoutStderr) classify(line string) {
 		}
 		if strings.Contains(line, pattern.text) && !slices.Contains(w.codes, pattern.code) {
 			w.codes = append(w.codes, pattern.code)
+			w.ready = w.ready || pattern.code == "ort_session_ready"
 		}
 	}
 }
@@ -153,6 +165,25 @@ func layoutExitHex(code int) string {
 		return ""
 	}
 	return fmt.Sprintf("0x%08X", uint32(code))
+}
+
+// The signal that ended the child, as Go names it ("segmentation fault",
+// "trace/breakpoint trap", "killed"); empty after an ordinary exit. Windows
+// reports a crash through the exit code instead.
+func layoutSignal(state *os.ProcessState) string {
+	if state == nil {
+		return ""
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return status.Signal().String()
+	}
+	return ""
+}
+
+// Whether the child died rather than exited: a signal, or on Windows an
+// NTSTATUS exception code in place of an exit code.
+func layoutCrashed(signal string, exitCode int) bool {
+	return signal != "" || (exitCode != -1 && uint32(exitCode) >= 0x80000000)
 }
 
 func (w *layoutStderr) nativeTrace() []string {

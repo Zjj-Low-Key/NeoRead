@@ -20,7 +20,6 @@ import { Progress } from "@neoread/ui/components/progress";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -34,7 +33,6 @@ import {
 } from "@neoread/ui/components/dropdown-menu";
 import {
   AlertDialog,
-  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -46,15 +44,19 @@ import { refreshLibrary } from "../store";
 import {
   attachmentPreviewKind,
   attachmentSize,
+  canOpenWithSystem,
   downloadAttachment,
   forgetAttachment,
   loadAttachments,
   openAttachment,
+  openAttachmentFile,
   putAttachment,
   uploadAttachments,
   useAttachments,
   useLoadAttachments,
 } from "./attachments";
+import { t } from "../i18n";
+import { isExternalFileDrag } from "../external-file-drop";
 
 export function AttachmentUploads({ doc }: { doc: Document }) {
   const batch = useAttachments((s) => s.uploads[doc.id]);
@@ -70,7 +72,7 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
   return (
     <div
       className="paper-upload"
-      aria-label="附件上传队列"
+      aria-label={t("附件上传队列")}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
     >
@@ -80,8 +82,11 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
       >
         <span>
           {batch.running
-            ? `正在添加附件 · ${complete}/${batch.entries.length}`
-            : "未完成的附件"}
+            ? t("正在添加附件 · {{done}}/{{total}}", {
+                done: complete,
+                total: batch.entries.length,
+              })
+            : t("未完成的附件")}
         </span>
         {batch.running ? (
           <Button
@@ -89,7 +94,7 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
             variant="ghost"
             onClick={() => batch.controller.abort()}
           >
-            取消
+            {t("取消")}
           </Button>
         ) : (
           <div className="flex items-center gap-1">
@@ -99,13 +104,13 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
                 variant="ghost"
                 onClick={() => void uploadAttachments(doc, retry)}
               >
-                重试未完成项
+                {t("重试未完成项")}
               </Button>
             )}
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label="关闭上传结果"
+              aria-label={t("关闭上传结果")}
               onClick={() =>
                 useAttachments.setState((s) => ({
                   uploads: { ...s.uploads, [doc.id]: undefined },
@@ -133,13 +138,13 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
               >
                 {
                   {
-                    queued: "等待",
+                    queued: t("等待"),
                     uploading: `${Math.floor(entry.fraction * 100)}%`,
-                    saving: "正在保存…",
-                    done: "已添加",
-                    duplicate: "已存在",
-                    failed: "失败",
-                    cancelled: "已取消",
+                    saving: t("正在保存…"),
+                    done: t("已添加"),
+                    duplicate: t("已存在"),
+                    failed: t("失败"),
+                    cancelled: t("已取消"),
                   }[entry.status]
                 }
               </span>
@@ -147,7 +152,7 @@ export function AttachmentUploads({ doc }: { doc: Document }) {
             {(entry.status === "uploading" || entry.status === "saving") && (
               <Progress
                 className="mt-1 h-1"
-                aria-label={`${entry.name} 上传进度`}
+                aria-label={t("{{name}} 上传进度", { name: entry.name })}
                 value={entry.fraction * 100}
               />
             )}
@@ -253,12 +258,16 @@ export function PaperAttachments({
       if (mounted.current) setBusy(false);
     }
   };
-  const download = async (item: PaperAttachment) => {
+  const download = (item: PaperAttachment) =>
+    run(() => downloadAttachment(item));
+  const openFile = (item: PaperAttachment) =>
+    run(() => openAttachmentFile(item));
+  const run = async (task: () => Promise<void>) => {
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
     try {
-      await downloadAttachment(item);
+      await task();
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -269,10 +278,10 @@ export function PaperAttachments({
   return (
     <section
       className="paper-attachments"
-      aria-label="论文附件"
+      aria-label={t("论文附件")}
       data-dragging={dragging || undefined}
       onDragOver={(e) => {
-        if (!e.dataTransfer.types.includes("Files")) return;
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
         e.stopPropagation();
         e.dataTransfer.dropEffect = uploading ? "none" : "copy";
@@ -286,7 +295,7 @@ export function PaperAttachments({
           setDragging(false);
       }}
       onDrop={(e) => {
-        if (!e.dataTransfer.types.includes("Files")) return;
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
         e.stopPropagation();
         setDragging(false);
@@ -297,7 +306,7 @@ export function PaperAttachments({
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5">
             <Paperclip className="size-3.5" />
-            附件
+            {t("附件")}
             {items.length > 0 && (
               <span className="tabular-nums">{items.length}</span>
             )}
@@ -309,8 +318,8 @@ export function PaperAttachments({
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="添加附件"
-                  title="添加附件"
+                  aria-label={t("添加附件")}
+                  title={t("添加附件")}
                 />
               }
             >
@@ -319,11 +328,11 @@ export function PaperAttachments({
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => picker.current?.click()}>
                 <FilePlus2 />
-                添加文件…
+                {t("添加文件…")}
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => edit("link")}>
                 <Link />
-                添加链接…
+                {t("添加链接…")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -334,7 +343,7 @@ export function PaperAttachments({
         hidden
         type="file"
         multiple
-        aria-label="选择论文附件"
+        aria-label={t("选择论文附件")}
         onChange={(e) => {
           const files = Array.from(e.currentTarget.files || []);
           e.currentTarget.value = "";
@@ -343,7 +352,7 @@ export function PaperAttachments({
       />
       {!only && loading ? (
         <p className="py-2 text-xs text-muted-foreground" role="status">
-          正在读取附件…
+          {t("正在读取附件…")}
         </p>
       ) : !only && loadError ? (
         <div role="alert" className="py-2 text-xs text-destructive">
@@ -353,93 +362,109 @@ export function PaperAttachments({
             size="xs"
             onClick={() => void loadAttachments(doc.id)}
           >
-            重试
+            {t("重试")}
           </Button>
         </div>
       ) : (
-        <>
-          {!items.length && (
-            <p className="paper-attachments-empty">
-              添加文件或链接，也可将文件拖到这里
-            </p>
-          )}
-          <ul className="m-0 list-none p-0">
-            {items.map((item) => (
-              <li key={item.id} className="paper-related-row">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="paper-related-item paper-attachment-item"
-                  disabled={busy}
-                  title={
+        <ul className="m-0 list-none p-0">
+          {items.map((item) => (
+            <li key={item.id} className="paper-related-row">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="paper-related-item paper-attachment-item"
+                disabled={busy}
+                title={
+                  item.kind === "link"
+                    ? item.url
+                    : `${item.filename} · ${attachmentSize(item.size)}`
+                }
+                aria-label={t("{{action}} {{title}}", {
+                  action:
                     item.kind === "link"
+                      ? t("打开链接")
+                      : attachmentPreviewKind(item)
+                        ? t("预览附件")
+                        : canOpenWithSystem()
+                          ? t("用默认应用打开附件")
+                          : t("下载附件"),
+                  title: item.title,
+                })}
+                onClick={() => openAttachment(doc, item)}
+              >
+                {item.kind === "link" ? <Link /> : <File />}
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate">{item.title}</span>
+                  <span className="block truncate text-[11px] text-muted-foreground">
+                    {item.kind === "link"
                       ? item.url
-                      : `${item.filename} · ${attachmentSize(item.size)}`
-                  }
-                  aria-label={`${item.kind === "link" ? "打开链接" : attachmentPreviewKind(item) ? "预览附件" : "下载附件"} ${item.title}`}
-                  onClick={() => openAttachment(doc, item)}
-                >
-                  {item.kind === "link" ? <Link /> : <File />}
-                  <span className="min-w-0 flex-1 text-left">
-                    <span className="block truncate">{item.title}</span>
-                    <span className="block truncate text-[11px] text-muted-foreground">
-                      {item.kind === "link"
-                        ? item.url
-                        : `${item.filename} · ${attachmentSize(item.size)}`}
-                    </span>
+                      : `${item.filename} · ${attachmentSize(item.size)}`}
                   </span>
-                  {item.kind === "link" ? (
-                    <ExternalLink className="text-muted-foreground" />
-                  ) : (
-                    <Paperclip className="text-muted-foreground" />
-                  )}
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    disabled={busy}
-                    render={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={`附件菜单 ${item.title}`}
-                      />
-                    }
-                  >
-                    <MoreHorizontal />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => openAttachment(doc, item)}>
-                      {item.kind === "link" ? <ExternalLink /> : <File />}
-                      {item.kind === "link"
-                        ? "打开链接"
-                        : attachmentPreviewKind(item)
-                          ? "预览"
-                          : "下载文件"}
-                    </DropdownMenuItem>
-                    {item.kind === "file" && attachmentPreviewKind(item) && (
-                      <DropdownMenuItem onClick={() => void download(item)}>
-                        <Download />
-                        下载文件
+                </span>
+                {item.kind === "link" ? (
+                  <ExternalLink className="text-muted-foreground" />
+                ) : (
+                  <Paperclip className="text-muted-foreground" />
+                )}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  disabled={busy}
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t("附件菜单 {{title}}", {
+                        title: item.title,
+                      })}
+                    />
+                  }
+                >
+                  <MoreHorizontal />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => openAttachment(doc, item)}>
+                    {item.kind === "link" ? <ExternalLink /> : <File />}
+                    {item.kind === "link"
+                      ? t("打开链接")
+                      : attachmentPreviewKind(item)
+                        ? t("预览")
+                        : canOpenWithSystem()
+                          ? t("用默认应用打开")
+                          : t("下载文件")}
+                  </DropdownMenuItem>
+                  {item.kind === "file" &&
+                    attachmentPreviewKind(item) &&
+                    canOpenWithSystem() && (
+                      <DropdownMenuItem onClick={() => void openFile(item)}>
+                        <ExternalLink />
+                        {t("用默认应用打开")}
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onClick={() => edit(item)}>
-                      <Pencil />
-                      重命名
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onClick={() => setRemoving(item)}
-                    >
-                      <Trash2 />
-                      移除附件…
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </li>
-            ))}
-          </ul>
-        </>
+                  {item.kind === "file" &&
+                    (attachmentPreviewKind(item) || canOpenWithSystem()) && (
+                      <DropdownMenuItem onClick={() => void download(item)}>
+                        <Download />
+                        {t("下载文件")}
+                      </DropdownMenuItem>
+                    )}
+                  <DropdownMenuItem onClick={() => edit(item)}>
+                    <Pencil />
+                    {t("重命名")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => setRemoving(item)}
+                  >
+                    <Trash2 />
+                    {t("移除附件…")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </li>
+          ))}
+        </ul>
       )}
       {!only && <AttachmentUploads doc={doc} />}
       <Dialog
@@ -448,38 +473,36 @@ export function PaperAttachments({
           if (!open && !busy) setEditing(null);
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" showCloseButton={!busy}>
           <form
             onSubmit={(event) => void save(event)}
             className="grid min-w-0 gap-4"
           >
             <DialogHeader>
               <DialogTitle>
-                {editing === "link" ? "添加附件链接" : "重命名附件"}
+                {editing === "link" ? t("添加附件链接") : t("重命名附件")}
               </DialogTitle>
-              <DialogDescription>
-                {editing === "link"
-                  ? "保存论文的补充材料或相关网页链接。"
-                  : "修改附件的显示名称，下载时保留原文件名。"}
-              </DialogDescription>
             </DialogHeader>
             <label className="grid gap-1.5 text-sm">
-              名称
+              {editing === "link" && t("名称")}
               <Input
                 autoFocus
+                aria-label={editing === "link" ? undefined : t("附件名称")}
                 value={title}
                 maxLength={255}
                 required={editing !== "link"}
                 disabled={busy}
                 placeholder={
-                  editing === "link" ? "可选，默认使用网站名称" : "附件名称"
+                  editing === "link"
+                    ? t("可选，默认使用网站名称")
+                    : t("附件名称")
                 }
                 onChange={(event) => setTitle(event.target.value)}
               />
             </label>
             {editing === "link" && (
               <label className="grid gap-1.5 text-sm">
-                链接
+                {t("链接")}
                 <Input
                   value={url}
                   type="url"
@@ -496,22 +519,14 @@ export function PaperAttachments({
                 {editError}
               </p>
             )}
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setEditing(null)}
-              >
-                取消
-              </Button>
+            <DialogFooter variant="action">
               <Button
                 type="submit"
                 disabled={
                   busy || (editing === "link" ? !url.trim() : !title.trim())
                 }
               >
-                {busy ? "保存中…" : "保存"}
+                {busy ? t("保存中…") : t("保存")}
               </Button>
             </DialogFooter>
           </form>
@@ -523,24 +538,23 @@ export function PaperAttachments({
           if (!open && !busy) setRemoving(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent showCloseButton={!busy}>
           <AlertDialogHeader>
-            <AlertDialogTitle>移除附件？</AlertDialogTitle>
+            <AlertDialogTitle>{t("移除附件？")}</AlertDialogTitle>
             <AlertDialogDescription className="break-words">
-              将从这篇论文中移除“{removing?.title}”。
+              {t("将从这篇论文中移除“{{title}}”。", { title: removing?.title })}
               {removing?.kind === "file"
-                ? "导入前的原始文件和其他论文的附件不受影响。"
-                : "已保存的链接将被删除。"}
+                ? t("导入前的原始文件和其他论文的附件不受影响。")
+                : t("已保存的链接将被删除。")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+          <AlertDialogFooter variant="action">
             <Button
               variant="destructive"
               disabled={busy}
               onClick={() => void remove()}
             >
-              {busy ? "移除中…" : "移除附件"}
+              {busy ? t("移除中…") : t("移除附件")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

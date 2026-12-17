@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"neoread.local/server/internal/runtimeenv"
 )
@@ -21,23 +22,61 @@ type ocrProbes struct {
 	gate   sync.Mutex
 }
 
-// An empty archive or asset-only page is not evidence of a scan. Look for an
-// empty, substantial body region in an old layout before asking the worker to
-// verify the original PDF. This prefilter never generates a notice by itself.
+// currentScanDetection is the worker's rule: a PDF is a scan when at least 80%
+// of its pages have no text layer. Version 1 also required painted images, so
+// text converted to vector outlines went undetected.
+const currentScanDetection = 2
+
+// The worker's thresholds: a page has body text from this many letters and
+// digits, and a document is a scan when this share of its pages has none.
+const (
+	scanBodyCharacters = 200
+	scanShare          = 0.8
+)
+
+// An empty archive is not evidence of a scan. Look for an empty, substantial
+// body region in an old layout, or a layout where most pages lack body text,
+// before asking the worker to verify the original PDF. Text drawn as outlines
+// leaves only figures, page numbers and running heads. The page and document
+// thresholds mirror the worker's. This prefilter never generates a notice.
 func cachedScanCandidate(m layoutManifest) int {
-	if m.ScanDetectionVersion >= 1 {
+	if m.ScanDetectionVersion >= currentScanDetection || len(m.Blocks) == 0 {
 		return 0
 	}
-	page := 0
+	page, pages := 0, m.Pages
+	characters := map[int]int{}
 	for _, b := range m.Blocks {
+		pages = max(pages, b.Page)
+		if b.Image == "" {
+			for _, r := range b.Text {
+				if unicode.IsLetter(r) || unicode.IsDigit(r) {
+					characters[b.Page]++
+				}
+			}
+		}
 		switch b.Label {
-		case "text", "vertical_text", "abstract", "content", "reference_content":
+		case "text", "vertical_text", "abstract", "content", "aside_text", "reference_content":
 			if b.Image == "" && strings.TrimSpace(b.Text) == "" && b.Bounds.Width*b.Bounds.Height >= .025 && (page == 0 || b.Page < page) {
 				page = b.Page
 			}
 		}
 	}
-	return page
+	if page != 0 {
+		return page
+	}
+	first, textless := 0, 0
+	for n := 1; n <= pages; n++ {
+		if characters[n] < scanBodyCharacters {
+			textless++
+			if first == 0 {
+				first = n
+			}
+		}
+	}
+	if float64(textless) >= scanShare*float64(pages) {
+		return first
+	}
+	return 0
 }
 
 func (s *Server) probeCachedScan(d Document, from int) {
@@ -87,7 +126,8 @@ func (s *Server) runCachedScanProbe(ctx context.Context, d Document, node, worke
 	child, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	started, runID := time.Now(), id()
-	s.diagnosticEvent(slog.LevelInfo, "ocr.scan_probe.start", "runId", runID, "documentId", d.ID, "fromPage", from)
+	ortProvider := s.layoutORTProvider()
+	s.diagnosticEvent(slog.LevelInfo, "ocr.scan_probe.start", "runId", runID, "documentId", d.ID, "fromPage", from, "ortProvider", ortProvider)
 	outcome, reason := "failed", "worker"
 	defer func() {
 		level := slog.LevelInfo
@@ -100,33 +140,82 @@ func (s *Server) runCachedScanProbe(ctx context.Context, d Document, node, worke
 			level = slog.LevelWarn
 		}
 		s.diagnosticEvent(level, "ocr.scan_probe.finish", "runId", runID, "documentId", d.ID,
-			"outcome", outcome, "errorCode", reason, "durationMs", time.Since(started).Milliseconds())
+			"outcome", outcome, "ortProvider", ortProvider, "errorCode", reason, "durationMs", time.Since(started).Milliseconds())
 	}()
-	cmd := runtimeenv.CommandContext(child, node, worker, "--input", s.Store.File(d), "--scan-only", "--from-page", strconv.Itoa(from))
-	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1", "NODE_USE_ENV_PROXY=1", "ORT_DISABLE_TELEMETRY=1", "NEOREAD_OCR_ENGINE=none", "NEOREAD_OCR_MODEL_DIR=")
-	cmd.WaitDelay = 3 * time.Second
-	cmd.Dir = s.Store.Root
-	out, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
-		return
-	}
-	scanner := bufio.NewScanner(out)
 	found := false
-	for scanner.Scan() {
-		var event layoutDiagnostic
-		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.validScan() {
-			found = true
-			s.recordScan(runID, d.ID, event)
+	fellBack := false
+	for {
+		lastStage := "bootstrap"
+		attempt, stop := context.WithCancelCause(child)
+		gpu := newGPUWatchdog(ortProvider, "none", func() { stop(errGPUStageTimeout) })
+		cmd := runtimeenv.CommandContext(attempt, node, worker, "--input", s.Store.File(d), "--scan-only", "--from-page", strconv.Itoa(from))
+		cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1", "NODE_USE_ENV_PROXY=1", "ORT_DISABLE_TELEMETRY=1",
+			"NEOREAD_ORT_EP="+ortProvider, "NEOREAD_OCR_ENGINE=none", "NEOREAD_OCR_MODEL_DIR=")
+		cmd.WaitDelay = 3 * time.Second
+		cmd.Dir = s.Store.Root
+		out, err := cmd.StdoutPipe()
+		if err != nil || cmd.Start() != nil {
+			stop(nil)
+			return
 		}
+		scanner := bufio.NewScanner(out)
+		for scanner.Scan() {
+			var event layoutDiagnostic
+			if json.Unmarshal(scanner.Bytes(), &event) != nil {
+				continue
+			}
+			if event.Event == "diagnostic" && event.valid() {
+				lastStage = event.Stage
+				if event.Status == "start" {
+					gpu.stage(event.Stage)
+				}
+			} else if event.validScan() {
+				found = true
+				s.recordScan(runID, d.ID, event)
+			} else if event.Event == "gpu_fallback" && ortProvider != "cpu" {
+				// The worker switched to CPU itself: stop the GPU stage limits,
+				// and disable GPU acceleration if the probe finishes.
+				gpu.stop()
+				gpu = nil
+				if !fellBack {
+					fellBack = true
+					s.diagnosticEvent(slog.LevelWarn, "pdf.parse.gpu_fallback", "runId", runID, "documentId", d.ID,
+						"reason", "session_error", "stage", lastStage, "page", 0)
+				}
+			}
+		}
+		if scanner.Err() != nil {
+			cancel()
+		}
+		waitErr := cmd.Wait()
+		gpu.stop()
+		timedOut := errors.Is(context.Cause(attempt), errGPUStageTimeout)
+		stop(nil)
+		if waitErr == nil && scanner.Err() == nil && ctx.Err() == nil {
+			break
+		}
+		if ctx.Err() != nil || child.Err() != nil || ortProvider == "cpu" || (!timedOut && !layoutONNXStage(lastStage, "none")) {
+			return
+		}
+		exitCode := -1
+		signal := ""
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+			signal = layoutSignal(cmd.ProcessState)
+		}
+		reason := "crash"
+		if timedOut {
+			reason = "timeout"
+		}
+		ortProvider, fellBack = "cpu", true
+		s.diagnosticEvent(slog.LevelWarn, "pdf.parse.gpu_fallback", "runId", runID, "documentId", d.ID,
+			"reason", reason, "stage", lastStage, "page", 0, "exitCode", exitCode, "exitCodeHex", layoutExitHex(exitCode), "signal", signal)
 	}
-	if scanner.Err() != nil {
-		cancel()
-	}
-	if cmd.Wait() != nil || scanner.Err() != nil || ctx.Err() != nil {
-		return
+	if fellBack {
+		s.disableGPUAfterFallback(runID, d.ID)
 	}
 	if !found {
-		_, err = s.Store.DB.Exec(`INSERT INTO ocr_scan_notices(document_id,state)
+		_, err := s.Store.DB.Exec(`INSERT INTO ocr_scan_notices(document_id,state)
 			SELECT id,0 FROM documents WHERE id=? ON CONFLICT(document_id) DO NOTHING`, d.ID)
 		if err != nil {
 			reason = "store"

@@ -86,6 +86,13 @@ func applyOutputLimit(payload map[string]any, protocol string, limit int) {
 	switch protocol {
 	case "responses":
 		payload["max_output_tokens"] = limit
+	case "gemini":
+		genConfig, _ := payload["generationConfig"].(map[string]any)
+		if genConfig == nil {
+			genConfig = map[string]any{}
+		}
+		genConfig["maxOutputTokens"] = limit
+		payload["generationConfig"] = genConfig
 	default:
 		payload["max_tokens"] = limit
 	}
@@ -111,11 +118,18 @@ func apiRequest(ctx context.Context, c APIConnection, method, path string, body 
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "text/event-stream")
 	}
-	if resolveAPIEndpoint(c).Protocol == "anthropic" {
+	switch resolveAPIEndpoint(c).Protocol {
+	case "anthropic":
 		request.Header.Set("anthropic-version", "2023-06-01")
 		request.Header.Set("x-api-key", c.Key)
-	} else if c.Key != "" {
-		request.Header.Set("Authorization", "Bearer "+c.Key)
+	case "gemini":
+		if c.Key != "" {
+			request.Header.Set("x-goog-api-key", c.Key)
+		}
+	default:
+		if c.Key != "" {
+			request.Header.Set("Authorization", "Bearer "+c.Key)
+		}
 	}
 	if t, ok := ctx.Value(apiTraceKey{}).(*apiTrace); ok {
 		t.Stage = "http"
@@ -159,8 +173,13 @@ func streamCompletion(ctx context.Context, c APIConnection, req completionReques
 			trace.EffortField = "output_config.effort"
 		case "responses":
 			trace.EffortField = "reasoning.effort"
+		case "gemini":
+			trace.EffortField = "generationConfig.thinkingConfig.thinkingLevel"
+			if rule.Mode == "budget" {
+				trace.EffortField = "generationConfig.thinkingConfig.thinkingBudget"
+			}
 		}
-		if rule.Mode == "budget" {
+		if rule.Mode == "budget" && endpoint.Protocol != "gemini" {
 			trace.EffortField = "thinking.budget_tokens"
 		}
 	}
@@ -192,6 +211,8 @@ func streamCompletion(ctx context.Context, c APIConnection, req completionReques
 		return streamAnthropic(ctx, c, req, in, payload, emit)
 	case "responses":
 		return streamResponses(ctx, c, req, in, payload, emit)
+	case "gemini":
+		return streamGemini(ctx, c, req, in, payload, emit)
 	}
 	body, _ := json.Marshal(payload)
 	response, e := apiRequest(ctx, c, "POST", "/chat/completions", body)
@@ -202,8 +223,8 @@ func streamCompletion(ctx context.Context, c APIConnection, req completionReques
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if media != "text/event-stream" {
 		b, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-		if hasAPIError(b) {
-			return GenerateResult{}, providerFailure(ctx, c, response.StatusCode, response.Header, b, "http")
+		if failure := jsonGenerationFailure(ctx, c, b); failure != nil {
+			return GenerateResult{}, failure
 		}
 		return GenerateResult{}, generationError(ErrorProtocol, "API 未返回 SSE 流；此连接只支持 Chat Completions 流式协议")
 	}
@@ -280,8 +301,11 @@ func readCompletionStreamWithConnection(ctx context.Context, r io.Reader, c APIC
 			if finished {
 				return false, generationError(ErrorProtocol, "API 成功终态后仍有候选事件")
 			}
+			if reason := choice.FinishReason; reason != nil && (*reason == "content_filter" || *reason == "length") {
+				return false, providerStop(*reason)
+			}
 			if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
-				return false, generationError(ErrorUpstream, "API 拒绝回答")
+				return false, providerStop("refusal")
 			}
 			if len(choice.Delta.ToolCalls) > 0 && string(choice.Delta.ToolCalls) != "null" || len(choice.Delta.FunctionCall) > 0 && string(choice.Delta.FunctionCall) != "null" {
 				return false, generationError(ErrorCapability, "API 返回了不支持的工具调用")
@@ -306,10 +330,7 @@ func readCompletionStreamWithConnection(ctx context.Context, r io.Reader, c APIC
 				switch *choice.FinishReason {
 				case "stop":
 					finished = true
-				case "length":
-					return false, generationError(ErrorLimit, "API 回答达到输出限制")
-				case "content_filter":
-					return false, generationError(ErrorUpstream, "API 拒绝回答")
+
 				default:
 					return false, generationError(ErrorProtocol, "API 未正常完成回答")
 				}
@@ -363,6 +384,9 @@ func consumeCompletionFrames(ctx context.Context, r io.Reader, dispatch func(str
 			value = ""
 		}
 		value = strings.TrimPrefix(value, " ")
+		if field == "event" {
+			observeProviderEvent(ctx, value, "", true)
+		}
 		if field == "data" {
 			frame.WriteString(value)
 			frame.WriteByte('\n')
@@ -370,6 +394,9 @@ func consumeCompletionFrames(ctx context.Context, r io.Reader, dispatch func(str
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if t, ok := ctx.Value(apiTraceKey{}).(*apiTrace); ok && t.Protocol == "responses" {
+		return generationError(ErrorIncomplete, incompleteMessage)
 	}
 	return generationError(ErrorProtocol, "API 流缺少完整成功终态")
 }

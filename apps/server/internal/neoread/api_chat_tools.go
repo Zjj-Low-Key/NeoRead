@@ -19,8 +19,9 @@ type completionToolCall struct {
 	} `json:"function"`
 }
 type toolCompletionMessage struct {
-	// ResponsesOutput retains opaque protocol state in memory, never in generic JSON or logs.
+	// Opaque provider continuation fields are excluded from generic message JSON.
 	ResponsesOutput []json.RawMessage    `json:"-"`
+	GeminiParts     []json.RawMessage    `json:"-"`
 	PageImages      []documentPageImage  `json:"readerPageImages,omitempty"`
 	Reasoning       string               `json:"reasoning_content,omitempty"`
 	Role            string               `json:"role"`
@@ -30,6 +31,7 @@ type toolCompletionMessage struct {
 }
 type toolCompletionResult struct {
 	ResponsesOutput []json.RawMessage
+	GeminiParts     []json.RawMessage
 	Reasoning       string
 	Text            string
 	Calls           []completionToolCall
@@ -137,8 +139,11 @@ func readToolCompletionWithConnection(ctx context.Context, r io.Reader, c APICon
 				return false, generationError(ErrorProtocol, "API 重复或迟到工具事件")
 			}
 			selected = true
+			if reason := choice.Finish; reason != nil && (*reason == "content_filter" || *reason == "length") {
+				return false, providerStop(*reason)
+			}
 			if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
-				return false, generationError(ErrorUpstream, "API 拒绝读取")
+				return false, providerStop("refusal")
 			}
 			if len(choice.Delta.Legacy) > 0 && string(choice.Delta.Legacy) != "null" {
 				return false, generationError(ErrorCapability, "API 仅支持旧式函数协议")
@@ -249,6 +254,8 @@ func toolCompletion(ctx context.Context, c APIConnection, req completionRequest,
 		return anthropicDocumentCompletion(ctx, c, payload, messages, callbacks...)
 	case "responses":
 		return responsesToolCompletion(ctx, c, payload, wire, tools, callbacks...)
+	case "gemini":
+		return geminiToolCompletion(ctx, c, req, payload, wire, tools, callbacks...)
 	}
 	body, _ := json.Marshal(payload)
 	response, err := apiRequest(ctx, c, "POST", "/chat/completions", body)
@@ -369,7 +376,7 @@ func streamAPIDocumentChat(ctx context.Context, c APIConnection, req completionR
 		if err != nil {
 			return GenerateResult{}, err
 		}
-		assistant := toolCompletionMessage{Role: "assistant", Content: response.Text, Calls: response.Calls, Reasoning: response.Reasoning, ResponsesOutput: response.ResponsesOutput}
+		assistant := toolCompletionMessage{Role: "assistant", Content: response.Text, Calls: response.Calls, Reasoning: response.Reasoning, ResponsesOutput: response.ResponsesOutput, GeminiParts: response.GeminiParts}
 		messages = append(messages, assistant)
 		a.conversationEvents = append(a.conversationEvents, assistant)
 		if len(response.Calls) == 0 {

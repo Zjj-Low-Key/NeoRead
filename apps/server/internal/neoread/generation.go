@@ -18,6 +18,9 @@ const (
 	ErrorBilling        ErrorKind = "billing"
 	ErrorContext        ErrorKind = "context_limit"
 	ErrorContent        ErrorKind = "content_policy"
+	ErrorRefusal        ErrorKind = "refusal"
+	ErrorIncomplete     ErrorKind = "incomplete_response"
+	ErrorOutput         ErrorKind = "output_limit"
 	ErrorConfiguration  ErrorKind = "configuration"
 	ErrorAuthentication ErrorKind = "authentication"
 	ErrorCapability     ErrorKind = "capability"
@@ -29,6 +32,8 @@ const (
 	ErrorTimeout        ErrorKind = "timeout"
 	ErrorCanceled       ErrorKind = "canceled"
 	ErrorSave           ErrorKind = "save"
+	// The local PDF parser failed; no provider was involved.
+	ErrorLocalParse ErrorKind = "local_parse"
 )
 
 type GenerationError struct {
@@ -53,12 +58,15 @@ func errorKind(err error) ErrorKind {
 }
 
 type ProviderEvent struct {
-	Reasoning  string
-	Draft      string
-	ResetDraft bool
-	Text       string
-	Fallback   string
-	Metrics    []ModelTokens
+	// Responses rows are provisional until a matching response.completed.
+	awaitCompletion bool
+	Reasoning       string
+	Draft           string
+	ResetDraft      bool
+	KeepDraft       bool
+	Text            string
+	Fallback        string
+	Metrics         []ModelTokens
 
 	// OutputObserved signals nonempty withheld content without carrying its text.
 	OutputObserved bool
@@ -87,6 +95,7 @@ func (c generationConnection) accepts(vision bool) bool {
 }
 
 type GenerationService struct {
+	task                    modelTask
 	translationInstructions string
 	timeout                 time.Duration // Zero uses the standard generation timeout.
 	primary                 string
@@ -101,7 +110,7 @@ func (s *Server) generationService(config AIConfig) *GenerationService {
 }
 
 func (s *Server) taskGenerationService(config AIConfig, task modelTask) *GenerationService {
-	g := &GenerationService{primary: config.taskAgent(task), connections: map[string]generationConnection{}}
+	g := &GenerationService{task: task, primary: config.taskAgent(task), connections: map[string]generationConnection{}}
 	if task == taskTranslation {
 		g.fixedProvider = config.TranslationAgent != nil && *config.TranslationAgent != ""
 	}
@@ -119,8 +128,8 @@ func (s *Server) taskGenerationService(config AIConfig, task modelTask) *Generat
 	}
 	g.recheck = s.recheckAfterFailure
 	g.connections["api"] = generationConnection{s.apiAgentAdapter(config, task), apiCapable(config, task, false), apiCapable(config, task, true), true}
-	g.connections["text-api"] = generationConnection{piFallbackAdapter{s.Store.Root, config.TextAPI}, capable(config, "text-api", false), false, true}
-	g.connections["image-api"] = generationConnection{piFallbackAdapter{s.Store.Root, config.ImageAPI}, capable(config, "image-api", false), capable(config, "image-api", true), true}
+	g.connections["text-api"] = generationConnection{piFallbackAdapter{s, config.TextAPI}, capable(config, "text-api", false), false, true}
+	g.connections["image-api"] = generationConnection{piFallbackAdapter{s, config.ImageAPI}, capable(config, "image-api", false), capable(config, "image-api", true), true}
 	return g
 }
 
@@ -204,7 +213,13 @@ func (g *GenerationService) attempt(ctx context.Context, provider string, in AII
 	started := time.Now()
 	attemptID := id()
 	ctx = context.WithValue(ctx, apiAttemptKey{}, attemptID)
-	slog.Info("generation.start", "attemptId", attemptID, "requestId", requestID(ctx), "provider", provider, "vision", len(in.images()) > 0)
+	operation := "generate"
+	if in.Chat != nil {
+		operation = "chat"
+	} else if g.task == taskTranslation {
+		operation = "translation"
+	}
+	slog.Info("generation.start", "attemptId", attemptID, "requestId", requestID(ctx), "provider", provider, "operation", operation, "vision", len(in.images()) > 0)
 	defer func() {
 		level := slog.LevelInfo
 		kind := ErrorKind("")
@@ -245,7 +260,15 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	if in.Chat != nil {
 		timeout = time.Hour
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	if in.Chat != nil && (in.Chat.globalLibraryTurn() || in.Chat.AutomationID != "") {
+		timeout = 0 // The interactive run or the automation scheduler owns its lifetime.
+	}
+	var cancel context.CancelFunc
+	if timeout == 0 {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer cancel()
 	if !validAgent(g.primary) {
 		return AIResult{}, generationError(ErrorConfiguration, "请在设置中指定主 Agent 并测试")
@@ -285,13 +308,21 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	if g.fixedProvider || errorKind(err) == ErrorSave || errorKind(err) == ErrorBusy {
 		return AIResult{}, err
 	}
+	if kind := errorKind(err); kind == ErrorContent || kind == ErrorRefusal || kind == ErrorIncomplete || kind == ErrorOutput || kind == ErrorCanceled {
+		return AIResult{}, err
+	}
 	if adapter, ok := primary.Adapter.(piProviderAdapter); ok && adapter.config.piConnections[g.primary].pi != nil {
 		return AIResult{}, err
 	}
 	if isACPAgent(g.primary) && (vision || in.Chat != nil && in.Chat.acpVisionRequested) {
 		return AIResult{}, err
 	}
-	if visible || in.Chat != nil && in.Chat.WebSearch {
+	// Work tools can have side effects before the first visible answer.
+	if visible || in.Chat != nil && (in.Chat.AutomationID != "" || in.Chat.WebSearch || in.Chat.WorkDirectory != "" || in.Chat.globalLibraryTurn()) {
+		return AIResult{}, err
+	}
+	if steering, _ := ctx.Value(chatSteerKey{}).(*chatSteerBridge); steering != nil && steering.hasInstructions() {
+		// The user's supplement was submitted to the original run.
 		return AIResult{}, err
 	}
 	target := "text-api"

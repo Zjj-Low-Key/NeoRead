@@ -2,22 +2,20 @@ package neoread
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
-	"unicode"
 )
 
 type libraryImportRequest struct {
-	paths      []string
-	library    string
-	allowLarge bool
-	result     *libraryImportResult
+	Paths   []string `json:"paths"`
+	Library string   `json:"library,omitempty"`
 }
 
 type libraryImportItem struct {
@@ -34,102 +32,83 @@ type libraryImportResult struct {
 	Failed int                 `json:"failed"`
 }
 
-// Only a complete import request in the current user message grants access.
-// The model receives a zero-argument tool and cannot supply or amend paths.
-func requestedLibraryImport(question string) *libraryImportRequest {
-	line := strings.TrimSpace(question)
-	if strings.ContainsAny(line, "\r\n") {
-		return nil
+type libraryImportSelectionKey struct{}
+
+// The shared importer calls this before restoring or updating a duplicate.
+// The deduplicated document's library can differ from the requested destination.
+func authorizeScopedLibraryImport(ctx context.Context, existing Document) error {
+	libraries, _ := ctx.Value(libraryImportSelectionKey{}).([]string)
+	if !librarySelectionIncludes(libraries, existing.Library) {
+		return documentImportFailure{importError{status: http.StatusForbidden, message: "相同文件已存在，但不在本轮所选书库内。"}, "authorize", "import_duplicate_outside_scope"}
 	}
-	prefixes := []string{"/import ", "neoread import ", "请帮我批量导入", "帮我批量导入", "请批量导入", "批量导入", "请帮我导入", "帮我导入", "请导入", "导入"}
-	found := false
-	for _, prefix := range prefixes {
-		if rest, ok := strings.CutPrefix(line, prefix); ok {
-			line, found = rest, true
-			break
-		}
-	}
-	if !found {
-		return nil
-	}
-	in := &libraryImportRequest{}
-	toBooks := []string{"到图书库", "至图书库"}
-	toPapers := []string{"到论文库", "至论文库"}
-	for {
-		line = strings.TrimLeftFunc(line, func(r rune) bool {
-			return unicode.IsSpace(r) || strings.ContainsRune(":：,，、", r)
-		})
-		if line == "" {
-			break
-		}
-		suffix := strings.TrimRight(line, "。.")
-		switch {
-		case slices.Contains(toBooks, suffix) && in.library == "":
-			in.library, line = "books", ""
-			continue
-		case slices.Contains(toPapers, suffix) && in.library == "":
-			in.library, line = "papers", ""
-			continue
-		}
-		token, rest := libraryImportToken(line)
-		line = rest
-		switch token {
-		case "--library":
-			value, rest := libraryImportToken(strings.TrimLeftFunc(line, unicode.IsSpace))
-			if !validLibrary(value) || in.library != "" {
-				return nil
-			}
-			in.library, line = value, rest
-		case "--allow-large":
-			in.allowLarge = true
-		default:
-			local := filepath.IsAbs(token) && !strings.HasPrefix(filepath.ToSlash(token), "//")
-			ext := strings.ToLower(filepath.Ext(token))
-			if !local || strings.ContainsRune(token, 0) || ext != ".pdf" && ext != ".epub" {
-				return nil
-			}
-			if !slices.Contains(in.paths, token) {
-				in.paths = append(in.paths, token)
-			}
-		}
-	}
-	if len(in.paths) == 0 {
-		return nil
-	}
-	return in
+	return nil
 }
 
-func libraryImportToken(line string) (token, rest string) {
-	if line == "" {
-		return "", ""
+func (s *Server) importChatPaper(ctx context.Context, raw json.RawMessage, report *libraryToolReport) (any, error) {
+	var args struct {
+		Ref string `json:"ref"`
 	}
-	if first := line[0]; first == '"' || first == '\'' || first == '\x60' {
-		token, rest, closed := strings.Cut(line[1:], string(first))
-		if !closed {
-			return "", ""
+	if strictToolArguments(raw, &args) != nil || strings.TrimSpace(args.Ref) == "" {
+		return nil, invalidLibraryArgs("invalid_paper_reference", "请提供论文链接、DOI、arXiv 编号或完整标题。")
+	}
+	report.target = libraryScope("papers")
+	doc, status, err := s.resolveAndImportPaper(ctx, args.Ref, "papers", true, "", "")
+	if err != nil {
+		var failure documentImportFailure
+		if errors.As(err, &failure) {
+			message := importFailureMessage(failure)
+			if failure.phase == "resolve_paper" {
+				// Upstream titles or URLs can appear in resolver errors.
+				message = "未能获取论文的公开 PDF，请检查链接或尝试另一个来源。"
+			}
+			return nil, libraryFailure(failure.phase, failure.reason, message)
 		}
-		return token, rest
+		return nil, err
 	}
-	if end := strings.IndexFunc(line, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(",，、", r) }); end >= 0 {
-		return line[:end], line[end:]
+	s.connectorRevision.Add(1)
+	item := libraryImportItem{Status: "existing"}
+	view := libraryDocumentSummary(doc)
+	item.Document = &view
+	if status == http.StatusCreated {
+		item.Status = "imported"
 	}
-	return line, ""
+	return libraryImportResult{Items: []libraryImportItem{item}}, nil
 }
 
-func (s *Server) importChatFiles(ctx context.Context, in *libraryImportRequest, report *libraryToolReport) (libraryImportResult, error) {
-	report.fields = append(report.fields, "fileCount", len(in.paths), "allowLarge", in.allowLarge, "reused", in.result != nil)
-	if in.library != "" {
-		report.fields = append(report.fields, "library", in.library)
+func (s *Server) importChatFiles(ctx context.Context, raw json.RawMessage, report *libraryToolReport) (libraryImportResult, error) {
+	var in libraryImportRequest
+	if strictToolArguments(raw, &in) != nil || len(in.Paths) == 0 || (in.Library != "" && !validLibrary(in.Library)) {
+		return libraryImportResult{}, invalidLibraryArgs("invalid_import_arguments", "请提供要导入的文件路径和有效的目标书库。")
 	}
-	if in.result != nil {
-		return *in.result, nil
+	libraries, _ := ctx.Value(libraryImportSelectionKey{}).([]string)
+	if in.Library == "" && len(libraries) == 1 {
+		in.Library = libraries[0]
 	}
-	result := libraryImportResult{Items: make([]libraryImportItem, 0, len(in.paths))}
-	for index, path := range in.paths {
+	if in.Library != "" && !librarySelectionIncludes(libraries, in.Library) {
+		return libraryImportResult{}, libraryFailure("authorize", "library_outside_scope", "目标书库不在本轮选择的范围内。")
+	}
+	paths := make([]string, 0, len(in.Paths))
+	seen := make(map[string]bool, len(in.Paths))
+	for _, path := range in.Paths {
+		ext := strings.ToLower(filepath.Ext(path))
+		if !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") || strings.ContainsRune(path, 0) || (ext != ".pdf" && ext != ".epub") {
+			return libraryImportResult{}, invalidLibraryArgs("invalid_import_path", "请提供本地 PDF 或 EPUB 文件的绝对路径。")
+		}
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	report.add("fileCount", len(paths))
+	if in.Library != "" {
+		report.add("library", in.Library)
+	}
+	result := libraryImportResult{Items: make([]libraryImportItem, 0, len(paths))}
+	for index, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		library := in.library
+		library := in.Library
 		if library == "" {
 			library = "papers"
 			if strings.EqualFold(filepath.Ext(path), ".epub") {
@@ -140,7 +119,7 @@ func (s *Server) importChatFiles(ctx context.Context, in *libraryImportRequest, 
 		started := time.Now()
 		s.diagnosticEvent(slog.LevelInfo, "chat.library_import.file.start", report.logFields(
 			"fileIndex", index+1, "fileType", fileType, "library", library)...)
-		item := s.importChatFile(ctx, path, library, in.allowLarge)
+		item := s.importChatFile(ctx, path, library)
 		result.Items = append(result.Items, item)
 		level := slog.LevelInfo
 		if item.Status == "failed" {
@@ -151,11 +130,10 @@ func (s *Server) importChatFiles(ctx context.Context, in *libraryImportRequest, 
 			"fileIndex", index+1, "fileType", fileType, "library", library, "status", item.Status,
 			"phase", item.phase, "reasonCode", item.ErrorCode, "durationMs", time.Since(started).Milliseconds())...)
 	}
-	in.result = &result
 	return result, nil
 }
 
-func (s *Server) importChatFile(ctx context.Context, path, library string, allowLarge bool) (item libraryImportItem) {
+func (s *Server) importChatFile(ctx context.Context, path, library string) (item libraryImportItem) {
 	item = libraryImportItem{File: filepath.Base(path), Status: "failed"}
 	fail := func(phase, reason, message string) libraryImportItem {
 		if ctx.Err() != nil {
@@ -208,7 +186,7 @@ func (s *Server) importChatFile(ctx context.Context, path, library string, allow
 	if size > maxImportBytes {
 		return fail("validate", "file_too_large", "文件超过 512 MB。")
 	}
-	doc, status, err := s.importFile(ctx, temp.Name(), item.File, library, allowLarge)
+	doc, status, err := s.importFile(ctx, temp.Name(), item.File, library, true)
 	if err != nil {
 		var failure documentImportFailure
 		if errors.As(err, &failure) {
@@ -228,8 +206,6 @@ func (s *Server) importChatFile(ctx context.Context, path, library string, allow
 
 func importFailureMessage(failure documentImportFailure) string {
 	switch failure.reason {
-	case "large_paper_confirmation_required":
-		return "这份 PDF 较大，请选择图书库，或在导入请求中加 --allow-large。"
 	case "invalid_epub":
 		return "EPUB 格式无效或没有可读章节，请检查文件。"
 	case "epub_cache_write_failed":

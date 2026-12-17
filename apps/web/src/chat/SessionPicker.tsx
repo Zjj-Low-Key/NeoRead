@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, LoaderCircle, Plus, Pencil, Trash2 } from "lucide-react";
 import { api } from "@neoread/api";
 import type { DocumentChatSession } from "@neoread/core";
+import { SessionModePicker } from "./SessionModePicker";
 import { createDocumentChatSession } from "./create-session";
 import { Button } from "@neoread/ui/components/button";
 import {
@@ -20,7 +21,6 @@ import {
 import {
   AlertDialog,
   AlertDialogAction,
-  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -29,19 +29,25 @@ import {
 } from "@neoread/ui/components/alert-dialog";
 import { Input } from "@neoread/ui/components/input";
 import { toast } from "sonner";
+import { t } from "../i18n";
 
-const statusLabels = {
-  running: "",
-  completed: "",
-  failed: "未完成",
-  cancelled: "已停止",
-  interrupted: "已中断",
-};
+const statusLabel = (
+  status: NonNullable<DocumentChatSession["latestRun"]>["status"],
+) =>
+  ({
+    running: "",
+    completed: "",
+    failed: t("未完成"),
+    cancelled: t("已停止"),
+    interrupted: t("已中断"),
+  })[status];
 export function SessionPicker({
   documentId,
   sessions,
   current,
   provider,
+  running = false,
+  workContext,
   onChange,
   onRefresh,
 }: {
@@ -49,6 +55,8 @@ export function SessionPicker({
   sessions: DocumentChatSession[];
   current?: DocumentChatSession;
   provider: string;
+  running?: boolean;
+  workContext?: HTMLElement | null;
   onChange: (id: string) => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -64,7 +72,12 @@ export function SessionPicker({
   const create = async () => {
     setSaving(true);
     try {
-      await createDocumentChatSession(documentId, provider, onRefresh, onChange);
+      await createDocumentChatSession(
+        documentId,
+        provider,
+        onRefresh,
+        onChange,
+      );
     } catch (error) {
       toast.error((error as Error).message);
     } finally {
@@ -114,10 +127,10 @@ export function SessionPicker({
         >
           <SelectTrigger
             className="h-8 min-w-0 flex-1 bg-background dark:bg-background dark:hover:bg-muted"
-            aria-label="选择会话"
+            aria-label={t("选择会话")}
           >
             <SelectValue className="truncate">
-              {current?.title ?? "加载会话…"}
+              {current?.title ?? t("加载会话…")}
             </SelectValue>
           </SelectTrigger>
           <SelectContent align="start" alignItemWithTrigger={false}>
@@ -132,15 +145,15 @@ export function SessionPicker({
                   {s.latestRun?.status === "running" ? (
                     <LoaderCircle
                       className="size-4 animate-spin motion-reduce:animate-none"
-                      aria-label="运行中"
+                      aria-label={t("运行中")}
                     />
                   ) : s.latestRun ? (
-                    statusLabels[s.latestRun.status]
+                    statusLabel(s.latestRun.status)
                   ) : null}
                   {s.id === current?.id && s.latestRun?.status !== "running" ? (
                     <Check
-                      className="size-4 text-foreground"
-                      aria-label="当前会话"
+                      className="size-4 text-picked!"
+                      aria-label={t("当前会话")}
                     />
                   ) : null}
                 </span>
@@ -148,7 +161,7 @@ export function SessionPicker({
                   variant="destructive-ghost"
                   size="icon-xs"
                   className="ml-auto"
-                  aria-label="删除会话"
+                  aria-label={t("删除会话")}
                   disabled={saving || s.latestRun?.status === "running"}
                   onPointerDown={stop}
                   onPointerUp={stop}
@@ -168,11 +181,22 @@ export function SessionPicker({
             ))}
           </SelectContent>
         </Select>
+        {current && (
+          <SessionModePicker
+            key={current.id}
+            session={current}
+            workContext={workContext}
+            disabled={
+              running || saving || current.latestRun?.status === "running"
+            }
+            onRefresh={onRefresh}
+          />
+        )}
         <Button
           variant="ghost"
           size="icon-xs"
           className="bg-background dark:hover:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-          aria-label="重命名会话"
+          aria-label={t("重命名会话")}
           disabled={!current || saving}
           onClick={() => {
             setName(current?.title ?? "");
@@ -185,7 +209,7 @@ export function SessionPicker({
           variant="ghost"
           size="icon-xs"
           className="bg-background dark:hover:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-          aria-label="新建会话"
+          aria-label={t("新建会话")}
           disabled={saving}
           onClick={() => void create()}
         >
@@ -195,7 +219,7 @@ export function SessionPicker({
       <Dialog open={renaming} onOpenChange={setRenaming}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>重命名会话</DialogTitle>
+            <DialogTitle>{t("重命名会话")}</DialogTitle>
           </DialogHeader>
           <form
             className="flex flex-col gap-3"
@@ -208,11 +232,11 @@ export function SessionPicker({
               value={name}
               onChange={(event) => setName(event.target.value)}
               maxLength={80}
-              aria-label="会话名称"
+              aria-label={t("会话名称")}
               autoFocus
             />
             <Button type="submit" disabled={saving || !name.trim()}>
-              保存
+              {t("保存")}
             </Button>
           </form>
         </DialogContent>
@@ -223,15 +247,16 @@ export function SessionPicker({
           if (!next && !saving) setDeleting(undefined);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent showCloseButton={!saving}>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除会话？</AlertDialogTitle>
+            <AlertDialogTitle>{t("删除会话？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              “{deleting?.title}”中的所有对话将被删除，且无法恢复。
+              {t("“{{title}}”中的所有对话将被删除，且无法恢复。", {
+                title: deleting?.title,
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={saving}>取消</AlertDialogCancel>
+          <AlertDialogFooter variant="action">
             <AlertDialogAction
               variant="destructive"
               disabled={saving}
@@ -240,7 +265,7 @@ export function SessionPicker({
                 if (deleting) void remove(deleting);
               }}
             >
-              删除
+              {t("删除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

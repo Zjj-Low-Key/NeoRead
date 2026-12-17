@@ -4,6 +4,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -26,6 +27,7 @@ import type {
   PDFReadingAnchor,
   Processing,
   ReaderAdapter,
+  ReaderAnnotationTarget,
   ReaderEvents,
   ReaderSelection,
   ReaderTheme,
@@ -36,7 +38,6 @@ import type {
 import { defaultTheme, isPDFPageDecoration } from "@neoread/core";
 import { api } from "@neoread/api";
 import { Button } from "@neoread/ui/components/button";
-import { Tabs, TabsList, TabsTrigger } from "@neoread/ui/components/tabs";
 import {
   Tooltip,
   TooltipContent,
@@ -47,6 +48,7 @@ import { toast } from "sonner";
 import { ReaderView } from "../ReaderView";
 import { overlap, ReadingSync } from "../readers/pdf-reading";
 import { animatePDFScroll } from "../readers/pdf-scroll";
+import { layoutSettled } from "../motion";
 import { TranslationPanes } from "./TranslationPanes";
 import { useSettledSourceFollow } from "./useSettledSourceFollow";
 import { formulaNumbers } from "./formulaNumbers";
@@ -61,8 +63,14 @@ import { flashReflowReference } from "./reflow-reference";
 import { copyText } from "../chat/clipboard";
 import { EPUBBlockOverlay } from "../readers/epub-block-focus";
 import { DeferredBlockFocus } from "../readers/deferred-block-focus";
+import {
+  clearDoubleClickSelection,
+  ImageDoubleClick,
+} from "../readers/image-double-click";
 import { blockImageCache } from "./block-images";
 import { useSentenceMarks } from "./useSentenceMarks";
+import { figureNotes } from "../readers/figure-notes";
+import { FigureNoteMarker } from "./FigureNoteMarker";
 import {
   selectedSideText,
   translatedSelection as captureTranslationSelection,
@@ -71,12 +79,13 @@ import { installTranslationSelectionHighlight } from "./selection-highlight";
 import { sourceFont, translationFont } from "../appearance";
 import { selectSentence } from "../readers/sentence-selection";
 import { installCitationHover } from "../readers/citation-hover";
+import { installOverlayScrollbar } from "../overlay-scrollbar";
 import { numberedReference } from "../readers/pdf-citations";
 import "./translation.css";
 
 import { AssistanceControls } from "./AssistanceControls";
 import { BookChapterControls } from "./BookChapterControls";
-import { chapterRange, chapterTitle, headingPages } from "./chapters";
+import { chapterRange, headingPages } from "./chapters";
 import { useChapterTranslation } from "./chapterTranslation";
 import { searchPDFBlocks } from "./pdf-search";
 import {
@@ -88,7 +97,9 @@ import { originalAssets, paragraphTools } from "./paragraph-tools";
 import type { BlockTool } from "../BlockActions";
 import { useStableHandlers } from "./useStableHandlers";
 
-import type { ReadingMode } from "./reading-mode";
+import { availableReadingModes, type ReadingMode } from "./reading-mode";
+import { ReadingModeTabs } from "./ReadingModeTabs";
+import { t } from "../i18n";
 /** Scroll settling after a pinned jump or click does not move the chapter. */
 const pinHold = 800;
 const noTranslations: TranslationBlock[] = [];
@@ -97,6 +108,7 @@ export function PDFReadingView({
   active = true,
   theme,
   readingMode,
+  nativeLanguage = false,
   onReadingModeChange,
   annotations,
   blocks,
@@ -113,6 +125,8 @@ export function PDFReadingView({
   active?: boolean;
   theme: ReaderTheme;
   readingMode: ReadingMode;
+  /** The document is already in the reader's first language: no translation modes. */
+  nativeLanguage?: boolean;
   onReadingModeChange: (mode: ReadingMode) => void;
   annotations: Annotation[];
   blocks: PDFBlock[];
@@ -154,6 +168,7 @@ export function PDFReadingView({
   const [engine, setEngine] = useState<ReaderAdapter>();
   const [focusedBlock, setFocusedBlock] = useState<string>();
   const deferredFocus = useMemo(() => new DeferredBlockFocus(), []);
+  const imageClicks = useMemo(() => new ImageDoubleClick(), []);
   useEffect(() => {
     const cancel = () => deferredFocus.cancel();
     document.addEventListener("pointerdown", cancel, true);
@@ -202,7 +217,9 @@ export function PDFReadingView({
     side = useRef<"source" | "translation">("source"),
     reading = useRef<PDFReadingAnchor | undefined>(undefined);
   const settled = useSettledSourceFollow(
-    active && mode === "parallel" && !reflow && syncEnabled ? doc.id : undefined,
+    active && mode === "parallel" && !reflow && syncEnabled
+      ? doc.id
+      : undefined,
   );
   const pendingRestore = useRef(true);
   const progressSeeded = useRef(false);
@@ -385,23 +402,10 @@ export function PDFReadingView({
     [searchResults],
   );
   const searchHits = useMemo(() => new Set(searchBlockIds), [searchBlockIds]);
-  // Paragraphs whose current translation carries a saved translation mark.
-  const annotatedIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const annotation of annotations) {
-      const mark =
-        annotation.location.type === "pdf"
-          ? annotation.location.translation
-          : undefined;
-      for (const range of mark ? (mark.ranges ?? [mark]) : [])
-        if (
-          range.sentenceIndexes.length &&
-          range.sourceHash === byId.get(range.blockId)?.sourceHash
-        )
-          ids.add(range.blockId);
-    }
-    return ids;
-  }, [annotations, byId]);
+  const figures = useMemo(
+    () => figureNotes(annotations, blocks),
+    [annotations, blocks],
+  );
   useEffect(() => {
     engine?.setSearchBlocks?.(searchBlockIds);
   }, [engine, searchBlockIds]);
@@ -564,7 +568,7 @@ export function PDFReadingView({
     settled.cancel();
     input(mode === "translation" || reflow ? "translation" : "source");
   };
-  const go = async (location: DocumentLocation) => {
+  const go = async (location: DocumentLocation, jump = false) => {
     startJump();
     const operation = explicitFocus.current.operation;
     if (location.type === "pdf") pinPage(location.page);
@@ -600,19 +604,48 @@ export function PDFReadingView({
     if (!reflow) {
       explicitFocus.current.moving = true;
       try {
-        await engine?.goTo(location);
+        await (jump && engine?.jumpToAnnotation
+          ? engine.jumpToAnnotation(location)
+          : engine?.goTo(location));
       } finally {
         if (operation === explicitFocus.current.operation)
           explicitFocus.current.moving = false;
       }
     }
+    if (!jump || !block) return;
+    // Translations far off screen carry estimated heights (content-visibility);
+    // place the paragraph again once the jump has laid them out.
+    await layoutSettled();
+    if (operation === explicitFocus.current.operation)
+      followTranslation(
+        reading.current ?? { blockId: block.id, fraction: 0 },
+        location.translation?.sentenceIndexes[0],
+      );
   };
+  // Distant paragraphs are measured from estimated heights (content-visibility)
+  // or before a zoom re-lays the pages, so a focus straight there misses on
+  // the first try. Jump close first, let the layout settle, then focus.
+  const focusRequest = useRef(0);
   const focus = async (location: DocumentLocation) => {
     const block = locationBlock(location);
+    const request = ++focusRequest.current;
+    if (block && !facade.current?.isNear?.(location)) {
+      await go(location);
+      // Reader input while the layout settles supersedes this jump.
+      const operation = explicitFocus.current.operation;
+      await layoutSettled();
+      if (
+        request !== focusRequest.current ||
+        operation !== explicitFocus.current.operation
+      )
+        return;
+    }
     const completed = block
       ? focusBlock(
           block,
-          mode === "translation" || reflow ? "translation" : "source",
+          state.current.mode === "translation" || state.current.reflow
+            ? "translation"
+            : "source",
         )
       : go(location);
     const operation = explicitFocus.current.operation;
@@ -724,7 +757,10 @@ export function PDFReadingView({
     try {
       if (label.startsWith("figure:")) {
         const block = figureTarget(blocks, label.slice(7));
-        if (!block) throw new Error(`未找到图 ${label.slice(7)} 的图片位置`);
+        if (!block)
+          throw new Error(
+            t("未找到图 {{label}} 的位置", { label: label.slice(7) }),
+          );
         if (facade.current) events.internalLink?.(facade.current.getLocation());
         focusBlock(block, "translation");
         return;
@@ -732,7 +768,8 @@ export function PDFReadingView({
       const target =
         (await engine?.resolveCitation?.(blockId, label)) ??
         numberedReference(blocks, label);
-      if (!target) throw new Error(`未找到参考论文 [${label}] 的跳转位置`);
+      if (!target)
+        throw new Error(t("未找到参考论文 [{{label}}] 的位置", { label }));
       if (facade.current) events.internalLink?.(facade.current.getLocation());
       await go(target);
     } catch (e) {
@@ -781,6 +818,8 @@ export function PDFReadingView({
           };
         if (key === "focusLocation")
           return (l: DocumentLocation) => actions.current.focus(l);
+        if (key === "jumpToAnnotation")
+          return (l: DocumentLocation) => actions.current.go(l, true);
         if (key === "next" || key === "previous")
           return () => {
             if (!state.current.blocks.length) {
@@ -952,7 +991,8 @@ export function PDFReadingView({
           // Keep the usual fit-width path when there was no source snapshot.
           events.zoom?.("width");
           await engine.setTheme({ ...state.current.theme, zoom: "width" });
-          if (cancelled || operation !== explicitFocus.current.operation) return;
+          if (cancelled || operation !== explicitFocus.current.operation)
+            return;
         }
       }
       if (anchor && !blocks.some((block) => block.id === anchor.blockId))
@@ -996,7 +1036,9 @@ export function PDFReadingView({
         frame = requestAnimationFrame(() => {
           if (cancelled) return;
           if (restoringSource) sourceReturnOperation.current = undefined;
-          if ((sourceOperation ?? operation) === explicitFocus.current.operation)
+          if (
+            (sourceOperation ?? operation) === explicitFocus.current.operation
+          )
             apply();
           else if (restoringSource && sourceView.current) {
             engine.discardSourceZoom?.();
@@ -1075,6 +1117,15 @@ export function PDFReadingView({
     side.current = active;
     control.current.input(active);
   };
+  // Dragging the overlay thumb drives the translation like a press inside it.
+  const translationShown = reflow || mode !== "source";
+  const scrollbarDragStart = useEffectEvent(() => input("translation"));
+  useEffect(() => {
+    if (!translationShown || !pane.current) return;
+    return installOverlayScrollbar(pane.current, {
+      onDragStart: scrollbarDragStart,
+    });
+  }, [translationShown]);
   const sourceSelection = (value: ReaderSelection | null) => {
     if (side.current !== "source") return;
     if (value) settled.cancel();
@@ -1222,7 +1273,7 @@ export function PDFReadingView({
           <Button
             variant={syncEnabled ? "default" : "outline"}
             size="icon-sm"
-            aria-label={syncEnabled ? "取消同步效果" : "开启同步效果"}
+            aria-label={syncEnabled ? t("关闭同步滚动") : t("开启同步滚动")}
             aria-pressed={syncEnabled}
             disabled={reflow}
             onClick={toggleSync}
@@ -1232,7 +1283,7 @@ export function PDFReadingView({
         <Crosshair />
       </TooltipTrigger>
       <TooltipContent>
-        {syncEnabled ? "取消同步效果" : "开启同步效果"}
+        {syncEnabled ? t("关闭同步滚动") : t("开启同步滚动")}
       </TooltipContent>
     </Tooltip>
   );
@@ -1271,13 +1322,12 @@ export function PDFReadingView({
   const toolbar = (
     <div className="translation-toolbar">
       {autoCenterHost === undefined && autoCenterButton}
-      {book && !sourceOnly && (
+      {book && !sourceOnly && !nativeLanguage && (
         <BookChapterControls
           documentId={doc.id}
           processing={processing}
           status={chapterStatus}
           stale={chapterStale}
-          title={bookChapter && chapterTitle(outline.current, bookChapter)}
           onRequest={async (retranslate = false) => {
             if (!bookChapter) return;
             const result = await api.translateRange(
@@ -1286,7 +1336,7 @@ export function PDFReadingView({
               bookChapter.toPage,
               retranslate,
             );
-            if (result.parsing) toast("正在解析本章，完成后开始翻译");
+            if (result.parsing) toast(t("正在识别本章，完成后开始翻译"));
           }}
           onChange={refreshChapter}
         />
@@ -1295,22 +1345,15 @@ export function PDFReadingView({
         <AssistanceControls
           document={doc}
           processing={processing}
-          showTranslation={!sourceOnly}
+          showTranslation={!sourceOnly && !nativeLanguage}
         />
       )}
-      <Tabs
+      <ReadingModeTabs
         value={readingMode}
-        onValueChange={(value) => changeMode(value as ReadingMode)}
-      >
-        <TabsList>
-          <TabsTrigger value="source">原文</TabsTrigger>
-          <TabsTrigger value="parallel" data-tour="parallel-mode">
-            对照
-          </TabsTrigger>
-          <TabsTrigger value="reflow">重排</TabsTrigger>
-          <TabsTrigger value="translation">译文</TabsTrigger>
-        </TabsList>
-      </Tabs>
+        modes={availableReadingModes("pdf", nativeLanguage)}
+        iconOnly={theme.readingModeIconsOnly !== false}
+        onChange={changeMode}
+      />
     </div>
   );
   // Rows are memoized; their handlers must keep one identity across renders.
@@ -1319,13 +1362,35 @@ export function PDFReadingView({
       void visitCitation(blockId, label),
     retry: (blockId: string) => void translate(blockId),
     convertTable: (blockId: string) => void translate(blockId, true),
+    figureHover: (target: ReaderAnnotationTarget | null) =>
+      events.annotationHover?.(target),
+    figureSelect: (target: ReaderAnnotationTarget) =>
+      events.annotation?.(target),
     click: (event: ReactMouseEvent<HTMLElement>, block: PDFBlock) => {
       const pressed = pressedBlock.current;
       pressedBlock.current = undefined;
+      const control = (event.target as Element).closest(
+        "a, button, input, textarea, select, [role=button], [contenteditable=true]",
+      );
+      // A quick second click on an image opens the original instead.
+      const plain =
+        !control &&
+        pressed?.id === block.id &&
+        Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) <= 5;
+      const opened = control
+        ? imageClicks.cancel()
+        : imageClicks.click(event, plain && block.image ? block.id : undefined);
+      const image = opened && blocks.find((b) => b.id === opened);
+      if (image) {
+        // The pane's own click would also open an annotation under the pointer.
+        event.stopPropagation();
+        deferredFocus.cancel();
+        clearDoubleClickSelection();
+        events.blockAction?.(image, "preview");
+        return;
+      }
       if (
-        (event.target as Element).closest(
-          "a, button, input, textarea, select, [role=button], [contenteditable=true]",
-        ) ||
+        control ||
         window.getSelection()?.toString().trim() ||
         (event.detail > 0 &&
           (!pressed ||
@@ -1350,7 +1415,14 @@ export function PDFReadingView({
       }
     },
     pointer: (event: ReactPointerEvent<HTMLElement>, blockId: string) => {
-      if (!event.buttons && !selecting.current) hover("translation", blockId);
+      if (
+        !event.buttons &&
+        !selecting.current &&
+        !paragraphHover.current?.aiming(blockId, event, () =>
+          hover("translation", blockId),
+        )
+      )
+        hover("translation", blockId);
     },
     leave: (event?: { relatedTarget: EventTarget | null }) => {
       if (event && movesOntoToolbar(event)) return;
@@ -1458,7 +1530,9 @@ export function PDFReadingView({
                     syncEnabledRef.current
                   )
                     settled.follow(() => {
-                      void followTranslation(anchor, undefined, { smooth: true });
+                      void followTranslation(anchor, undefined, {
+                        smooth: true,
+                      });
                     });
                 },
                 blockHover: (block) => {
@@ -1504,7 +1578,7 @@ export function PDFReadingView({
               className="translation-document"
               ref={pane}
               tabIndex={0}
-              aria-label={sourceOnly ? "PDF 原文" : "论文译文"}
+              aria-label={sourceOnly ? t("PDF 原文") : t("论文译文")}
               onScroll={() => {
                 hover("translation");
                 translatedScroll();
@@ -1536,6 +1610,7 @@ export function PDFReadingView({
               }}
               onPointerUp={translatedSelection}
               onDoubleClick={(event) => {
+                if (imageClicks.opens(event.nativeEvent)) return;
                 // Select the translated sentence; untranslated text falls
                 // back to the sentence around the word.
                 const target = event.target as Element;
@@ -1570,9 +1645,11 @@ export function PDFReadingView({
                   ? sourceFont(theme.fontFamily)
                   : translationFont(theme.translationFontFamily),
                 fontWeight: sourceOnly
-                  ? (theme.fontWeight === "bold" ? 600 : 400)
+                  ? theme.fontWeight === "bold"
+                    ? 600
+                    : 400
                   : (theme.translationFontWeight ??
-                      defaultTheme.translationFontWeight) === "bold"
+                        defaultTheme.translationFontWeight) === "bold"
                     ? 600
                     : undefined,
                 lineHeight: theme.lineHeight,
@@ -1582,8 +1659,8 @@ export function PDFReadingView({
               {!visibleBlocks.length && (
                 <p role="status">
                   {doc.library === "books" && !reflow
-                    ? "尚未翻译任何章节，可在工具栏翻译本章。"
-                    : "正文仍在解析中，完成的段落会在这里显示。"}
+                    ? t("还没有译文，点上方按钮开始翻译。")
+                    : t("正在识别正文，完成后会显示在这里。")}
                 </p>
               )}
               {visibleBlocks.map((block) => (
@@ -1592,10 +1669,10 @@ export function PDFReadingView({
                   block={block}
                   translation={byId.get(block.id)}
                   reflow={reflow}
-                  showTranslation={!sourceOnly}
+                  showTranslation={!sourceOnly && !nativeLanguage}
                   focused={focusedBlock === block.id}
                   searchHit={searchHits.has(block.id)}
-                  annotated={annotatedIds.has(block.id)}
+                  figureNotes={figures.get(block.id)?.join(" ")}
                   formulaNumber={equationNumbers.byFormula.get(block.id)}
                   documentId={doc.id}
                   renderImage={blockImages?.url}
@@ -1652,7 +1729,7 @@ export function PDFReadingView({
                   changeMode("parallel");
                 }}
               >
-                进入双栏对照
+                {t("进入双栏对照")}
               </Button>
             </>
           )}
@@ -1666,6 +1743,8 @@ type PDFRowEvents = {
   citation: (blockId: string, label: string) => void;
   retry: (blockId: string) => void;
   convertTable: (blockId: string) => void;
+  figureHover: (target: ReaderAnnotationTarget | null) => void;
+  figureSelect: (target: ReaderAnnotationTarget) => void;
   click: (event: ReactMouseEvent<HTMLElement>, block: PDFBlock) => void;
   keyDown: (event: ReactKeyboardEvent<HTMLElement>, block: PDFBlock) => void;
   pointer: (event: ReactPointerEvent<HTMLElement>, blockId: string) => void;
@@ -1683,7 +1762,7 @@ const PDFTranslationRow = memo(function PDFTranslationRow({
   showTranslation,
   focused,
   searchHit,
-  annotated,
+  figureNotes,
   formulaNumber,
   documentId,
   renderImage,
@@ -1699,7 +1778,8 @@ const PDFTranslationRow = memo(function PDFTranslationRow({
   showTranslation: boolean;
   focused: boolean;
   searchHit: boolean;
-  annotated: boolean;
+  /** Space-separated IDs of the notes on this image block. */
+  figureNotes?: string;
   formulaNumber?: string;
   documentId: string;
   renderImage: ComponentProps<typeof TranslationText>["renderImage"];
@@ -1732,12 +1812,15 @@ const PDFTranslationRow = memo(function PDFTranslationRow({
       inlineTools={false}
     />
   );
-  const indicator = annotated && (
-    <span
-      className="translation-note-indicator"
-      title="此段有已保存的标注"
-      aria-label="此段有已保存的标注"
-    />
+  const indicator = (
+    <>
+      {figureNotes && (
+        <FigureNoteMarker
+          ids={figureNotes}
+          events={{ hover: events.figureHover, select: events.figureSelect }}
+        />
+      )}
+    </>
   );
   if (reflow)
     return (
@@ -1746,7 +1829,6 @@ const PDFTranslationRow = memo(function PDFTranslationRow({
         data-block-kind={block.image ? "image" : "text"}
         data-label={block.label}
         data-search-hit={searchHit || undefined}
-        className={annotated ? "translation-annotated" : ""}
       >
         <div className="translation-body">
           {showsOriginal(block) ? (
@@ -1786,7 +1868,6 @@ const PDFTranslationRow = memo(function PDFTranslationRow({
       onPointerEnter={(event) => events.pointer(event, block.id)}
       onPointerMove={(event) => events.pointer(event, block.id)}
       onPointerLeave={events.leave}
-      className={annotated ? "translation-annotated" : ""}
     >
       <div className="translation-body">{text}</div>
       {indicator}

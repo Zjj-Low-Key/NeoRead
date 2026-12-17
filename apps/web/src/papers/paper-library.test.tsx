@@ -7,9 +7,9 @@ import { toast } from "sonner";
 import type { Document, Processing } from "@neoread/core";
 import { updateLibraryPreferences, useReaderStore } from "../store";
 import { PaperLibrary } from "./PaperLibrary";
-import { deleteCategory, renameCategory } from "./actions";
+import { addTags, deleteCategory, renameCategory } from "./actions";
 import { doubleClickWindow } from "../DetailSheet";
-import { PaperSidebar } from "./PaperSidebar";
+import { LibrarySidebar } from "../LibrarySidebar";
 import { usePaperUI } from "./state";
 import { savePaperPreferences } from "./actions";
 import { showColumn } from "./columns";
@@ -18,6 +18,7 @@ import * as attachments from "./attachments";
 import { paper } from "./fixtures";
 import { LibrarySidebarResizer } from "../LibrarySidebarResizer";
 vi.mock("@neoread/api", () => ({
+  randomUUID: () => crypto.randomUUID(),
   api: {
     annotations: vi.fn(async () => []),
     chatSessions: vi.fn(async () => []),
@@ -48,6 +49,7 @@ vi.mock("@neoread/api", () => ({
     unrelateDocuments: vi.fn(async () => ({})),
     process: vi.fn(async () => ({})),
     setAssistance: vi.fn(async () => ({})),
+    documentLanguage: vi.fn(async () => ({ sameLanguage: false })),
   },
   coverURL: (id: string) => `/covers/${id}`,
   publicationURL: (id: string, path: string) => `/publications/${id}/${path}`,
@@ -78,10 +80,12 @@ let jobs = new Map<string, Processing>();
 const openMany = vi.fn();
 function Harness({ navOpen = true }: { navOpen?: boolean } = {}) {
   const documents = useReaderStore((s) => s.documents);
+  const trash = useReaderStore((s) => s.trash);
   return (
     <>
       {navOpen && (
-        <PaperSidebar
+        <LibrarySidebar
+          library="papers"
           documents={documents}
           jobs={jobs}
           trashCount={0}
@@ -91,14 +95,12 @@ function Harness({ navOpen = true }: { navOpen?: boolean } = {}) {
       )}
       <PaperLibrary
         documents={documents}
-        trash={[]}
+        trash={trash}
         jobs={jobs}
         loading={false}
         openDocument={open}
         openDocuments={openMany}
         moveToBooks={() => {}}
-        navOpen={navOpen}
-        onToggleNav={() => {}}
       />
     </>
   );
@@ -132,10 +134,8 @@ beforeEach(async () => {
   );
   useReaderStore.setState({
     documents: docs,
-    libraryPreferences: {
-      mode: "papers",
-      papers: { sort: "title", layout: "card" },
-    },
+    trash: [],
+    libraryPreferences: { mode: "papers", papers: { sort: "title" } },
   });
   usePaperUI.setState({
     managingTags: false,
@@ -199,6 +199,39 @@ it.each(["unmount", "capture loss"])(
     expect(useReaderStore.getState().theme.librarySidebarWidth).toBe(230);
   },
 );
+it("keeps the workbench sidebar width apart and resets it on double-click", async () => {
+  await act(async () => {
+    useReaderStore.setState({
+      theme: {
+        ...useReaderStore.getState().theme,
+        librarySidebarWidth: 300,
+        workbenchSidebarWidth: 320,
+      },
+    });
+    root.render(
+      <div>
+        <aside />
+        <LibrarySidebarResizer
+          setting="workbenchSidebarWidth"
+          label="调整工作台侧栏宽度"
+        />
+      </div>,
+    );
+  });
+  const handle = host.querySelector<HTMLButtonElement>(
+    '[aria-label="调整工作台侧栏宽度"]',
+  )!;
+  const parent = handle.parentElement!;
+  expect(parent.style.getPropertyValue("--library-sidebar-width")).toBe(
+    "320px",
+  );
+  await act(async () =>
+    handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
+  );
+  expect(parent.style.getPropertyValue("--library-sidebar-width")).toBe("");
+  expect(useReaderStore.getState().theme.workbenchSidebarWidth).toBeUndefined();
+  expect(useReaderStore.getState().theme.librarySidebarWidth).toBe(300);
+});
 
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -222,6 +255,250 @@ const menuItem = (label: string) =>
   [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
     (item) => item.textContent === label,
   )!;
+
+it("keeps a selected tag removable after its last paper loses the tag", async () => {
+  await act(async () => {
+    useReaderStore.setState({
+      documents: [
+        { ...docs[0], tags: ["Draft"] },
+        { ...docs[1], tags: ["Keep"] },
+      ],
+      libraryPreferences: { papers: { layout: "table", columns: ["tags"] } },
+    });
+    usePaperUI.setState({ tagFilter: { tags: ["Draft"], match: "any" } });
+  });
+  await act(async () => row(docs[0].title).click());
+  await act(async () => button("从此论文移除标签 Draft").click());
+  expect(api.update).toHaveBeenCalledWith("a", { tags: [] });
+
+  await act(async () => button("按标签筛选").click());
+  const popover = document.querySelector('[data-slot="popover-content"]')!;
+  const tagOption = (name: string) =>
+    popover.querySelector<HTMLButtonElement>(`[aria-label="筛选标签 ${name}"]`)!;
+  const allTags = [...popover.querySelectorAll("button")].find(
+    (control) => control.textContent === "显示全部标签",
+  )!;
+  await act(async () => allTags.click());
+  expect(tagOption("Draft")?.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => tagOption("Keep").click());
+  expect(usePaperUI.getState().tagFilter.tags).toEqual(["Draft", "Keep"]);
+  await act(async () => tagOption("Draft").click());
+  expect(usePaperUI.getState().tagFilter.tags).toEqual(["Keep"]);
+  expect(row(docs[1].title)).not.toBeNull();
+});
+
+it("finishes a pending batch tag save before removing another tag from the library", async () => {
+  let savedPapers = docs.map((doc) => ({ ...doc, tags: ["Draft"] }));
+  let resumeWrite!: () => void;
+  const pendingWrite = new Promise<void>((resolve) => {
+    resumeWrite = resolve;
+  });
+  function saveTags(id: string, tags: string[]) {
+    const saved = { ...savedPapers.find((doc) => doc.id === id)!, tags };
+    savedPapers = savedPapers.map((doc) => (doc.id === id ? saved : doc));
+    return saved;
+  }
+  vi.mocked(api.documents).mockImplementation(async () => savedPapers);
+  vi.mocked(api.update)
+    .mockImplementationOnce(async (id, patch) => saveTags(id, patch.tags!))
+    .mockImplementationOnce(async (id, patch) => {
+      await pendingWrite;
+      return saveTags(id, patch.tags!);
+    })
+    .mockImplementationOnce(async (id, patch) => saveTags(id, patch.tags!));
+  vi.mocked(api.changeLibraryTag).mockImplementationOnce(async () => {
+    savedPapers = savedPapers.map((doc) => ({
+      ...doc,
+      tags: doc.tags.filter((tag) => tag !== "Draft"),
+    }));
+    return { changed: savedPapers.length };
+  });
+  await act(async () => {
+    useReaderStore.setState({
+      documents: savedPapers,
+      libraryPreferences: { papers: { layout: "table", columns: ["tags"] } },
+    });
+  });
+
+  let adding!: Promise<number>;
+  let laterEdit: Promise<number> | undefined;
+  let removalStartedEarly: boolean;
+  try {
+    await act(async () => {
+      adding = addTags(savedPapers, ["Keep"]);
+    });
+    expect(api.update).toHaveBeenCalledTimes(2);
+    await act(async () => button("按标签筛选").click());
+    const remove = document.querySelector<HTMLButtonElement>(
+      '[aria-label="从论文库移除标签 #Draft"]',
+    )!;
+    await act(async () => remove.click());
+    const confirm = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((control) => control.textContent === "确认移除")!;
+    await act(async () => confirm.click());
+    removalStartedEarly = vi.mocked(api.changeLibraryTag).mock.calls.length > 0;
+    await act(async () => {
+      laterEdit = addTags([savedPapers[1]], ["Later"]);
+    });
+  } finally {
+    await act(async () => {
+      resumeWrite();
+      await adding;
+      await laterEdit;
+    });
+  }
+  expect(removalStartedEarly).toBe(false);
+  expect(api.changeLibraryTag).toHaveBeenCalledExactlyOnceWith(
+    "papers",
+    "Draft",
+    undefined,
+    ["a", "b"],
+  );
+  expect(savedPapers.map((doc) => doc.tags)).toEqual([
+    ["Keep"],
+    ["Keep", "Later"],
+  ]);
+});
+
+it("confirms library-wide paper tag removal across views, with the count and referenced smart categories", async () => {
+  expect(button("管理论文标签")).toBeUndefined();
+  const papers = Array.from({ length: 30 }, (_, i) =>
+    paper({
+      id: String(i),
+      title: `Paper ${i}`,
+      tags: i < 12 ? ["Draft", "Keep"] : [],
+    }),
+  );
+  await act(async () => {
+    useReaderStore.setState({
+      documents: papers.slice(1),
+      trash: [papers[0]],
+      libraryPreferences: {
+        mode: "papers",
+        papers: {
+          layout: "table",
+          columns: ["tags"],
+          smartCategories: [
+            ...Array.from({ length: 30 }, (_, i) => ({
+              id: "draft-" + i,
+              name: "待审论文智能分类 " + i,
+              tags: ["draft", "Keep"],
+            })),
+            { id: "b", name: "已审", tags: ["Keep"] },
+          ],
+        },
+      },
+    });
+    usePaperUI.setState({
+      query: "Paper 29",
+      tagFilter: { tags: [], match: "any" },
+    });
+  });
+  const inDialog = (label: string) =>
+    [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((b) => b.textContent?.trim() === label)!;
+  const selectDraft = async () => {
+    const trigger = button("按标签筛选");
+    await act(async () => trigger.click());
+    const popover = document.querySelector('[data-slot="popover-content"]')!;
+    expect(popover.textContent).toContain("当前范围暂无标签");
+    const manage = [...popover.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "显示全部标签",
+    );
+    expect(manage).toBeDefined();
+    await act(async () => manage!.click());
+    const remove = popover.querySelector<HTMLButtonElement>(
+      '[aria-label="从论文库移除标签 #Draft"]',
+    )!;
+    expect(remove).toBeDefined();
+    await act(async () => remove.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const confirmation =
+      document.querySelector('[role="dialog"]')!.textContent!;
+    expect(
+      document.querySelector('[data-slot="dialog-title"]')?.textContent,
+    ).toBe("移除标签 #Draft");
+    expect(confirmation).toContain("12 篇论文用了这个标签，其中 1 篇在回收站");
+    const details = document.querySelector(
+      '[role="region"][aria-label="相关论文和智能分类"]',
+    );
+    expect(details?.textContent).toContain("待审论文智能分类 29");
+    expect(details?.querySelectorAll(":scope > ul > li")).toHaveLength(12);
+    expect(details?.textContent).toContain("回收站");
+    expect(details?.contains(inDialog("确认移除"))).toBe(false);
+    expect(confirmation).not.toContain("已审");
+    const references = details?.querySelector<HTMLDetailsElement>("details");
+    expect(references?.open).toBe(false);
+    expect(references?.querySelector("summary")?.textContent).toContain(
+      "30 个智能分类按这个标签筛选",
+    );
+    expect(references?.querySelectorAll("li")).toHaveLength(30);
+    expect(references?.textContent).toContain("保留原来的筛选条件");
+  };
+  await selectDraft();
+  await act(async () => inDialog("Close").click());
+  expect(api.changeLibraryTag).not.toHaveBeenCalled();
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(button("按标签筛选")),
+  );
+  for (const [title, id, view] of [
+    ["Paper 1", "1", "all"],
+    ["Paper 0", "0", "trash"],
+  ] as const) {
+    await selectDraft();
+    const preview = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button'),
+    ).find((button) => button.textContent?.startsWith(title));
+    expect(preview).toBeDefined();
+    await act(async () => preview!.click());
+    expect(api.changeLibraryTag).not.toHaveBeenCalled();
+    expect(usePaperUI.getState().view).toBe(view);
+    if (view === "all") {
+      expect(usePaperUI.getState().selectedId).toBe(id);
+      expect(document.querySelector(".paper-detail")?.textContent).toContain(
+        title,
+      );
+    } else {
+      await vi.waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-trash-id")).toBe(id),
+      );
+    }
+    await act(async () =>
+      usePaperUI.setState({ selectedId: null, view: "all", query: "Paper 29" }),
+    );
+  }
+  await selectDraft();
+  await act(async () =>
+    usePaperUI
+      .getState()
+      .setTagFilter({ tags: ["Keep", "draft"], match: "any" }),
+  );
+  vi.mocked(api.changeLibraryTag).mockRejectedValueOnce(
+    new Error("使用这个标签的论文有变化，请核对列表后再确认"),
+  );
+  await act(async () => inDialog("确认移除").click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(usePaperUI.getState().tagFilter.tags).toEqual(["Keep", "draft"]);
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain(
+    "11 篇",
+  );
+  vi.mocked(api.changeLibraryTag).mockResolvedValueOnce({ changed: 11 });
+  await act(async () => inDialog("确认移除").click());
+  expect(api.changeLibraryTag).toHaveBeenLastCalledWith(
+    "papers",
+    "Draft",
+    undefined,
+    Array.from({ length: 11 }, (_, i) => String(i + 1)),
+  );
+  expect(api.update).not.toHaveBeenCalled();
+  expect(api.saveLibraryPreferences).not.toHaveBeenCalled();
+  expect(usePaperUI.getState().tagFilter).toEqual({
+    tags: ["Keep"],
+    match: "any",
+  });
+});
 
 it("shows details on click and saves an edited field as manual metadata", async () => {
   await act(async () => row("Attention Is All You Need").click());
@@ -1243,9 +1520,8 @@ it.each(["card", "table"] as const)(
       manualTranslation: true,
     });
     await act(async () => root.render(<Harness />));
-    const button = Array.from(
-      row("Attention Is All You Need").querySelectorAll("button"),
-    ).find((button) => button.textContent === "翻译")!;
+    await languageAnswer();
+    const button = translateButton("Attention Is All You Need")!;
     expect(button).toBeDefined();
     await act(async () => button.click());
     expect(api.setAssistance).toHaveBeenCalledWith("a", "start");
@@ -1253,6 +1529,95 @@ it.each(["card", "table"] as const)(
     expect(button.disabled).toBe(true);
   },
 );
+
+const translateButton = (title: string) =>
+  Array.from(row(title).querySelectorAll("button")).find(
+    (button) => button.textContent === "翻译",
+  );
+// The language check is debounced before it asks the server.
+const languageAnswer = () =>
+  act(async () => new Promise((resolve) => setTimeout(resolve, 250)));
+
+it.each(["card", "table"] as const)(
+  "hides manual translation for a paper in the first language in %s view",
+  async (layout) => {
+    vi.mocked(api.documentLanguage).mockImplementation(
+      async (_id, language) => ({ sameLanguage: language === "zh" }),
+    );
+    jobs = new Map<string, Processing>([
+      [
+        "a",
+        {
+          documentId: "a",
+          enabled: false,
+          phase: "translating",
+          status: "paused",
+          pagesDone: 10,
+          pagesTotal: 10,
+          translationsDone: 0,
+          translationsTotal: 1,
+          manualTranslation: true,
+          detail: "解析完成，原文与首语言相同，未自动翻译",
+          updatedAt: "2026-10-16T00:00:00Z",
+        },
+      ],
+    ]);
+    await act(async () => {
+      useReaderStore.setState({
+        libraryPreferences: { mode: "papers", papers: { layout } },
+        theme: { ...useReaderStore.getState().theme, primaryLanguage: "zh" },
+      });
+      root.render(<Harness />);
+    });
+    // Nothing flashes before the server answers.
+    expect(translateButton("Attention Is All You Need")).toBeUndefined();
+    await languageAnswer();
+    expect(api.documentLanguage).toHaveBeenLastCalledWith(
+      "a",
+      "zh",
+      expect.anything(),
+    );
+    expect(translateButton("Attention Is All You Need")).toBeUndefined();
+    // Another first language makes the same paper foreign again.
+    await act(async () =>
+      useReaderStore.setState({
+        theme: { ...useReaderStore.getState().theme, primaryLanguage: "en" },
+      }),
+    );
+    await languageAnswer();
+    expect(translateButton("Attention Is All You Need")).toBeDefined();
+  },
+);
+
+it("keeps manual translation when the language check fails", async () => {
+  vi.mocked(api.documentLanguage).mockRejectedValue(new Error("offline"));
+  jobs = new Map<string, Processing>([
+    [
+      "a",
+      {
+        documentId: "a",
+        enabled: false,
+        phase: "translating",
+        status: "paused",
+        pagesDone: 10,
+        pagesTotal: 10,
+        translationsDone: 0,
+        translationsTotal: 1,
+        manualTranslation: true,
+        detail: "解析完成，等待手动翻译",
+        updatedAt: "2026-10-16T00:00:00Z",
+      },
+    ],
+  ]);
+  await act(async () => {
+    useReaderStore.setState({
+      libraryPreferences: { mode: "papers", papers: { layout: "table" } },
+    });
+    root.render(<Harness />);
+  });
+  await languageAnswer();
+  expect(translateButton("Attention Is All You Need")).toBeDefined();
+});
 
 it.each(["card", "table"] as const)(
   "combines temporary tags with search in the %s view and clears only tags",
@@ -1860,9 +2225,9 @@ it("shows the paper translation in the title column and on cards, not in other c
   await act(async () =>
     savePaperPreferences((prefs) => showColumn(prefs, "title", false)),
   );
-  expect(host.querySelector('tr[data-paper-id="a"]')?.textContent).not.toContain(
-    translatedTitle,
-  );
+  expect(
+    host.querySelector('tr[data-paper-id="a"]')?.textContent,
+  ).not.toContain(translatedTitle);
 
   await act(async () =>
     savePaperPreferences((prefs) => ({ ...prefs, layout: "card" })),
@@ -1917,6 +2282,10 @@ it("expands child attachments in the table without adding paper selections", asy
   await act(async () =>
     useReaderStore.setState({
       documents: [{ ...docs[0], attachmentCount: 1 }, docs[1]],
+      libraryPreferences: {
+        mode: "papers",
+        papers: { sort: "title", layout: "card" },
+      },
     }),
   );
   // Cards keep attachments in the detail panel instead of inline rows.
@@ -2081,7 +2450,7 @@ it("opens attachment rename and removal from the child context menu", async () =
         '[role="dialog"]:not(.detail-sheet) button',
       ),
     ]
-      .find((b) => b.textContent === "取消")!
+      .find((b) => b.textContent === "Close")!
       .click(),
   );
   await context();
@@ -2569,7 +2938,7 @@ it("opens picked papers together in document tabs and exits batch mode", async (
   await act(async () =>
     usePaperUI.getState().startPicking(docs.slice(0, 2).map((doc) => doc.id)),
   );
-  await act(async () => button("在标签页中打开").click());
+  await act(async () => button("打开").click());
   expect(openMany).toHaveBeenCalledOnce();
   expect(
     openMany.mock.calls[0][0].map((doc: Document) => doc.id).sort(),
@@ -2582,16 +2951,12 @@ it("opens picked papers together in document tabs and exits batch mode", async (
   expect(usePaperUI.getState().picking).toBe(false);
 });
 
-it("defaults to the table and honors saved card and author preferences", async () => {
-  await act(async () =>
-    useReaderStore.setState({
-      libraryPreferences: { mode: "papers", papers: { sort: "title" } },
-    }),
-  );
-  expect(host.querySelector(".paper-table")).not.toBeNull();
-  expect(
-    host.querySelector('[aria-label="表格"]')?.getAttribute("aria-selected"),
-  ).toBe("true");
+it("defaults to the table when no layout is saved", () => {
+  expect(host.querySelectorAll(".paper-table-row")).toHaveLength(2);
+  expect(button("表格").getAttribute("aria-selected")).toBe("true");
+});
+
+it("shows papers as cover cards and author lines that follow the setting", async () => {
   await act(async () =>
     useReaderStore.setState({
       libraryPreferences: {
@@ -2646,6 +3011,14 @@ it("defaults to the table and honors saved card and author preferences", async (
 });
 
 it("resizes paper cards with Cmd and the wheel or plus and minus keys", async () => {
+  await act(async () =>
+    useReaderStore.setState({
+      libraryPreferences: {
+        mode: "papers",
+        papers: { sort: "title", layout: "card" },
+      },
+    }),
+  );
   const scale = () =>
     useReaderStore.getState().libraryPreferences.papers?.cardScale;
   const pane = host.querySelector<HTMLElement>(".paper-list-pane")!;
@@ -2822,14 +3195,20 @@ it("opens the shared export dialog for the context-clicked paper", async () => {
 it("browses the graph without a covering detail sheet and opens details and originals explicitly", async () => {
   await import("./PaperGraph");
   await act(async () => usePaperUI.getState().startPicking(["a"]));
-  const graphTab = host.querySelector<HTMLButtonElement>('[role="tab"][aria-label="图谱"]')!;
+  const graphTab = host.querySelector<HTMLButtonElement>(
+    '[role="tab"][aria-label="图谱"]',
+  )!;
   await act(async () => graphTab.click());
   expect(api.saveLibraryPreferences).toHaveBeenLastCalledWith(
-    expect.objectContaining({ papers: expect.objectContaining({ layout: "graph" }) }),
+    expect.objectContaining({
+      papers: expect.objectContaining({ layout: "graph" }),
+    }),
   );
   expect(usePaperUI.getState().picking).toBe(false);
   expect(host.querySelector('[aria-label="排序"]')).toBeNull();
-  const node = host.querySelector<HTMLButtonElement>('.paper-graph-node[aria-label="论文：Attention Is All You Need"]')!;
+  const node = host.querySelector<HTMLButtonElement>(
+    '.paper-graph-node[aria-label="论文：Attention Is All You Need"]',
+  )!;
   expect(node).not.toBeNull();
   await act(async () => node.click());
   expect(usePaperUI.getState().selectedId).toBe("a");
@@ -2851,11 +3230,19 @@ it("browses the graph without a covering detail sheet and opens details and orig
   );
   expect(usePaperUI.getState().selectedId).toBe("a");
   expect(open).not.toHaveBeenCalled();
-  await act(async () => node.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  await act(async () =>
+    node.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
+  );
   expect(open).toHaveBeenCalledExactlyOnceWith(docs[0]);
-  await act(async () => host.querySelector<HTMLButtonElement>('[role="tab"][aria-label="表格"]')!.click());
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[role="tab"][aria-label="表格"]')!
+      .click(),
+  );
   expect(host.querySelector("table")).not.toBeNull();
-  expect(useReaderStore.getState().libraryPreferences.papers?.layout).toBe("table");
+  expect(useReaderStore.getState().libraryPreferences.papers?.layout).toBe(
+    "table",
+  );
 });
 
 it("updates paper node and inspector titles when bilingual display changes in graph view", async () => {
@@ -2887,9 +3274,9 @@ it("updates paper node and inspector titles when bilingual display changes in gr
   expect(node.textContent).toContain(translatedTitle);
   expect(inspector.textContent).toContain(translatedTitle);
   await act(async () => node.click());
-  expect(inspector.querySelector(".paper-graph-current")?.textContent).toContain(
-    translatedTitle,
-  );
+  expect(
+    inspector.querySelector(".paper-graph-current")?.textContent,
+  ).toContain(translatedTitle);
 
   await act(async () =>
     useReaderStore.setState(({ libraryPreferences }) => ({
@@ -2973,7 +3360,7 @@ it("does not persist a later preference snapshot containing a rejected folder mo
   await act(async () => {
     const moving = updateLibraryPreferences(
       { papers: { categories: ["AI/ML"] } },
-      { from: "ML", to: "AI/ML" },
+      { library: "papers", from: "ML", to: "AI/ML" },
     );
     const later = updateLibraryPreferences({
       papers: {
@@ -3003,9 +3390,9 @@ it("queues a category rename behind a pending folder move", async () => {
   await act(async () => {
     moving = updateLibraryPreferences(
       { papers: { categories: ["AI", "AI/ML"] } },
-      { from: "ML", to: "AI/ML" },
+      { library: "papers", from: "ML", to: "AI/ML" },
     );
-    renaming = renameCategory("AI/ML", "AI/Renamed");
+    renaming = renameCategory("papers", "AI/ML", "AI/Renamed");
   });
   expect(api.changeLibraryFolder).toHaveBeenCalledOnce();
   await act(async () => {
@@ -3029,7 +3416,7 @@ it("deletes a category and its tree in one folder request", async () => {
     useReaderStore.getState().setLibraryPreferences({
       papers: { categories: ["ML", "ML/Vision", "AI"] },
     });
-    await deleteCategory("ML");
+    await deleteCategory("papers", "ML");
   });
   expect(api.changeLibraryFolder).toHaveBeenCalledExactlyOnceWith(
     "papers",

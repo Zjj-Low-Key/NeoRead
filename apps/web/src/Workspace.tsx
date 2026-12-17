@@ -1,8 +1,13 @@
 import { CustomPrompts } from "./chat/CustomPrompts";
 import { useAnnotationUpdates } from "./useAnnotationUpdates";
 import { useOriginalIntegrity } from "./original-integrity";
+import { prepareEPUBImage } from "./readers/epub-image-raster";
 import { webSearchEnabled } from "./chat/web-search";
 import { NavigationTree } from "./NavigationTree";
+import { isOutlineBookmark } from "./navigation-model";
+import { loadNavigation, useDocumentNavigation } from "./navigation-state";
+import { annotationCitation, citationPlace } from "./paper-note-citations";
+import { insertIntoPaperNote } from "./paper-note-insert";
 import { label, useBindings, useShortcut } from "./shortcuts/shortcuts";
 import { registerTabCloseGuard } from "./document-tab-guards";
 import { useDocumentTheme } from "./useDocumentTheme";
@@ -18,11 +23,13 @@ import { AnnotationHoverCard } from "./AnnotationHoverCard";
 import {
   useCallback,
   useEffect,
+  startTransition,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  useEffectEvent,
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
@@ -30,6 +37,7 @@ import {
   Languages,
   ArrowLeft,
   BookOpen,
+  FolderOpen,
   PanelLeft,
   ChevronLeft,
   ChevronRight,
@@ -46,20 +54,21 @@ import {
   Send,
   Square,
   Quote,
+  TextQuote,
   Type,
   Sun,
   Moon,
   CircleHelp,
 } from "lucide-react";
-import { api, blockImageURL } from "@neoread/api";
+import { api, blockImageURL, RequestError } from "@neoread/api";
 import {
-  locationLabel,
   type DocumentChatSession,
   type Annotation,
   type Document as ReaderDocument,
   type DocumentLocation,
   type ReaderAdapter,
   type ReaderSelection,
+  type AnnotationCard,
   type ReaderAnnotationTarget,
   type SelectionAnchor,
   type TOCItem,
@@ -71,8 +80,10 @@ import {
   type EPUBReadingBlock,
   type ImageAttachment,
   type LinkPreview,
+  type Message,
   neoreadLink,
 } from "@neoread/core";
+import { locationText } from "./location-label";
 import { Button } from "@neoread/ui/components/button";
 import { Badge } from "@neoread/ui/components/badge";
 import { Input } from "@neoread/ui/components/input";
@@ -107,13 +118,22 @@ import { ChatSession } from "./chat/chat-session";
 import { getChatSession } from "./chat/session-registry";
 import { SessionPicker } from "./chat/SessionPicker";
 import { ChatCommandInput } from "./chat/ChatCommandInput";
+import { ChatFileList } from "./chat/ChatFiles";
+import { chatFileInput, prepareChatFiles, type ChatFile } from "./chat/chat-files";
 import { createDocumentChatSession } from "./chat/create-session";
 import { AssistantPanel } from "./chat/AssistantPanel";
 import { ImagePreview, imageLabel } from "./ImagePreview";
+import { setNotedFigure, takeBlockActionAnchor } from "./BlockActions";
+import {
+  figureBlock,
+  figureImages,
+  figureSelection,
+} from "./readers/figure-notes";
 import { readingContext } from "./chat/reading-context";
 import { referenceLabel } from "./references";
 import { ReferenceNavigation } from "./reference-navigation";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { shownSelectionTools } from "./selection-tools";
 import { AnnotationToolbar, annotationLabels } from "./AnnotationToolbar";
 import { useAnnotationUndo } from "./useAnnotationUndo";
 import { useAnnotationDeletion } from "./useAnnotationDeletion";
@@ -121,10 +141,22 @@ import {
   activeAnnotation,
   annotationRequests,
   applySavedAnnotation,
+  chatAnswerNote,
+  quotedSelection,
+  takesAnswerNote,
   saveAnnotationParts,
+  highlightColors,
   highlightPalette,
 } from "./annotations";
 import { ColorSwatches } from "./ColorSwatches";
+import { AnnotationToolDock } from "./AnnotationToolDock";
+import {
+  annotationToolKey,
+  annotationToolbarPosition,
+  repeatedSelections,
+  trackSelectionInput,
+  useAnnotationTool,
+} from "./annotation-tool";
 import { useSelectionClipboard } from "./useSelectionClipboard";
 import { copyImage, copyText } from "./chat/clipboard";
 import { NotesPanel } from "./NotesPanel";
@@ -132,7 +164,8 @@ import { PaperNote } from "./PaperNote";
 import { ExportDocumentDialog } from "./ExportDocumentDialog";
 import { EPUBReadingView } from "./translation/EPUBReadingView";
 import { PDFReadingView } from "./translation/PDFReadingView";
-import type { ReadingMode } from "./translation/reading-mode";
+import { clampReadingMode, type ReadingMode } from "./translation/reading-mode";
+import { useDocumentLanguage } from "./translation/useDocumentLanguage";
 import { documentTabsShown, useReaderStore } from "./store";
 import { scheduleProgress, flushProgress } from "./progress";
 import { pdfModeLocation, savePDFProgress } from "./pdf-progress";
@@ -140,6 +173,9 @@ import { ReadingTextControls } from "./ReadingTextControls";
 import { translationFont } from "./appearance";
 import { AppearancePicker } from "./AppearancePicker";
 import { SearchInput } from "./SearchInput";
+import { t } from "./i18n";
+import { StatusAction } from "./StatusAction";
+import { panelKey, useScrollMemory } from "./panel-memory";
 function IconButton({
   label,
   children,
@@ -188,7 +224,7 @@ export function Workspace({
   onSettings: () => void;
 }) {
   const { aiConfig, setAIConfig, aiModelSaving } = useReaderStore();
-  const readingMode = useReaderStore(
+  const storedReadingMode = useReaderStore(
     (state) => state.theme.documentReadingModes?.[doc.id] ?? "source",
   );
   const setReadingMode = (mode: ReadingMode) => {
@@ -205,6 +241,15 @@ export function Workspace({
     setTheme,
     onZoom,
   } = useDocumentTheme(sharedTheme, doc, active);
+  const [blocks, setBlocks] = useState<PDFBlock[]>([]);
+  // A document in the reader's first language has nothing to compare with a
+  // translation, so its translation-only modes stay out of reach.
+  const nativeLanguage = useDocumentLanguage(doc, processing);
+  const readingMode = clampReadingMode(
+    storedReadingMode,
+    doc.type,
+    nativeLanguage,
+  );
   const sourceReflow =
     doc.type === "pdf" &&
     readingMode === "source" &&
@@ -218,7 +263,6 @@ export function Workspace({
   const assistantFamily = theme.assistantFontFamily ?? "sans-serif";
   const linkTarget = useReaderStore((s) => s.linkTarget);
   const [annotationsLoaded, setAnnotationsLoaded] = useState(false);
-  const [blocks, setBlocks] = useState<PDFBlock[]>([]);
   const [adapter, setAdapter] = useState<ReaderAdapter>();
   const [readingToolbar, setReadingToolbar] = useState<HTMLDivElement | null>(
     null,
@@ -300,6 +344,17 @@ export function Workspace({
     const detached = new Set(original.detached);
     return annotations.filter((annotation) => !detached.has(annotation.id));
   }, [annotations, original.blocked, original.detached]);
+  const navigation = useDocumentNavigation(doc.id);
+  useEffect(() => loadNavigation(doc.id), [doc.id]);
+  // A bookmark turned into an outline entry is listed in the outline only.
+  const listedAnnotations = useMemo(
+    () => annotations.filter((a) => !isOutlineBookmark(a, navigation.state)),
+    [annotations, navigation.state],
+  );
+  const notedFigures = useMemo(
+    () => figureImages(positionedAnnotations, blocks),
+    [positionedAnnotations, blocks],
+  );
   const annotationSaving = useRef(false);
   const [noteSaving, setNoteSaving] = useState(false);
   const selectionClipboard = useSelectionClipboard(theme.autoCopySelection);
@@ -365,6 +420,9 @@ export function Workspace({
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [rightTab, setRightTab] = useState("ai");
   const [leftTab, setLeftTab] = useState("toc");
+  const searchScroller = useScrollMemory<HTMLDivElement>(
+    panelKey(doc.id, "search"),
+  );
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searchedQuery, setSearchedQuery] = useState("");
@@ -395,6 +453,9 @@ export function Workspace({
     }
   };
   const [answering, setAnswering] = useState<Set<string>>(new Set());
+  const [annotatingAnswers, setAnnotatingAnswers] = useState<Set<string>>(
+    new Set(),
+  );
   const [exportingNotes, setExportingNotes] = useState(false);
   const [editingAnnotation, setEditingAnnotation] = useState<Annotation | null>(
     null,
@@ -425,6 +486,8 @@ export function Workspace({
   }
   const currentSession =
     sessions.find((s) => s.id === preferred) ?? sessions[0];
+  const workMode = currentSession?.mode === "work";
+  const [workContext, setWorkContext] = useState<HTMLDivElement | null>(null);
   const provider = aiConfig?.primary ?? "";
   const webSearch = webSearchEnabled(provider, aiConfig?.webSearch);
   const sessionListSerial = useRef(0);
@@ -445,6 +508,11 @@ export function Workspace({
       localStorage.setItem(`neoread.chat-session.${doc.id}`, id);
     } catch {}
   };
+  const emptySession = useMemo(() => new ChatSession(doc.id), [doc.id]);
+  const session = currentSession
+    ? getChatSession(doc.id, currentSession.id)
+    : emptySession;
+  const chat = useSyncExternalStore(session.subscribe, session.getSnapshot);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -462,11 +530,26 @@ export function Workspace({
       alive = false;
       clearTimeout(timer);
     };
-  }, [refreshSessions]);
-  const [prompt, setPrompt] = useState("");
+  }, [refreshSessions, chat.busy]);
+  const composerKey = `${doc.id}:${currentSession?.id ?? ""}`;
+  const [prompts, setPrompts] = useState<Record<string, string>>({});
+  const prompt = prompts[composerKey] ?? "";
+  const setPrompt = (value: string) =>
+    setPrompts((previous) => ({ ...previous, [composerKey]: value }));
+  const instructionRequests = useRef(new Set<string>());
+  const [pendingInstructions, setPendingInstructions] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const instructionPending = pendingInstructions.has(composerKey);
+  const canSteer =
+    chat.pending?.phase === "generating" &&
+    chat.pending.run?.status === "running";
   const [skill, setSkill] = useState<string>();
   const [quotes, setQuotes] = useState<ReaderSelection[]>([]);
   const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [fileDrafts, setFileDrafts] = useState<Record<string, ChatFile[]>>({});
+  const files = fileDrafts[composerKey] ?? [];
+  const setFiles = (next: ChatFile[]) => setFileDrafts(previous => ({ ...previous, [composerKey]: next }));
   const [previewImage, setPreviewImage] = useState<ImageAttachment>();
   const renderPreviewImage = useMemo(
     () =>
@@ -480,19 +563,16 @@ export function Workspace({
     new Map<
       string,
       {
-        prompt: string;
         quotes: ReaderSelection[];
         images: ImageAttachment[];
         skill?: string;
       }
     >(),
   );
-  const composerValue = useRef({ prompt, quotes, images, skill });
-  composerValue.current = { prompt, quotes, images, skill };
-  const composerKey = `${doc.id}:${currentSession?.id ?? ""}`;
+  const composerValue = useRef({ quotes, images, skill });
+  composerValue.current = { quotes, images, skill };
   useEffect(() => {
     const saved = composerDrafts.current.get(composerKey);
-    setPrompt(saved?.prompt ?? "");
     setQuotes(saved?.quotes ?? []);
     setImages(saved?.images ?? []);
     setSkill(saved?.skill);
@@ -514,11 +594,6 @@ export function Workspace({
       alive = false;
     };
   }, [setAIConfig]);
-  const emptySession = useMemo(() => new ChatSession(doc.id), [doc.id]);
-  const session = currentSession
-    ? getChatSession(doc.id, currentSession.id)
-    : emptySession;
-  const chat = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const creatingSession = useRef(false);
   const newChatSession = async () => {
     if (creatingSession.current) return;
@@ -555,8 +630,9 @@ export function Workspace({
     session,
   ]);
   const sendSerial = useRef(0);
-  const [preparing, setSending] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const sending = preparing || chat.busy;
+  const fileInput = chatFileInput(files, setFiles, sending, images.length);
   const [pageInput, setPageInput] = useState("");
   useEffect(() => {
     if (doc.type !== "pdf") return;
@@ -611,7 +687,7 @@ export function Workspace({
     session.activate();
     abort.current = null;
     if (currentSession) void session.load();
-    setSending(false);
+    setPreparing(false);
     return () => {
       sendSerial.current++;
       abort.current?.abort();
@@ -648,28 +724,53 @@ export function Workspace({
       toast.info("此批注的原位置不适用于当前原文，内容仍保留在批注面板。");
       return;
     }
-    const go = adapter?.focusLocation
-      ? adapter.focusLocation(annotation.location)
+    // Like Zotero: jump straight there, without gliding or focusing a block.
+    const go = adapter?.jumpToAnnotation
+      ? adapter.jumpToAnnotation(annotation.location)
       : adapter?.goTo(annotation.location);
     void go?.catch((e) => toast.error(e.message));
   };
   useEffect(() => {
     // Follow a neoread:// link once the reader and annotations are ready.
-    if (linkTarget?.id !== doc.id || !adapter || !annotationsLoaded) return;
+    if (
+      !active ||
+      linkTarget?.id !== doc.id ||
+      !adapter ||
+      (linkTarget.annotation && !annotationsLoaded)
+    )
+      return;
     if (linkTarget.annotation && !original.known) return;
     useReaderStore.getState().setLinkTarget(null);
     if (linkTarget.annotation) {
       const target = annotations.find((a) => a.id === linkTarget.annotation);
       if (target) {
         focusAnnotation(target);
-        setRight(true);
-        setRightTab("notes");
-      } else toast.info("这条批注已不存在，已打开文档");
+        if (!linkTarget.fromNote) {
+          setRight(true);
+          setRightTab("notes");
+        }
+      } else if (linkTarget.page && doc.type === "pdf") {
+        // A citation keeps its page, so it still opens after the mark is gone.
+        toast.info(t("这条批注已不存在，已打开所在页"));
+        void adapter
+          .goTo({ type: "pdf", page: linkTarget.page })
+          .catch((e: unknown) =>
+            toast.error(e instanceof Error ? e.message : String(e)),
+          );
+      } else toast.info(t("这条批注已不存在，已打开文档"));
+    } else if (linkTarget.location?.type === doc.type) {
+      const position = linkTarget.location;
+      void (
+        adapter.focusLocation
+          ? adapter.focusLocation(position)
+          : adapter.goTo(position)
+      ).catch(() => toast.info(t("已打开文档，但没找到对应的原文位置")));
     } else if (linkTarget.page && doc.type === "pdf")
       void adapter
         .goTo({ type: "pdf", page: linkTarget.page })
         .catch((e) => toast.error(e.message));
   }, [
+    active,
     linkTarget,
     adapter,
     annotationsLoaded,
@@ -681,7 +782,9 @@ export function Workspace({
   const saveLocation = (next: DocumentLocation, percent: number) => {
     if (!active) return;
     setTranslationSelection(null);
-    setLocation(next);
+    // The outline, tabs and panels follow the reader; keep their re-render
+    // interruptible so it never delays the reader's own paint.
+    startTransition(() => setLocation(next));
     if (navigationRef.current?.settle()) setReturnLocation(undefined);
     if (next.type === "pdf") setPageInput(String(next.page));
     if (next.type === "pdf") pdfProgress.current = savePDFProgress(next);
@@ -698,13 +801,16 @@ export function Workspace({
     kind: Annotation["kind"],
     noteText = "",
     color = markColor,
+    // A selection an annotation tool marks as soon as it is made; the reader
+    // has already cleared it, and a failed save reports without restoring it.
+    marked?: ReaderSelection,
   ) => {
     if (original.blocked && !editingAnnotation) {
       toast.info("请核对原文件后再添加带位置的批注。");
       return;
     }
     const written = kind === "note" || kind === "question";
-    const source = written ? noteSelection : selection;
+    const source = marked ?? (written ? noteSelection : selection);
     const target =
       kind === "bookmark"
         ? (adapter?.getLocation() ?? location)
@@ -713,6 +819,8 @@ export function Workspace({
     annotationSaving.current = true;
     setNoteSaving(written);
     let savedCount = 0;
+    // The parts of a tool selection not yet saved, kept for a retry on failure.
+    let unsaved: ReaderSelection | undefined;
     try {
       const prepared =
         source && kind !== "bookmark" && !editingAnnotation
@@ -745,29 +853,77 @@ export function Workspace({
                 savedCount++;
               },
               (pending) => {
+                if (marked) {
+                  unsaved = pending;
+                  return;
+                }
                 if (written) setNoteSelection(pending);
                 else setSelection(pending);
               },
             );
       if (written && editingAnnotation)
         setAnnotations((items) => applySavedAnnotation(items, a));
+      if (marked) return a;
       adapter?.clearSelection();
       if (kind === "bookmark")
-        toast.success("已添加书签", { id: "neoread-annotation-save" });
+        toast.success(t("已添加书签"), { id: "neoread-annotation-save" });
       setNoteAnchor(null);
       setNoteSelection(null);
       setEditingAnnotation(null);
       setNote("");
       return a;
     } catch (e) {
+      // Without the toolbar, Enter retries the failed parts with the tool.
+      if (marked && unsaved) setSelection(unsaved);
       toast.error(
         savedCount
-          ? `部分高亮已保存，其余保存失败：${(e as Error).message}`
+          ? t("部分高亮已保存，其余保存失败：{{message}}", {
+              message: (e as Error).message,
+            })
           : (e as Error).message,
       );
     } finally {
       annotationSaving.current = false;
       setNoteSaving(false);
+    }
+  };
+  // Tool annotations save one after another, so quick successive selections
+  // all land instead of being dropped while an earlier one is saving.
+  const markQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const markSelection = (
+    kind: "highlight" | "underline",
+    value: ReaderSelection,
+  ) => {
+    const color = markColor;
+    markQueue.current = markQueue.current.then(async () => {
+      while (annotationSaving.current)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      await annotate(kind, "", color, value);
+    });
+  };
+  /**
+   * Quotes the selection in the document note: the quote becomes a visible
+   * yellow highlight, which the citation links to.
+   */
+  const citeToNote = async () => {
+    const quote = selection?.text ?? "";
+    const a = await annotate("highlight", "", highlightColors[0]?.value);
+    if (!a) return;
+    const markdown = annotationCitation(
+      doc,
+      { ...a, quote: quote.trim() ? quote : a.quote },
+      citationPlace(a, toc, navigation.state),
+    );
+    try {
+      const where = await insertIntoPaperNote(doc.id, markdown);
+      toast.success(
+        where === "caret" ? t("已引用到笔记") : t("已引用到笔记末尾"),
+        { id: "neoread-note-cite" },
+      );
+    } catch (error) {
+      toast.error(t("引用到笔记失败"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
     }
   };
   useAnnotationUndo(
@@ -795,7 +951,92 @@ export function Workspace({
       : undefined;
     selectionClipboard.annotation(annotation);
   };
+  // Hiding the tool bar leaves the annotation tools; selecting is all there is.
+  const annotationToolbarShown = theme.annotationToolbarShown !== false;
+  const chosenTool = useAnnotationTool((s) => s.tool);
+  const annotationTool = annotationToolbarShown ? chosenTool : "select";
+  const setAnnotationTool = useAnnotationTool((s) => s.setTool);
+  useEffect(() => {
+    if (!annotationToolbarShown) setAnnotationTool("select");
+  }, [annotationToolbarShown, setAnnotationTool]);
+  const selectionInput = useRef<ReturnType<typeof trackSelectionInput>>(null);
+  const repeatedSelection = useMemo(() => repeatedSelections(), []);
+  const pendingToolSelection = useRef<ReaderSelection | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const input = trackSelectionInput();
+    selectionInput.current = input;
+    return () => {
+      input.dispose();
+      selectionInput.current = null;
+    };
+  }, [active]);
+  /** Annotates a selection with the current tool instead of offering tools. */
+  const applyTool = (value: ReaderSelection) => {
+    if (annotationTool === "select") return;
+    setHoveredAnnotation(null);
+    setTranslationSelection(null);
+    setAnnotationTarget(null);
+    adapter?.clearSelection();
+    setSelection(null);
+    if (annotationTool === "note") {
+      // Keep a note being written; finish or close it before the next one.
+      if (noteOpen) return;
+      const bounds = readingPane.current?.getBoundingClientRect();
+      setNoteKind("note");
+      setEditingAnnotation(null);
+      setNoteSelection(value);
+      setNote("");
+      setNoteAnchor(
+        value.anchor ??
+          (bounds
+            ? {
+                x: bounds.left + bounds.width / 2,
+                top: bounds.top + bounds.height / 3,
+                bottom: bounds.top + bounds.height / 3,
+              }
+            : { x: 0, top: 0, bottom: 0 }),
+      );
+      return;
+    }
+    markSelection(annotationTool, value);
+  };
+  const toolKey = useEffectEvent((event: KeyboardEvent) => {
+    const command = annotationToolKey(event);
+    if (!command) return;
+    if (command === "select") {
+      setAnnotationTool("select");
+      return;
+    }
+    if (!selection || noteOpen) return;
+    event.preventDefault();
+    applyTool(selection);
+  });
+  useEffect(() => {
+    if (!active || annotationTool === "select") return;
+    // Capture: focused controls such as the tool group may stop Escape.
+    window.addEventListener("keydown", toolKey, true);
+    return () => window.removeEventListener("keydown", toolKey, true);
+  }, [active, annotationTool]);
   const selectText = (next: ReaderSelection | null) => {
+    if (
+      next &&
+      annotationTool !== "select" &&
+      selectionInput.current?.pointer
+    ) {
+      if (repeatedSelection(next, selectionInput.current.gesture)) return;
+      // Apply once the release has been handled: a double click in EPUB
+      // widens the word to its sentence in the dblclick that follows.
+      pendingToolSelection.current = next;
+      window.setTimeout(() => {
+        const value = pendingToolSelection.current;
+        pendingToolSelection.current = null;
+        if (!value) return;
+        selectionClipboard.selection(value);
+        applyTool(value);
+      });
+      return;
+    }
     if (next) {
       setHoveredAnnotation(null);
       setTranslationSelection(null);
@@ -807,16 +1048,26 @@ export function Workspace({
   // Optionally the selection toolbar waits for a right click on the selection;
   // a right click recaptures the selection, so match it by text, not identity.
   const contextToolbar = theme.selectionToolbarOnContextMenu === true;
+  const selectionToolsShown = shownSelectionTools(theme);
+  const selectionTranslateShown =
+    selectionToolsShown.has("translate") && !sourceReflow && !nativeLanguage;
+  const selectionToolCount =
+    selectionToolsShown.size -
+    (selectionToolsShown.has("translate") && !selectionTranslateShown ? 1 : 0);
   const [contextAnchor, setContextAnchor] = useState<{
     text: string;
     anchor: SelectionAnchor;
   } | null>(null);
-  const toolbarAnchor = contextToolbar
-    ? contextAnchor &&
-      selection?.text.replace(/\s+/g, "") === contextAnchor.text
-      ? contextAnchor.anchor
-      : undefined
-    : selection?.anchor;
+  // An annotation tool marks selections instead of offering the toolbar.
+  const toolbarAnchor =
+    annotationTool !== "select"
+      ? undefined
+      : contextToolbar
+        ? contextAnchor &&
+          selection?.text.replace(/\s+/g, "") === contextAnchor.text
+          ? contextAnchor.anchor
+          : undefined
+        : selection?.anchor;
   const editAnnotationNote = (
     annotation: Annotation,
     anchor: SelectionAnchor,
@@ -829,20 +1080,16 @@ export function Workspace({
     setNoteAnchor(anchor);
     adapter?.clearSelection();
   };
-  const askAnnotationAI = (annotation: Annotation) => {
-    const quote = { text: annotation.quote, location: annotation.location };
-    setQuotes((items) =>
-      [
-        ...items.filter(
-          (item) =>
-            JSON.stringify(item.location) !== JSON.stringify(quote.location),
-        ),
-        quote,
-      ].slice(-6),
-    );
-    setRight(true);
-    setRightTab("ai");
-    adapter?.clearSelection();
+  const annotationQuote = (annotation: Annotation) => ({
+    text: annotation.quote,
+    location: annotation.location,
+    annotationId: annotation.id,
+  });
+  const askAnnotationAI = (annotation: Annotation) =>
+    askAboutText(annotationQuote(annotation));
+  const quoteAnnotation = (annotation: Annotation) => {
+    // A saved annotation replaces an earlier quote of the same passage.
+    addQuoteItem(annotationQuote(annotation), true);
     requestAnimationFrame(() => composeInput.current?.focus());
   };
   const saveAnnotationText = async (
@@ -856,6 +1103,41 @@ export function Workspace({
     } catch (e) {
       toast.error((e as Error).message);
       return false;
+    }
+  };
+  // A card shows where it was dropped at once. Only the latest move of each
+  // card is sent; a failed save puts back the card it replaced.
+  const cardSaves = useRef(new Map<string, AbortController>());
+  const saveAnnotationCard = async (id: string, card: AnnotationCard) => {
+    const previous = annotations.find((item) => item.id === id)?.card;
+    setAnnotations((items) =>
+      items.map((item) => (item.id === id ? { ...item, card } : item)),
+    );
+    cardSaves.current.get(id)?.abort();
+    const controller = new AbortController();
+    cardSaves.current.set(id, controller);
+    try {
+      const saved = await api.updateAnnotationCard(
+        doc.id,
+        id,
+        card,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setAnnotations((items) => applySavedAnnotation(items, saved));
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setAnnotations((items) =>
+        items.map((item) =>
+          item.id === id && item.card === card
+            ? { ...item, card: previous }
+            : item,
+        ),
+      );
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (cardSaves.current.get(id) === controller)
+        cardSaves.current.delete(id);
     }
   };
   const recolor = async (annotation: Annotation, color: string) => {
@@ -885,10 +1167,8 @@ export function Workspace({
     setAnswering((ids) => new Set(ids).add(annotation.id));
     try {
       const answerId = await send(
-        `请回答我在阅读时提出的问题：${annotation.note}\n回答时区分原文依据与你的推断。`,
-        annotation.quote
-          ? [{ text: annotation.quote, location: annotation.location }]
-          : [],
+        t("回答一下我阅读时的这个问题：{{note}}", { note: annotation.note }),
+        annotation.quote ? [annotationQuote(annotation)] : [],
         !annotation.quote,
       );
       if (!answerId) return;
@@ -905,6 +1185,91 @@ export function Workspace({
         return next;
       });
     }
+  };
+  /** The annotation a quoted question's answer is appended to, if any. */
+  const answerTarget = (question: Message) => {
+    const id = quotedSelection(question)?.annotationId;
+    const target = id && annotations.find((item) => item.id === id);
+    return target && takesAnswerNote(target) ? target : undefined;
+  };
+  /**
+   * Save a quoted question and its answer: appended to the annotation it
+   * quoted, otherwise as a new note on the quoted text.
+   */
+  const annotateAnswer = async (
+    question: Message,
+    answer: { id: string; content: string },
+  ) => {
+    const quoted = quotedSelection(question);
+    if (!quoted || annotatingAnswers.has(answer.id)) return;
+    setAnnotatingAnswers((ids) => new Set(ids).add(answer.id));
+    const text = chatAnswerNote(question.content, answer.content);
+    try {
+      const target = answerTarget(question);
+      if (target) {
+        try {
+          // The server appends each answer once, even from another window.
+          const updated = await api.updateAnnotation(doc.id, target.id, {
+            appendAnswer: { id: answer.id, text },
+          });
+          setAnnotations((items) => applySavedAnnotation(items, updated));
+          return;
+        } catch (e) {
+          if (!(e instanceof RequestError && e.status === 404)) throw e;
+          // Deleted elsewhere: keep the answer as a new note on its text.
+          setAnnotations((items) =>
+            items.filter((item) => item.id !== target.id),
+          );
+          toast.info(t("原批注已删除，回答已另存为新批注"));
+        }
+      }
+      const created = await api.annotate(doc.id, {
+        kind: "note",
+        location: quoted.location,
+        quote: quoted.text,
+        note: text,
+        color: markColor,
+        // The link marks the answer as saved, so it is not saved twice.
+        answerId: answer.id,
+      });
+      setAnnotations((items) => applySavedAnnotation(items, created));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAnnotatingAnswers((ids) => {
+        const next = new Set(ids);
+        next.delete(answer.id);
+        return next;
+      });
+    }
+  };
+  const answerAnnotation = (
+    question: Message,
+    answer: { id: string; content: string },
+  ) => {
+    // An answer to a reading question already belongs to that question.
+    if (
+      !quotedSelection(question) ||
+      annotations.some(
+        (item) => item.kind === "question" && item.answerId === answer.id,
+      )
+    )
+      return undefined;
+    const text = chatAnswerNote(question.content, answer.content);
+    const saved = annotations.find(
+      (item) =>
+        (item.kind === "note" && item.answerId === answer.id) ||
+        // An edit or sync may have replaced the appended text; then it can
+        // be appended again.
+        (item.answerIds?.includes(answer.id) && item.note.includes(text)),
+    );
+    return {
+      saved: !!saved,
+      // Until the saved notes load, a linked note cannot be found yet.
+      busy: !annotationsLoaded || annotatingAnswers.has(answer.id),
+      onClick: () =>
+        saved ? focusAnnotation(saved) : void annotateAnswer(question, answer),
+    };
   };
   const showAnswer = (messageId: string) => {
     setRight(true);
@@ -944,36 +1309,54 @@ export function Workspace({
       : adapter?.goTo(result.location);
     void go?.catch((error) => toast.error(error.message));
   };
+  const addQuoteItem = (quote: ReaderSelection, replaceSameLocation = false) => {
+    const location = JSON.stringify(quote.location);
+    setQuotes((items) =>
+      [
+        ...(replaceSameLocation
+          ? items.filter((item) => JSON.stringify(item.location) !== location)
+          : items),
+        quote,
+      ].slice(-6),
+    );
+    setRight(true);
+    setRightTab("ai");
+    adapter?.clearSelection();
+  };
   const addQuote = () => {
     if (selection) {
-      setQuotes((items) => [...items, selection].slice(-6));
-      setRight(true);
-      setRightTab("ai");
-      adapter?.clearSelection();
+      addQuoteItem(selection);
       setSelection(null);
+      requestAnimationFrame(() => composeInput.current?.focus());
     }
   };
   const send = async (
-    question = prompt,
+    explicitQuestion?: string,
     selected = quotes,
     useSection = false,
     attachments = images,
-    directImage = false,
+    // Reader shortcuts send only what they pass and leave the composer draft
+    // (text, skill, quotes, images, files) untouched.
+    keepDraft = false,
   ) => {
     if (abort.current || session.getSnapshot().busy || aiModelSaving) return;
     if (!provider) {
-      toast.info("请先在设置中选择 Agent SDK");
+      toast.info(t("请先在设置中配置 AI"));
       onSettings();
       return;
     }
+    // Reader shortcuts must never submit files from an unrelated draft.
+    const fromComposer = explicitQuestion === undefined;
+    let question = explicitQuestion ?? prompt;
+    if (fromComposer && !question.trim() && files.length) question = t("请分析这些附件。");
     if (!question.trim() && attachments.length)
-      question = "请解释附件中的图表或公式。";
+      question = t("解释一下这张图或公式。");
     if (!question.trim()) return;
     if (!session.getSnapshot().loaded) {
-      toast.error("对话记录尚未加载，请重新加载。");
+      toast.error(t("对话还没加载好，请重试。"));
       return;
     }
-    setSending(true);
+    setPreparing(true);
     setRight(true);
     setRightTab("ai");
     const controller = new AbortController();
@@ -987,30 +1370,34 @@ export function Workspace({
         attachments.length > 0,
       );
       const { context } = captured;
+      const uploads = fromComposer ? await prepareChatFiles(files, context) : [];
       if (controller.signal.aborted) return;
-      if (!directImage) {
-        setPrompt("");
+      if (!keepDraft && (fromComposer || !files.length)) {
+        setPrompts(previous => previous[composerKey] === prompt ? { ...previous, [composerKey]: "" } : previous);
         setSkill((current) => (current === skill ? undefined : current));
       }
       await session.send({
         provider,
         webSearch,
         prompt: question,
-        skill: directImage ? undefined : skill,
+        skill: keepDraft ? undefined : skill,
         context,
         references: captured.references,
         readingLocation: captured.readingLocation,
-        attachments,
+        attachments: uploads.length ? [...attachments, ...uploads] : attachments,
       });
       if (serial !== sendSerial.current) return;
       const answer = session.getSnapshot().pending;
       if (
-        !directImage &&
+        !keepDraft &&
         ["saved", "syncing"].includes(
           session.getSnapshot().pending?.phase || "",
         )
       ) {
-        setQuotes([]);
+        if (uploads.length) setFiles([]);
+        setQuotes((current) =>
+          current.filter((quote) => !selected.includes(quote)),
+        );
         setImages((current) =>
           current.filter(
             (image) => !attachments.some((sent) => sent.id === image.id),
@@ -1023,9 +1410,38 @@ export function Workspace({
         toast.error((e as Error).message);
     } finally {
       if (serial === sendSerial.current) {
-        setSending(false);
+        setPreparing(false);
         abort.current = null;
       }
+    }
+  };
+  /** The reader's one-click "问 AI": asks about one passage, ignoring the draft. */
+  const askAboutText = (quote: ReaderSelection) =>
+    void send(t("解释一下这段内容。"), [quote], false, [], true);
+  const sendComposer = async () => {
+    const requests = instructionRequests.current;
+    if (requests.has(composerKey)) return;
+    if (chat.pending?.phase !== "generating") {
+      if (adapter && !sending) await send();
+      return;
+    }
+    if (chat.pending.run?.status !== "running") return;
+    const text = prompt.trim();
+    if (!text) return;
+    requests.add(composerKey);
+    setPendingInstructions(new Set(requests));
+    try {
+      await session.sendInstruction(text);
+      setPrompts((previous) =>
+        previous[composerKey] === prompt
+          ? { ...previous, [composerKey]: "" }
+          : previous,
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      requests.delete(composerKey);
+      setPendingInstructions(new Set(requests));
     }
   };
   const regenerate = async () => {
@@ -1037,23 +1453,62 @@ export function Workspace({
       return;
     }
     const serial = ++sendSerial.current;
-    setSending(true);
+    setPreparing(true);
     try {
       await session.regenerate(provider);
     } catch (error) {
       if (serial === sendSerial.current) toast.error((error as Error).message);
     } finally {
-      if (serial === sendSerial.current) setSending(false);
+      if (serial === sendSerial.current) setPreparing(false);
     }
   };
   // Requests from the translation pane quote the translation after its source.
-  const explainBlock = (source: ReaderSelection, translation?: ReaderSelection) =>
+  const explainBlock = (
+    source: ReaderSelection,
+    translation?: ReaderSelection,
+  ) =>
     void send(
-      translation
-        ? "请解释这段原文的含义，引用依次为原文及其译文；区分原文结论与你的补充说明。"
-        : "请解释这段原文的含义，区分原文结论与你的补充说明。",
+      t("解释一下这段内容。"),
       translation ? [source, translation] : [source],
     );
+  // A figure has one note: its badge's note opens for editing instead. The
+  // anchor is the clicked button, readable only during the click.
+  const noteFigure = (
+    block: PDFBlock | EPUBReadingBlock,
+    anchor = takeBlockActionAnchor(),
+  ) => {
+    if (!anchor) return;
+    const existing = annotations.find((a) => figureBlock(a, [block]));
+    if (existing) {
+      editAnnotationNote(existing, anchor);
+      return;
+    }
+    setHoveredAnnotation(null);
+    setNoteKind("note");
+    setEditingAnnotation(null);
+    setNoteSelection(figureSelection(block));
+    setNote("");
+    setNoteAnchor(anchor);
+    adapter?.clearSelection();
+  };
+  // Toolbars of noted image blocks offer to delete the note.
+  useEffect(() => {
+    if (!active) return;
+    return setNotedFigure((block) =>
+      annotations.some(
+        (a) =>
+          a.note.trim() &&
+          figureBlock(a, [block as PDFBlock | EPUBReadingBlock]),
+      ),
+    );
+  }, [active, annotations]);
+  const removeFigureNote = (block: PDFBlock | EPUBReadingBlock) => {
+    // The noted match is what showed the button; never a plain highlight.
+    const existing = annotations.find(
+      (a) => a.note.trim() && figureBlock(a, [block]),
+    );
+    if (existing) void removeAnnotation(existing.id);
+  };
   const blockAction = (
     block: PDFBlock,
     action: PDFBlockAction,
@@ -1084,6 +1539,14 @@ export function Workspace({
         );
       return;
     }
+    if (action === "removeNote") {
+      removeFigureNote(block);
+      return;
+    }
+    if (action === "note") {
+      noteFigure(block);
+      return;
+    }
     const image: ImageAttachment = {
       id: block.id,
       page: block.page,
@@ -1095,14 +1558,14 @@ export function Workspace({
       return;
     }
     if (sending) {
-      toast.info("请等待当前回答完成");
+      toast.info(t("请等待当前回答完成"));
       return;
     }
     setRight(true);
     setRightTab("ai");
     if (action === "explain") {
       void send(
-        "请详细解释这张图表或公式，说明图中信息、符号及其在原文中的含义，区分事实与推断。",
+        t("解释一下这张图和里面的符号在文中的意思。"),
         [],
         false,
         [image],
@@ -1114,28 +1577,24 @@ export function Workspace({
       composeInput.current?.focus();
       return;
     }
-    if (images.length >= 4) {
-      toast.info("每次最多附加 4 张图片");
+    if (images.length + files.length >= 4) {
+      toast.info(t("每次最多添加 4 个附件。"));
       return;
     }
     setImages((current) => [...current, image]);
     requestAnimationFrame(() => composeInput.current?.focus());
   };
   // EPUB paragraphs offer the PDF block actions; image blocks are served as
-  // PNG under the same block image path.
+  // PNG under the same block image path. SVG images get that PNG from the
+  // renderer first.
   const epubBlockAction = (
     block: EPUBReadingBlock,
     action: PDFBlockAction,
     translation?: ReaderSelection,
   ) => {
-    if (action === "copy") {
-      if (block.image)
-        void copyImage(blockImageURL(doc.id, block.id), block.text.trim());
-      else void copyText(block.text.trim());
-      return;
-    }
     if (!block.image) {
-      if (action === "explain")
+      if (action === "copy") void copyText(block.text.trim());
+      else if (action === "explain")
         explainBlock(
           {
             text: block.text,
@@ -1143,6 +1602,35 @@ export function Workspace({
           },
           translation,
         );
+      return;
+    }
+    if (action === "removeNote") {
+      removeFigureNote(block);
+      return;
+    }
+    // Copy starts here so the clipboard write stays inside the click.
+    if (action === "copy") {
+      void copyImage(
+        blockImageURL(doc.id, block.id),
+        block.text.trim(),
+        prepareEPUBImage(doc.id, block),
+      );
+      return;
+    }
+    // The note editor's anchor is gone once the SVG has been converted.
+    const anchor = action === "note" ? takeBlockActionAnchor() : undefined;
+    void prepareEPUBImage(doc.id, block).then(
+      () => epubImageAction(block, action, anchor),
+      () => toast.error(t("无法转换这张矢量图")),
+    );
+  };
+  const epubImageAction = (
+    block: EPUBReadingBlock,
+    action: PDFBlockAction,
+    anchor?: SelectionAnchor,
+  ) => {
+    if (action === "note") {
+      noteFigure(block, anchor);
       return;
     }
     const image: ImageAttachment = {
@@ -1157,18 +1645,12 @@ export function Workspace({
     }
     if (action !== "explain") return;
     if (sending) {
-      toast.info("请等待当前回答完成");
+      toast.info(t("请等待当前回答完成"));
       return;
     }
     setRight(true);
     setRightTab("ai");
-    void send(
-      "请详细解释这张插图，说明图中信息及其在书中的含义，区分事实与推断。",
-      [],
-      false,
-      [image],
-      true,
-    );
+    void send(t("解释一下这张图。"), [], false, [image], true);
   };
   const imageAttachments = (items: ImageAttachment[], removable = false) => (
     <div className="image-attachments">
@@ -1177,7 +1659,7 @@ export function Workspace({
           <Button
             className="attachment-preview"
             variant="ghost"
-            aria-label={`查看附件：${imageLabel(image)}`}
+            aria-label={t("查看附件：{{name}}", { name: imageLabel(image) })}
             onClick={() => setPreviewImage(image)}
           >
             <img
@@ -1191,7 +1673,7 @@ export function Workspace({
               className="attachment-remove"
               variant="ghost"
               size="icon-xs"
-              aria-label={`移除附件：${imageLabel(image)}`}
+              aria-label={t("移除附件：{{name}}", { name: imageLabel(image) })}
               onClick={() =>
                 setImages((current) =>
                   current.filter((item) => item.id !== image.id),
@@ -1205,10 +1687,17 @@ export function Workspace({
       ))}
     </div>
   );
+  const pageCount = doc.type === "pdf" ? (adapter?.getPageCount?.() ?? 0) : 0;
+  const pageNumberStyle: CSSProperties & { "--page-digits": number } = {
+    "--page-digits": Math.min(
+      Math.max(String(pageCount).length, pageInput.length),
+      6,
+    ),
+  };
   const pageNavigation = (
     <div className="page-navigation">
       <IconButton
-        label="上一页"
+        label={t("上一页")}
         onClick={() =>
           void adapter?.previous().catch((e) => toast.error(e.message))
         }
@@ -1217,6 +1706,8 @@ export function Workspace({
       </IconButton>
       {doc.type === "pdf" ? (
         <form
+          className="page-number"
+          style={pageNumberStyle}
           onSubmit={(e) => {
             e.preventDefault();
             const page = Number(pageInput);
@@ -1224,15 +1715,16 @@ export function Workspace({
           }}
         >
           <Input
-            aria-label="跳转 PDF 页码"
+            aria-label={t("跳转 PDF 页码")}
             value={pageInput}
             onChange={(e) => setPageInput(e.target.value)}
-            className="h-7 w-14 text-center"
+            className="text-center"
           />
+          {pageCount > 0 && <span className="page-total">/ {pageCount}</span>}
         </form>
       ) : null}
       <IconButton
-        label="下一页"
+        label={t("下一页")}
         onClick={() =>
           void adapter?.next().catch((e) => toast.error(e.message))
         }
@@ -1248,6 +1740,7 @@ export function Workspace({
       !!prompt.trim() ||
       quotes.length > 0 ||
       images.length > 0 ||
+      files.length > 0 ||
       (noteOpen && !!note.trim()),
     saving: noteSaving || annotationSaving.current,
   };
@@ -1257,12 +1750,13 @@ export function Workspace({
         if (closeState.current.saving)
           return {
             blocked: true,
-            message: "批注正在保存，请保存完成后再关闭。",
+            message: t("批注正在保存，请保存完成后再关闭。"),
           };
         if (closeState.current.busy || closeState.current.draft)
           return {
-            message:
-              "关闭后会清除未发送的问题、附件和未保存的批注。已保存的阅读记录与对话会保留，后台回答会继续，可重新打开查看。",
+            message: t(
+              "关闭会丢弃未发送的内容和未保存的批注，已保存的记录不会受影响。",
+            ),
           };
         return null;
       }),
@@ -1281,6 +1775,7 @@ export function Workspace({
   // With document tabs, the active reader's controls live in the tab bar.
   const [tabHosts, setTabHosts] = useState<{
     actions: HTMLElement;
+    nav: HTMLElement;
     tab: HTMLElement;
   } | null>(null);
   useLayoutEffect(() => {
@@ -1288,17 +1783,18 @@ export function Workspace({
       active && tabsShown
         ? document.getElementById("document-tabbar-actions")
         : null;
+    const nav = actions && document.getElementById("document-tabbar-nav");
     const tab = actions
       ? document.getElementById(`document-tab-tools-${doc.id}`)
       : null;
-    setTabHosts(actions && tab ? { actions, tab } : null);
+    setTabHosts(actions && nav && tab ? { actions, nav, tab } : null);
   }, [active, tabsShown, doc.id]);
   const back = () => {
     void flushProgress()
       .then(onBack)
       .catch((e) => toast.error(e.message));
   };
-  const overviewLabel = "文档概要";
+  const overviewLabel = t("文档概要");
   const actions = (
     <div className="toolbar-actions">
       {returnLocation && (
@@ -1306,29 +1802,33 @@ export function Workspace({
           variant="outline"
           size="sm"
           disabled={referenceBusy}
-          title={`返回阅读位置（${label(bindings.returnLocation)}）`}
+          title={t("上一处（{{shortcut}}）", {
+            shortcut: label(bindings.returnLocation),
+          })}
           onClick={() => void returnFromReference()}
         >
           <ArrowLeft className="size-3" />
-          返回阅读位置
+          {t("上一处")}
         </Button>
       )}
       <div ref={setReadingToolbar} data-tour="reading-modes" />
-      <span className="toolbar-divider" />
-      <IconButton label="添加书签" onClick={() => void annotate("bookmark")}>
+      <IconButton
+        label={t("添加书签")}
+        onClick={() => void annotate("bookmark")}
+      >
         <BookmarkPlus />
       </IconButton>
       <Popover>
         <PopoverTrigger
           render={
-            <Button size="icon-sm" variant="ghost" aria-label="阅读外观" />
+            <Button size="icon-sm" variant="ghost" aria-label={t("阅读外观")} />
           }
         >
           <Type />
         </PopoverTrigger>
         <PopoverContent className="w-80">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-medium">阅读外观</h3>
+            <h3 className="text-sm font-medium">{t("阅读外观")}</h3>
             <div ref={setSourceAutoCenterToolbar} />
           </div>
           <div className="space-y-4">
@@ -1342,18 +1842,276 @@ export function Workspace({
           </div>
         </PopoverContent>
       </Popover>
+      <span className="toolbar-divider" />
       <IconButton
-        label="Agent 与批注"
+        label={t("Agent 与批注")}
         active={right}
         expanded={right}
         onClick={() => setRight(!right)}
       >
         <Sparkles />
       </IconButton>
-      <IconButton label="设置" onClick={onSettings}>
+      <IconButton label={t("设置")} onClick={onSettings}>
         <Settings2 />
       </IconButton>
     </div>
+  );
+  const assistantStyle = {
+    "--assistant-font-scale": assistantSize,
+    ...(assistantFamily !== "sans-serif" && {
+      "--assistant-font-family": translationFont(assistantFamily),
+    }),
+    ...(theme.assistantFontWeight === "bold" && {
+      "--assistant-font-weight": 600,
+    }),
+  } as CSSProperties;
+  const conversation = (
+    <>
+      <SessionPicker
+        documentId={doc.id}
+        sessions={sessions}
+        current={currentSession}
+        provider={provider}
+        running={sending}
+        workContext={workContext}
+        onChange={selectSession}
+        onRefresh={refreshSessions}
+      />
+      {sessionError && (
+        <div className="px-3 py-2 text-sm text-destructive" role="alert">
+          {sessionError}
+          <StatusAction
+            label={t("重试")}
+            onClick={() =>
+              void refreshSessions().catch((error) =>
+                toast.error(error.message),
+              )
+            }
+          />
+        </div>
+      )}
+      <AssistantPanel
+        key={currentSession?.id ?? doc.id}
+        session={session}
+        onRegenerate={() => void regenerate()}
+        regenerateDisabled={aiModelSaving || sending}
+        answerAnnotation={answerAnnotation}
+        renderAnswer={(message, content) => (
+          <SourceReferences
+            key={message.id}
+            message={message}
+            toc={toc}
+            adapter={adapter}
+            onNavigate={visitReference}
+          >
+            {content}
+          </SourceReferences>
+        )}
+        renderPendingAnswer={(answer, content) => (
+          <LiveSourceReferences
+            documentId={doc.id}
+            sessionId={session.sessionId}
+            sources={answer.readSources}
+            adapter={adapter}
+            onNavigate={visitReference}
+          >
+            {content}
+          </LiveSourceReferences>
+        )}
+        empty={
+          workMode ? (
+            <div className="chat-empty work-quick-actions">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={sending}
+                onClick={() => {
+                  setPrompt(
+                    "看看工作区里有哪些文件和文件夹，简单介绍一下各自的用途。",
+                  );
+                  composeInput.current?.focus();
+                }}
+              >
+                <FolderOpen />
+                {t("查看工作区文件")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!adapter || sending}
+                onClick={() => {
+                  setPrompt(
+                    "读一下当前文档，把主要内容整理成 Markdown 笔记存到工作区。",
+                  );
+                  composeInput.current?.focus();
+                }}
+              >
+                <BookOpen />
+                {t("整理文档笔记")}
+              </Button>
+            </div>
+          ) : (
+            <div className="chat-empty">
+              <Button
+                variant="outline"
+                className="suggestion"
+                disabled={!adapter}
+                onClick={() =>
+                  void send(
+                    doc.type === "epub"
+                      ? t("总结一下这一章讲了什么。")
+                      : t("总结一下这一页讲了什么。"),
+                    [],
+                    true,
+                  )
+                }
+              >
+                <BookOpen />
+                {doc.type === "epub" ? t("总结当前章节") : t("总结当前页面")}
+                <ArrowLeft className="ml-auto rotate-180" />
+              </Button>
+              <Button
+                variant="outline"
+                className="suggestion"
+                disabled={!adapter}
+                onClick={() =>
+                  void send(t("这一段有哪些关键概念？帮我解释一下。"), [], true)
+                }
+              >
+                <MessageSquare />
+                {t("解释核心概念")}
+                <ArrowLeft className="ml-auto rotate-180" />
+              </Button>
+              <CustomPrompts
+                disabled={!adapter || sending || aiModelSaving}
+                onSend={(prompt) => void send(prompt, [], true)}
+              />
+            </div>
+          )
+        }
+        extras={(message) => (
+          <>
+            {!!message.attachments?.some(item => !item.id.startsWith("local-")) &&
+              imageAttachments(message.attachments.filter(item => !item.id.startsWith("local-")))}
+          </>
+        )}
+        references={(message) => (
+          <>
+            <ChatFileList items={message.attachments} />
+            {message.readingLocation && (
+              <span
+                className="chat-reading-location"
+                title={t("提问时的阅读位置")}
+              >
+                <BookOpen size={12} aria-hidden="true" />
+                {referenceLabel(message.readingLocation, toc)}
+              </span>
+            )}
+            <SourceReferences
+              message={message}
+              toc={toc}
+              adapter={adapter}
+              onNavigate={visitReference}
+            />
+          </>
+        )}
+      />
+      <div className="chat-compose" data-tour="compose" onPaste={fileInput.onPaste}>
+        {quotes.length > 0 && (
+          <div className="quote-chips">
+            {quotes.map((q, i) => (
+              <div key={i}>
+                <Quote size={12} />
+                <span>{q.text}</span>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t("移除引用")}
+                  onClick={() =>
+                    setQuotes((items) => items.filter((_, j) => j !== i))
+                  }
+                >
+                  <X />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {!!images.length && imageAttachments(images, true)}
+        <ChatFileList items={files} remove={sending ? undefined : id => setFiles(files.filter(item => item.id !== id))} />
+        <ChatCommandInput
+          key={composerKey}
+          documentId={doc.id}
+          sessionId={currentSession?.id}
+          inputRef={composeInput}
+          value={prompt}
+          work={workMode}
+          onChange={setPrompt}
+          skill={skill}
+          onSkillChange={setSkill}
+          onNew={() => void newChatSession()}
+          onExit={() => setRight(false)}
+          onSend={() => void sendComposer()}
+        />
+        {provider && aiConfig?.webSearch?.provider === "native" && !webSearch && (
+          <p className="chat-status" role="status">当前 Agent 不支持原生搜索，本轮仅使用已有资料。</p>
+        )}
+        <div className="compose-footer">
+          <ModelSelector
+            key={provider}
+            disabled={sending || !currentSession}
+            onSettings={onSettings}
+          />
+          {workMode && (
+            <div ref={setWorkContext} className="work-compose-context" />
+          )}
+          {sending ? (
+            <div className="compose-submit flex items-center gap-1">
+              {canSteer && (
+                <Button
+                  size="icon-sm"
+                  aria-label={t("发送补充指令")}
+                  className="rounded-full"
+                  title={t("发送补充指令")}
+                  disabled={instructionPending || !prompt.trim()}
+                  onClick={() => void sendComposer()}
+                >
+                  <Send className="size-3.5" />
+                </Button>
+              )}
+              <Button
+                size="icon-sm"
+                className="rounded-full"
+                variant="secondary"
+                aria-label={t("停止回答")}
+                onClick={() => {
+                  abort.current?.abort();
+                  session.cancel();
+                }}
+              >
+                <Square className="size-3" />
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="icon-sm"
+              className="compose-submit"
+              aria-label={workMode ? t("发送任务") : t("发送问题")}
+              disabled={
+                !adapter ||
+                instructionPending ||
+                aiModelSaving ||
+                !provider ||
+                (!prompt.trim() && !images.length && !files.length)
+              }
+              onClick={() => void sendComposer()}
+            >
+              <Send className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
+    </>
   );
   return (
     <div className="workspace">
@@ -1380,15 +2138,27 @@ export function Workspace({
               </Button>,
               tabHosts.tab,
             )}
+          {tabHosts &&
+            createPortal(
+              <IconButton
+                label={t("目录与搜索")}
+                active={left}
+                expanded={left}
+                onClick={() => setLeft(!left)}
+              >
+                <PanelLeft />
+              </IconButton>,
+              tabHosts.nav,
+            )}
         </>
       ) : (
         <header className="neoread-toolbar">
           <div className="neoread-title-group">
-            <IconButton label="返回书库" onClick={back}>
+            <IconButton label={t("返回书库")} onClick={back}>
               <ArrowLeft />
             </IconButton>
             <IconButton
-              label="目录与搜索"
+              label={t("目录与搜索")}
               active={left}
               expanded={left}
               onClick={() => setLeft(!left)}
@@ -1414,6 +2184,8 @@ export function Workspace({
       <ResizablePanelGroup
         orientation="horizontal"
         className="neoread-panels"
+        // react-resizable-panels clips the group, cutting the tray shadows.
+        style={{ overflow: "visible" }}
         elementRef={panelGroup}
         defaultLayout={initialLayout.current}
         onLayoutChanged={(sizes, { isUserInteraction }) => {
@@ -1458,11 +2230,11 @@ export function Workspace({
               <TabsList className="panel-tabs">
                 <TabsTrigger value="toc">
                   <ListTree className="size-3.5" />
-                  目录
+                  {t("目录")}
                 </TabsTrigger>
                 <TabsTrigger value="search">
                   <Search className="size-3.5" />
-                  搜索
+                  {t("搜索")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="toc" className="min-h-0 flex-1">
@@ -1493,15 +2265,18 @@ export function Workspace({
                 >
                   <SearchInput
                     icon
-                    aria-label="搜索文档"
+                    aria-label={t("搜索文档")}
                     ref={searchInput}
-                    placeholder="搜索文档内容"
+                    placeholder={t("搜索文档内容")}
                     value={query}
                     onChange={(e) => updateSearchQuery(e.target.value)}
                     onClear={() => updateSearchQuery("")}
                   />
                 </form>
-                <ScrollArea className="min-h-0 flex-1">
+                <ScrollArea
+                  className="min-h-0 flex-1"
+                  viewportRef={searchScroller}
+                >
                   <div className="sidebar-search-results pb-12">
                     {results.map((result) => (
                       <Button
@@ -1511,11 +2286,11 @@ export function Workspace({
                         onClick={() => openSearchResult(result)}
                       >
                         <small>
-                          {locationLabel(result.location)}
+                          {locationText(result.location)}
                           {result.side === "translation"
-                            ? " · 译文"
+                            ? ` · ${t("译文")}`
                             : result.side === "source"
-                              ? " · 原文"
+                              ? ` · ${t("原文")}`
                               : ""}
                         </small>
                         <span>
@@ -1532,7 +2307,9 @@ export function Workspace({
                   role="status"
                   className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-popover px-3 py-1 text-xs whitespace-nowrap text-muted-foreground shadow-sm"
                 >
-                  {searching ? "正在搜索…" : `${results.length} 个结果`}
+                  {searching
+                    ? t("正在搜索…")
+                    : t("{{count}} 个结果", { count: results.length })}
                 </p>
               </TabsContent>
             </Tabs>
@@ -1545,6 +2322,12 @@ export function Workspace({
         <ResizablePanel id="reading" minSize="30%">
           <div
             className="reading-pane"
+            // Figure note badges share the note cards' opacity.
+            style={
+              {
+                "--annotation-card-opacity": theme.annotationCardOpacity ?? 0.8,
+              } as CSSProperties
+            }
             ref={readingPane}
             onContextMenu={(event) => {
               // Readers may rebuild the text (sides, parts), so keep their own.
@@ -1561,17 +2344,6 @@ export function Workspace({
               });
             }}
           >
-            {tabsShown && (
-              <div className="reader-edge-nav">
-                <IconButton
-                  label="目录与搜索"
-                  expanded={left}
-                  onClick={() => setLeft(!left)}
-                >
-                  <PanelLeft />
-                </IconButton>
-              </div>
-            )}
             {(() => {
               const ReadingView =
                 doc.type === "pdf" ? PDFReadingView : EPUBReadingView;
@@ -1580,6 +2352,7 @@ export function Workspace({
                   key={doc.type === "pdf" ? original.generation : doc.id}
                   active={active}
                   readingMode={readingMode}
+                  nativeLanguage={nativeLanguage}
                   onReadingModeChange={setReadingMode}
                   sidebarsOpen={{ left, right }}
                   document={doc}
@@ -1620,84 +2393,108 @@ export function Workspace({
                 />
               );
             })()}
-            {!original.blocked &&
-              !selection &&
-              annotationTarget &&
-              selectedAnnotation &&
-              !original.detached?.includes(selectedAnnotation.id) && (
-                <AnnotationToolbar
-                  annotation={selectedAnnotation}
-                  anchor={annotationTarget.anchor}
-                  pane={readingPane}
-                  deleting={deleting.has(selectedAnnotation.id)}
-                  onDelete={(id) => void removeAnnotation(id)}
-                  onNote={(annotation) =>
-                    editAnnotationNote(annotation, annotationTarget.anchor)
-                  }
-                  onAskAI={askAnnotationAI}
-                  onAnswer={(annotation) => void answerQuestion(annotation)}
-                  onColor={(annotation, color) => void recolor(annotation, color)}
-                />
+            {!original.blocked && adapter && annotationToolbarShown && (
+              <AnnotationToolDock
+                pane={readingPane}
+                position={annotationToolbarPosition(
+                  theme.annotationToolbarPosition,
+                )}
+                tool={annotationTool}
+                color={markColor}
+                onTool={setAnnotationTool}
+                onColor={chooseColor}
+              />
+            )}
+            {!original.blocked && !selection && annotationTarget && selectedAnnotation && !original.detached?.includes(selectedAnnotation.id) && (
+              <AnnotationToolbar
+                annotation={selectedAnnotation}
+                anchor={annotationTarget.anchor}
+                pane={readingPane}
+                deleting={deleting.has(selectedAnnotation.id)}
+                onDelete={(id) => void removeAnnotation(id)}
+                onNote={(annotation) =>
+                  editAnnotationNote(annotation, annotationTarget.anchor)
+                }
+                onAskAI={askAnnotationAI}
+                onQuote={quoteAnnotation}
+                onAnswer={(annotation) => void answerQuestion(annotation)}
+                onColor={(annotation, color) => void recolor(annotation, color)}
+              />
             )}
 
-            {toolbarAnchor && selection && (
+            {toolbarAnchor && selection && selectionToolCount > 0 && (
               <SelectionToolbar anchor={toolbarAnchor} pane={readingPane}>
-                <ColorSwatches
-                  action="高亮"
-                  onPick={(color) => {
-                    chooseColor(color);
-                    void annotate("highlight", "", color);
-                  }}
-                />
-                <IconButton
-                  label="下划线"
-                  onClick={() => void annotate("underline")}
-                >
-                  <Underline />
-                </IconButton>
-                <IconButton
-                  label="添加批注"
-                  onClick={() => {
-                    setNoteKind("note");
-                    setEditingAnnotation(null);
-                    setNoteSelection(selection);
-                    setNote("");
-                    setNoteAnchor(toolbarAnchor);
-                    adapter?.clearSelection();
-                  }}
-                >
-                  <StickyNote />
-                </IconButton>
-                <IconButton
-                  label="提问"
-                  onClick={() => {
-                    setNoteKind("question");
-                    setEditingAnnotation(null);
-                    setNoteSelection(selection);
-                    setNote("");
-                    setNoteAnchor(toolbarAnchor);
-                    adapter?.clearSelection();
-                  }}
-                >
-                  <CircleHelp />
-                </IconButton>
-                <IconButton
-                  label="问 AI"
-                  onClick={() =>
-                    void send(
-                      "请解释这段文字的含义，区分原文结论与你的补充说明。",
-                      [selection],
-                    )
-                  }
-                >
-                  <Sparkles />
-                </IconButton>
-                <IconButton label="引用到对话" onClick={addQuote}>
-                  <Quote />
-                </IconButton>
-                {!sourceReflow && (
+                {selectionToolsShown.has("highlight") && (
+                  <ColorSwatches
+                    action={t("高亮")}
+                    onPick={(color) => {
+                      chooseColor(color);
+                      void annotate("highlight", "", color);
+                    }}
+                  />
+                )}
+                {selectionToolsShown.has("underline") && (
                   <IconButton
-                    label="划词翻译"
+                    label={t("下划线")}
+                    onClick={() => void annotate("underline")}
+                  >
+                    <Underline />
+                  </IconButton>
+                )}
+                {selectionToolsShown.has("note") && (
+                  <IconButton
+                    label={t("添加批注")}
+                    onClick={() => {
+                      setNoteKind("note");
+                      setEditingAnnotation(null);
+                      setNoteSelection(selection);
+                      setNote("");
+                      setNoteAnchor(toolbarAnchor);
+                      adapter?.clearSelection();
+                    }}
+                  >
+                    <StickyNote />
+                  </IconButton>
+                )}
+                {selectionToolsShown.has("question") && (
+                  <IconButton
+                    label={t("提问")}
+                    onClick={() => {
+                      setNoteKind("question");
+                      setEditingAnnotation(null);
+                      setNoteSelection(selection);
+                      setNote("");
+                      setNoteAnchor(toolbarAnchor);
+                      adapter?.clearSelection();
+                    }}
+                  >
+                    <CircleHelp />
+                  </IconButton>
+                )}
+                {selectionToolsShown.has("askAI") && (
+                  <IconButton
+                    label={t("问 AI")}
+                    onClick={() => askAboutText(selection)}
+                  >
+                    <Sparkles />
+                  </IconButton>
+                )}
+                {selectionToolsShown.has("quote") && (
+                  <IconButton label={t("加入对话")} onClick={addQuote}>
+                    <Quote />
+                  </IconButton>
+                )}
+                {selectionToolsShown.has("citeNote") && (
+                  <IconButton
+                    label={t("引用到笔记")}
+                    onClick={() => void citeToNote()}
+                  >
+                    <TextQuote />
+                  </IconButton>
+                )}
+                {selectionTranslateShown && (
+                  <IconButton
+                    label={t("划词翻译")}
                     onClick={() => {
                       setTranslationSelection(selection);
                       setSelection(null);
@@ -1743,235 +2540,26 @@ export function Workspace({
                 </TabsTrigger>
                 <TabsTrigger value="notes">
                   <StickyNote className="size-3.5" />
-                  批注<small>{annotations.length || ""}</small>
+                  {t("批注")}
+                  <small>{listedAnnotations.length || ""}</small>
                 </TabsTrigger>
                 <TabsTrigger value="paper-note">
                   <BookOpen className="size-3.5" />
-                  笔记
+                  {t("笔记")}
                 </TabsTrigger>
               </TabsList>
               <TabsContent
                 value="ai"
                 className="ai-panel"
-                style={
-                  {
-                    "--assistant-font-scale": assistantSize,
-                    // Unset variables leave the interface font and weight.
-                    ...(assistantFamily !== "sans-serif" && {
-                      "--assistant-font-family":
-                        translationFont(assistantFamily),
-                    }),
-                    ...(theme.assistantFontWeight === "bold" && {
-                      "--assistant-font-weight": 600,
-                    }),
-                  } as CSSProperties
-                }
+                {...fileInput.drop}
+                style={assistantStyle}
               >
-                <SessionPicker
-                  documentId={doc.id}
-                  sessions={sessions}
-                  current={currentSession}
-                  provider={provider}
-
-                  onChange={selectSession}
-                  onRefresh={refreshSessions}
-                />
-                {sessionError && (
-                  <div
-                    className="px-3 py-2 text-sm text-destructive"
-                    role="alert"
-                  >
-                    {sessionError}
-                    <Button
-                      variant="link"
-                      size="sm"
-                      onClick={() =>
-                        void refreshSessions().catch((error) =>
-                          toast.error(error.message),
-                        )
-                      }
-                    >
-                      重试
-                    </Button>
-                  </div>
-                )}
-                <AssistantPanel
-                  key={currentSession?.id ?? doc.id}
-                  session={session}
-                  onRegenerate={() => void regenerate()}
-                  regenerateDisabled={aiModelSaving || sending}
-                  renderAnswer={(message, content) => (
-                    <SourceReferences
-                      key={message.id}
-                      message={message}
-                      toc={toc}
-                      adapter={adapter}
-                      onNavigate={visitReference}
-                    >
-                      {content}
-                    </SourceReferences>
-                  )}
-                  renderPendingAnswer={(answer, content) => (
-                    <LiveSourceReferences
-                      documentId={doc.id}
-                      sessionId={session.sessionId}
-                      sources={answer.readSources}
-                      adapter={adapter}
-                      onNavigate={visitReference}
-                    >
-                      {content}
-                    </LiveSourceReferences>
-                  )}
-                  empty={
-                    <div className="chat-empty">
-                      <Button
-                        variant="outline"
-                        className="suggestion"
-                        disabled={!adapter}
-                        onClick={() =>
-                          void send(
-                            doc.type === "epub"
-                              ? "请总结当前章节的核心内容，并列出值得思考的问题。"
-                              : "请总结当前 PDF 页的主要内容，保留重要术语。",
-                            [],
-                            true,
-                          )
-                        }
-                      >
-                        <BookOpen />
-                        总结当前{doc.type === "epub" ? "章节" : "页面"}
-                        <ArrowLeft className="ml-auto rotate-180" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        className="suggestion"
-                        disabled={!adapter}
-                        onClick={() =>
-                          void send(
-                            "请找出当前内容的核心概念，并用简明的语言解释。",
-                            [],
-                            true,
-                          )
-                        }
-                      >
-                        <MessageSquare />
-                        解释核心概念
-                        <ArrowLeft className="ml-auto rotate-180" />
-                      </Button>
-                      <CustomPrompts
-                        disabled={!adapter || sending || aiModelSaving}
-                        onSend={(prompt) => void send(prompt, [], true)}
-                      />
-                    </div>
-                  }
-                  extras={(message) => (
-                    <>
-                      {!!message.attachments?.length &&
-                        imageAttachments(message.attachments)}
-                    </>
-                  )}
-                  references={(message) => (
-                    <>
-                      {message.readingLocation && (
-                        <span
-                          className="chat-reading-location"
-                          title="提问时的阅读位置"
-                        >
-                          <BookOpen size={12} aria-hidden="true" />
-                          {referenceLabel(message.readingLocation, toc)}
-                        </span>
-                      )}
-                      <SourceReferences
-                        message={message}
-                        toc={toc}
-                        adapter={adapter}
-                        onNavigate={visitReference}
-                      />
-                    </>
-                  )}
-                />
-                <div className="chat-compose" data-tour="compose">
-                  {provider && aiConfig?.webSearch?.provider === "native" && !webSearch && (
-                    <p className="chat-status" role="status">当前 Agent 不支持原生搜索，本轮仅使用已有资料。</p>
-                  )}
-                  {quotes.length > 0 && (
-                    <div className="quote-chips">
-                      {quotes.map((q, i) => (
-                        <div key={i}>
-                          <Quote size={12} />
-                          <span>{q.text}</span>
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label="移除引用"
-                            onClick={() =>
-                              setQuotes((items) =>
-                                items.filter((_, j) => j !== i),
-                              )
-                            }
-                          >
-                            <X />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {!!images.length && imageAttachments(images, true)}
-                  <ChatCommandInput
-                    key={composerKey}
-                    documentId={doc.id}
-                    sessionId={currentSession?.id}
-                    inputRef={composeInput}
-                    value={prompt}
-                    onChange={setPrompt}
-                    skill={skill}
-                    onSkillChange={setSkill}
-                    onNew={() => void newChatSession()}
-                    onExit={() => setRight(false)}
-                    onSend={() => {
-                      if (adapter && !sending) void send();
-                    }}
-                  />
-                  <div className="compose-footer">
-                    <ModelSelector
-                      key={provider}
-                      disabled={sending || !currentSession}
-                      onSettings={onSettings}
-                    />
-                    {sending ? (
-                      <Button
-                        size="icon-sm"
-                        variant="secondary"
-                        aria-label="停止回答"
-                        onClick={() => {
-                          abort.current?.abort();
-                          session.cancel();
-                        }}
-                      >
-                        <Square className="size-3" />
-                      </Button>
-                    ) : (
-                      <Button
-                        size="icon-sm"
-                        aria-label="发送问题"
-                        disabled={
-                          !adapter ||
-                          aiModelSaving ||
-                          !provider ||
-                          (!prompt.trim() && !images.length)
-                        }
-                        onClick={() => void send()}
-                      >
-                        <Send className="size-3.5" />
-                      </Button>
-                    )}
-                  </div>
-                </div>
+                {conversation}
               </TabsContent>
               <TabsContent value="notes" className="notes-panel">
                 <NotesPanel
                   document={doc}
-                  annotations={annotations}
+                  annotations={listedAnnotations}
                   messages={chat.messages}
                   deleting={deleting}
                   answering={answering}
@@ -1982,6 +2570,8 @@ export function Workspace({
                   onResolve={(a, resolved) => void resolveQuestion(a, resolved)}
                   onShowAnswer={showAnswer}
                   onExport={() => setExportingNotes(true)}
+                  figures={notedFigures}
+                  outline={toc}
                 />
               </TabsContent>
               <TabsContent
@@ -1991,8 +2581,10 @@ export function Workspace({
               >
                 <PaperNote
                   key={doc.id}
-                  documentId={doc.id}
+                  document={doc}
                   annotations={annotations}
+                  annotationsLoaded={annotationsLoaded}
+                  outline={toc}
                   active={active && rightTab === "paper-note"}
                 />
               </TabsContent>
@@ -2002,12 +2594,17 @@ export function Workspace({
       </ResizablePanelGroup>
 
       <SelectionTranslation
-        key={doc.id}
-        selection={active && !sourceReflow ? translationSelection : null}
+        key={`selection-${doc.id}`}
+        selection={
+          active && !sourceReflow && !nativeLanguage
+            ? translationSelection
+            : null
+        }
         onClose={() => setTranslationSelection(null)}
       />
       <AnnotationHoverCard
         target={active && !selection && !noteOpen ? hoveredAnnotation : null}
+        opened={active && !selection && !noteOpen ? annotationTarget : null}
         annotations={annotations}
         editor={
           active && noteAnchor
@@ -2036,21 +2633,14 @@ export function Workspace({
             : null
         }
         onEdit={editAnnotationNote}
+        onDelete={(annotation) => void removeAnnotation(annotation.id)}
         alwaysShow={active && theme.alwaysShowAnnotationCards !== false}
-        opacity={theme.annotationCardOpacity ?? 0.9}
+        opacity={theme.annotationCardOpacity ?? 0.8}
         layouts={theme.annotationCardLayouts}
-        onLayout={(id, layout) => {
-          const state = useReaderStore.getState();
-          state.setTheme({
-            annotationCardLayouts: {
-              ...state.theme.annotationCardLayouts,
-              [id]: layout,
-            },
-          });
-        }}
+        onCard={(id, card) => void saveAnnotationCard(id, card)}
       />
       <LinkPreviewPanel
-        key={doc.id}
+        key={`link-preview-${doc.id}`}
         preview={active ? linkPreview : null}
         onDismiss={() => setLinkPreview(null)}
         onNavigate={(location) =>
@@ -2080,7 +2670,7 @@ export function Workspace({
         />
       )}
       <DocumentOverviewDialog
-        key={doc.id}
+        key={`overview-${doc.id}`}
         document={active && overviewOpen ? doc : null}
         onClose={() => setOverviewOpen(false)}
         onNavigate={async (location) => {

@@ -3,7 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LibraryFilterBar, LibraryTagFilters } from "./DocumentManagement";
-import { initialFilters } from "./library";
+import {
+  filterDocuments,
+  initialFilters,
+  type LibraryFilters,
+} from "./library";
+import { paper } from "./papers/fixtures";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -18,7 +23,7 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
 });
-it("keeps format and reading filters without the retired content type", async () => {
+it("keeps the format filter and leaves reading status to the sidebar", async () => {
   await act(async () =>
     root.render(
       <LibraryFilterBar
@@ -33,7 +38,7 @@ it("keeps format and reading filters without the retired content type", async ()
   );
   expect(host.querySelector('[aria-label="文档类型筛选"]')).toBeNull();
   expect(host.querySelector('[aria-label="文件格式筛选"]')).not.toBeNull();
-  expect(host.querySelector('[aria-label="阅读状态筛选"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="阅读状态筛选"]')).toBeNull();
 });
 it("shows selected tag chips separately and removes one on click", async () => {
   const onChange = vi.fn();
@@ -63,4 +68,57 @@ it("shows selected tag chips separately and removes one on click", async () => {
     ),
   );
   expect(host.textContent).toBe("");
+});
+it("filters books by the selected tag and displays its original label", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const books = [
+    paper({ id: "a", library: "books", tags: ["ΟΣ"] }),
+    paper({ id: "b", library: "books", tags: ["ος"] }),
+  ];
+  const onChange = vi.fn<(filters: LibraryFilters) => void>();
+  await act(async () =>
+    root.render(
+      <LibraryFilterBar
+        documents={books}
+        filters={initialFilters}
+        onChange={onChange}
+        view="grid"
+        onViewChange={() => {}}
+        count={2}
+      />,
+    ),
+  );
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="标签筛选（同时包含所选标签）"]',
+      )!
+      .click(),
+  );
+  const option = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((el) => el.textContent === "ΟΣ")!;
+  await act(async () => {
+    option.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    option.click();
+  });
+  const [filters] = onChange.mock.lastCall!;
+  expect(filterDocuments(books, "", filters)).toEqual([books[0]]);
+  await act(async () =>
+    root.render(
+      <LibraryTagFilters
+        documents={books}
+        filters={filters}
+        onChange={() => {}}
+      />,
+    ),
+  );
+  expect(host.textContent).toContain("ΟΣ");
 });

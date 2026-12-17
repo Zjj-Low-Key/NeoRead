@@ -262,6 +262,92 @@ func TestRenameAndRemoveLibraryTag(t *testing.T) {
 	}
 }
 
+func TestRemoveConfirmedPaperTag(t *testing.T) {
+	s := testServer(t)
+	const metadata = `{"venue":"Conference"}`
+	const note = `{"tags":["Draft"]}`
+	const prefs = `{"papers":{"smartCategories":[{"id":"s","name":"待审","tags":["Draft","Keep"]}]}}`
+	for i := 0; i <= 30; i++ {
+		library, tags, deleted := "papers", `["Keep"]`, ""
+		if i < 12 || i == 30 {
+			tags = `["Keep","dRaFt","Draft/child","Keep"]`
+		}
+		if i == 11 {
+			deleted = now()
+		}
+		if i == 30 {
+			library = "books"
+		}
+		if _, err := s.Store.DB.Exec(`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,library,tags,metadata,deleted_at)
+			VALUES(?,'pdf','Title','Author',1,'t','t',?,?,?,?)`, fmt.Sprint(i), library, tags, metadata, deleted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Store.DB.Exec("INSERT INTO annotations VALUES('note','0',?)", note); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB.Exec("INSERT INTO settings VALUES('preferences:library',?)", prefs); err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}
+	remove := func(ids []string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"from": "Draft", "expectedDocumentIds": ids})
+		return request(t, s, "POST", "/api/libraries/papers/tags", bytes.NewReader(body))
+	}
+	if w := remove(append([]string{"12"}, expected[1:]...)); w.Code != 409 {
+		t.Fatalf("stale confirmation: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := s.Store.DB.Exec(`CREATE TRIGGER fail_tag BEFORE UPDATE OF tags ON documents WHEN OLD.id='11' BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if w := remove(expected); w.Code != 500 {
+		t.Fatalf("write failure: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := s.Store.DB.Exec("DROP TRIGGER fail_tag"); err != nil {
+		t.Fatal(err)
+	}
+	if w := remove(expected); w.Code != 200 || !strings.Contains(w.Body.String(), `"changed":12`) {
+		t.Fatalf("confirmed removal: got %d %s", w.Code, w.Body.String())
+	}
+	for i := 0; i <= 30; i++ {
+		var tags, savedMetadata string
+		want := `["Keep"]`
+		if i < 12 {
+			want = `["Keep","Draft/child","Keep"]`
+		} else if i == 30 {
+			want = `["Keep","dRaFt","Draft/child","Keep"]`
+		}
+		if err := s.Store.DB.QueryRow("SELECT tags,metadata FROM documents WHERE id=?", fmt.Sprint(i)).Scan(&tags, &savedMetadata); err != nil || tags != want || savedMetadata != metadata {
+			t.Fatalf("document %d: tags=%s metadata=%s err=%v", i, tags, savedMetadata, err)
+		}
+	}
+	var savedPrefs string
+	if err := s.Store.DB.QueryRow("SELECT value FROM settings WHERE key='preferences:library'").Scan(&savedPrefs); err != nil || savedPrefs != prefs {
+		t.Fatalf("smart category: %s err=%v", savedPrefs, err)
+	}
+	var savedNote string
+	if err := s.Store.DB.QueryRow("SELECT body FROM annotations WHERE id='note'").Scan(&savedNote); err != nil || savedNote != note {
+		t.Fatalf("annotation: %s err=%v", savedNote, err)
+	}
+}
+
+func TestPaperTagRemovalUsesTheStoredTagKey(t *testing.T) {
+	s := testServer(t)
+	// normalizeTags keeps "ΟΣ" and "ος" apart, so removal must too.
+	w := uploadTo(t, s, "papers", "p.pdf", testPDF(1))
+	var d Document
+	_ = json.Unmarshal(w.Body.Bytes(), &d)
+	if w = request(t, s, "PATCH", "/api/documents/"+d.ID, strings.NewReader(`{"tags":["ΟΣ","ος","οσ"]}`)); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	body, _ := json.Marshal(map[string]any{"from": "οσ", "expectedDocumentIds": []string{d.ID}})
+	w = request(t, s, "POST", "/api/libraries/papers/tags", bytes.NewReader(body))
+	d, err := s.Store.Document(d.ID)
+	if w.Code != 200 || err != nil || strings.Join(d.Tags, ",") != "ος" {
+		t.Fatalf("remaining tags=%v, status=%d, err=%v", d.Tags, w.Code, err)
+	}
+}
+
 func TestFoldersNestButTagsStayFlat(t *testing.T) {
 	s := testServer(t)
 	w := uploadTo(t, s, "papers", "p.pdf", testPDF(1))
@@ -302,7 +388,7 @@ func TestMovePaperSubtreeWithPreferences(t *testing.T) {
 	request(t, s, "PATCH", "/api/documents/"+d.ID, strings.NewReader(`{"folders":["ML/Vision","Other"]}`))
 	request(t, s, "PUT", "/api/preferences/library", strings.NewReader(`{"mode":"books","papers":{"categories":["ML","ML/Vision","AI"]}}`))
 	move := func(prefs string) int {
-		return request(t, s, "POST", "/api/libraries/papers/folders", strings.NewReader(`{"from":"ML","to":"AI/ML","paperPreferences":`+prefs+`}`)).Code
+		return request(t, s, "POST", "/api/libraries/papers/folders", strings.NewReader(`{"from":"ML","to":"AI/ML","preferences":`+prefs+`}`)).Code
 	}
 	if got := move(`{"oversize":"` + strings.Repeat("x", 64<<10) + `"}`); got != 400 {
 		t.Fatal(got)
@@ -336,19 +422,46 @@ func TestMovePaperSubtreeWithPreferences(t *testing.T) {
 	folder := func(body string) int {
 		return request(t, s, "POST", "/api/libraries/papers/folders", strings.NewReader(body)).Code
 	}
-	if got := folder(`{"from":"AI/ML","to":"AI/ml","paperPreferences":{"categories":["AI","AI/ml","AI/ml/Vision"]}}`); got != 200 {
+	if got := folder(`{"from":"AI/ML","to":"AI/ml","preferences":{"categories":["AI","AI/ml","AI/ml/Vision"]}}`); got != 200 {
 		t.Fatalf("case-only rename returned %d", got)
 	}
 	if doc, err := s.Store.Document(d.ID); err != nil || strings.Join(doc.Folders, ",") != "AI/ml/Vision,Other,New" {
 		t.Fatal(doc.Folders, err)
 	}
-	if got := folder(`{"from":"AI/ml","paperPreferences":{"categories":["AI"]}}`); got != 200 {
+	if got := folder(`{"from":"AI/ml","preferences":{"categories":["AI"]}}`); got != 200 {
 		t.Fatalf("delete returned %d", got)
 	}
 	doc, err := s.Store.Document(d.ID)
 	prefs := request(t, s, "GET", "/api/preferences/library", nil).Body.String()
 	if err != nil || strings.Join(doc.Folders, ",") != "Other,New" || strings.Contains(prefs, "AI/ml") {
 		t.Fatal(doc.Folders, prefs, err)
+	}
+}
+
+func TestMoveBookFolderKeepsPaperPreferences(t *testing.T) {
+	s := testServer(t)
+	w := uploadTo(t, s, "books", "b.pdf", testPDF(1))
+	var d Document
+	_ = json.Unmarshal(w.Body.Bytes(), &d)
+	request(t, s, "PATCH", "/api/documents/"+d.ID, strings.NewReader(`{"folders":["Fiction"]}`))
+	request(t, s, "PUT", "/api/preferences/library", strings.NewReader(`{"papers":{"categories":["Fiction"]},"books":{"categories":["Fiction"],"cardScale":1.2}}`))
+	if got := request(t, s, "POST", "/api/libraries/books/folders", strings.NewReader(`{"from":"Fiction","to":"Novels","preferences":{"categories":["Novels"],"cardScale":1.2}}`)).Code; got != 200 {
+		t.Fatal(got)
+	}
+	doc, err := s.Store.Document(d.ID)
+	if err != nil || strings.Join(doc.Folders, ",") != "Novels" {
+		t.Fatal(doc.Folders, err)
+	}
+	var prefs struct {
+		Papers struct{ Categories []string } `json:"papers"`
+		Books  struct {
+			Categories []string
+			CardScale  float64 `json:"cardScale"`
+		} `json:"books"`
+	}
+	_ = json.Unmarshal(request(t, s, "GET", "/api/preferences/library", nil).Body.Bytes(), &prefs)
+	if strings.Join(prefs.Books.Categories, ",") != "Novels" || prefs.Books.CardScale != 1.2 || strings.Join(prefs.Papers.Categories, ",") != "Fiction" {
+		t.Fatalf("%+v", prefs)
 	}
 }
 

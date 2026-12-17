@@ -7,6 +7,10 @@ import { saveStartupAppearance } from "./startup-appearance-cache";
 import { isAppearance } from "../../../packages/neoread-core/src/appearance";
 import { nativePalette, nativeThemeSource, nativeWindowTone } from "./native-palette";
 import {
+  lastImportDirectory,
+  rememberImportDirectory,
+} from "./import-directory";
+import {
   app,
   autoUpdater,
   BrowserWindow,
@@ -52,6 +56,8 @@ import {
 import { startUpdateService } from "./update-service";
 import { devIsolation } from "./dev-isolation";
 import { documentArguments, documentFile } from "./open-files";
+import { ChatFileError, chatFileRegistry } from "./chat-files";
+import { paperAttachmentFiles } from "./paper-attachment-files";
 import {
   migrateReaderData,
   detectReaderMigration,
@@ -92,6 +98,8 @@ let diagnostics: ReturnType<typeof startDiagnosticService> | undefined;
 const migrationController = new AbortController();
 let pendingReaderMigration: Promise<ReaderMigration> | undefined;
 let child: ChildProcess | undefined;
+let serverStop: Promise<void> | undefined;
+let pendingServerShutdown: Promise<void> | undefined;
 let serverURL = "";
 let serverToken = "";
 let window: BrowserWindow | undefined;
@@ -206,12 +214,19 @@ async function startServer() {
   serverToken = randomBytes(32).toString("hex");
   diagnostics?.logs.secrets.push(serverToken);
   diagnostics?.record("server.start_requested");
+
   const binary = serverBinary();
   const web = app.isPackaged
     ? join(process.resourcesPath, "web")
     : join(root, "web", "dist");
   const citePlugins = citePluginsDirectory();
   if (quitting) throw new Error("Startup cancelled");
+  let documentsDirectory: string | undefined;
+  try {
+    documentsDirectory = app.getPath("documents");
+  } catch {
+    // The server can try its system lookup when Work is first opened.
+  }
   child = spawn(
     binary,
     [
@@ -234,6 +249,7 @@ async function startServer() {
       env: {
         ...childEnv,
         NEOREAD_TOKEN: serverToken,
+        NEOREAD_DOCUMENTS_DIRECTORY: documentsDirectory,
         NEOREAD_NODE: process.execPath,
         NEOREAD_ACP_WORKER: join(__dirname, "question-worker.cjs"),
         NEOREAD_ACP_DB: join(app.getPath("userData"), "research-daily.sqlite"),
@@ -261,6 +277,7 @@ async function startServer() {
       reject(new Error("本地服务启动超时"));
     }, 20000);
     child!.once("error", (err) => {
+      child = undefined;
       diagnostics?.logs.record("desktop", {
         level: "error",
         event: "server.spawn_failed",
@@ -270,6 +287,7 @@ async function startServer() {
       reject(err);
     });
     child!.once("exit", (code) => {
+      child = undefined;
       diagnostics?.logs.record("desktop", {
         level: quitting ? "info" : "error",
         event: "server.exited",
@@ -706,7 +724,8 @@ app
         ...(process.platform === "darwin"
           ? {
               titleBarStyle: "hidden" as const,
-              trafficLightPosition: { x: 20, y: 20 },
+              // Centres the buttons on the 44px top bar's controls (y 6–38).
+              trafficLightPosition: { x: 20, y: 14 },
             }
           : { autoHideMenuBar: true }),
         backgroundColor: nativeWindowTone(palette, nativeTheme.shouldUseDarkColors).background,
@@ -822,7 +841,7 @@ app
             proxySettings?.stop();
             try {
               if (move.existing) {
-                if (child) await stopLibraryServer(child);
+                await stopBackend();
                 await validateLibraryDirectory(
                   move.destination,
                   serverBinary(),
@@ -837,9 +856,7 @@ app
                   activeLibrary!,
                   move.destination,
                   serverBinary(),
-                  async () => {
-                    if (child) await stopLibraryServer(child);
-                  },
+                  stopBackend,
                 );
               move.resolve(true);
             } catch (error) {
@@ -1064,7 +1081,7 @@ app
       try {
         const selected = await dialog.showOpenDialog(window!, {
           title:
-            "选择已有书库（包含 neoread.sqlite 或 reader.sqlite 的文件夹）",
+            "选择已有的 NeoRead 书库文件夹",
           properties: ["openDirectory"],
         });
         if (selected.canceled || !selected.filePaths[0]) return false;
@@ -1078,7 +1095,7 @@ app
         const confirmed = await dialog.showMessageBox(window!, {
           type: "question",
           message: "导入已有书库并重启 NeoRead？",
-          detail: `书库位置：${destination}\n将直接打开此书库，不复制或合并数据。当前书库保留。`,
+          detail: `书库位置：${destination}\n将直接切换到这个书库，原来的书库会保留，不会合并数据。`,
           buttons: ["打开并重启", "取消"],
           defaultId: 0,
           cancelId: 1,
@@ -1246,6 +1263,83 @@ app
         else {
           const error = await shell.openPath(file);
           if (error) throw new Error(error);
+        }
+      },
+    );
+    const chatFiles = chatFileRegistry(
+      join(app.getPath("userData"), "chat-file-paths.json"),
+      (path) => shell.openPath(path),
+      // Keep only the error type and Node code; messages name user files.
+      (event, error) =>
+        diagnostics?.record(event, new Error(event, { cause: error })),
+    );
+    ipcMain.handle(
+      "neoread:chat-file-remember",
+      async (event, ids: unknown, path: unknown) => {
+        if (
+          event.sender !== window?.webContents ||
+          event.senderFrame !== window.webContents.mainFrame
+        )
+          throw new Error("Invalid sender");
+        await chatFiles.remember(ids, path);
+      },
+    );
+    ipcMain.handle("neoread:chat-file-known", async (event, ids: unknown) => {
+      if (
+        event.sender !== window?.webContents ||
+        event.senderFrame !== window.webContents.mainFrame
+      )
+        throw new Error("Invalid sender");
+      return chatFiles.known(ids);
+    });
+    ipcMain.handle("neoread:chat-file-open", async (event, id: unknown) => {
+      if (
+        event.sender !== window?.webContents ||
+        event.senderFrame !== window.webContents.mainFrame
+      )
+        throw new Error("Invalid sender");
+      try {
+        await chatFiles.open(id);
+      } catch (error) {
+        // Record only the failure kind; paths and names stay out of the logs.
+        const reason = error instanceof ChatFileError ? error.code : "error";
+        diagnostics?.logs.record("desktop", {
+          level:
+            reason === "open_failed" || reason === "error" ? "error" : "warn",
+          event: "chat.files.open_failed",
+          detail: `reason=${reason}`,
+        });
+        throw error;
+      }
+    });
+    const paperFiles = paperAttachmentFiles(
+      join(app.getPath("userData"), "attachment-cache"),
+      (path) =>
+        fetch(serverURL + path, {
+          headers: { Authorization: `Bearer ${serverToken}` },
+        }),
+      (path) => shell.openPath(path),
+    );
+    ipcMain.handle(
+      "neoread:paper-attachment-open",
+      async (event, documentId: unknown, attachmentId: unknown) => {
+        if (
+          event.sender !== window?.webContents ||
+          event.senderFrame !== window.webContents.mainFrame
+        )
+          throw new Error("Invalid sender");
+        try {
+          return await paperFiles.open(documentId, attachmentId);
+        } catch (error) {
+          // Record only the failure kind; paths and names stay out of the logs.
+          const reason = error instanceof ChatFileError ? error.code : "error";
+          diagnostics?.logs.record("desktop", {
+            level:
+              reason === "open_failed" || reason === "error" ? "error" : "warn",
+            event: "paper.attachment.open_failed",
+            detail: `reason=${reason}`,
+          });
+          throw error;
         }
       },
     );
@@ -1511,6 +1605,18 @@ app
         return selected.canceled ? null : selected.filePaths[0] || null;
       },
     );
+    ipcMain.handle("neoread:choose-chat-work-directory", async (event) => {
+      if (
+        event.sender !== window?.webContents ||
+        event.senderFrame !== window.webContents.mainFrame
+      )
+        throw new Error("Invalid sender");
+      const selected = await dialog.showOpenDialog(window, {
+        title: "选择工作目录",
+        properties: ["openDirectory", "createDirectory"],
+      });
+      return selected.canceled ? null : selected.filePaths[0] || null;
+    });
     ipcMain.handle("neoread:choose-zotero-directory", async (event) => {
       if (
         event.sender !== window?.webContents ||
@@ -1535,17 +1641,26 @@ app
           throw new Error("Invalid library");
         if (typeof folder !== "string" || (library !== "papers" && folder))
           throw new Error("Invalid folder");
+        const userData = app.getPath("userData");
         const selected = await dialog.showOpenDialog(window, {
+          defaultPath: await lastImportDirectory(userData, library),
           properties: ["openFile", "multiSelections"],
           filters:
             library === "papers"
               ? [{ name: "PDF", extensions: ["pdf"] }]
               : [{ name: "EPUB / PDF", extensions: ["epub", "pdf"] }],
         });
-        return selected.canceled
-          ? []
-          : (await importPaths(selected.filePaths, library, false, folder))
-              .large;
+        if (selected.canceled) return [];
+        if (selected.filePaths[0])
+          void rememberImportDirectory(
+            userData,
+            library,
+            selected.filePaths[0],
+          ).catch((error) =>
+            diagnostics?.record("import.directory_save_failed", error),
+          );
+        return (await importPaths(selected.filePaths, library, false, folder))
+          .large;
       },
     );
     ipcMain.handle(
@@ -1631,8 +1746,22 @@ app
     flushed = true;
     app.quit();
   });
+function stopBackend() {
+  const server = child;
+  if (!server) return Promise.resolve();
+  // A rejected stop during a library move falls through to quit's force-stop
+  // path, rather than spending the shutdown timeout a second time.
+  return (serverStop ??= stopLibraryServer(server).then(() => {
+    if (child === server) child = undefined;
+  }));
+}
+
 app.on("before-quit", (event) => {
   quitRequested = true;
+  if (pendingServerShutdown) {
+    event.preventDefault();
+    return;
+  }
   if (window && !window.isDestroyed() && !flushed) {
     event.preventDefault();
     window.close();
@@ -1667,6 +1796,26 @@ app.on("before-quit", (event) => {
       return;
     }
   }
+  if (child) {
+    const server = child;
+    event.preventDefault();
+    // Stdin EOF gives Go time to close Work sessions before the desktop exits.
+    // On Windows, ChildProcess.kill() otherwise terminates Go immediately.
+    pendingServerShutdown = stopBackend()
+      .catch(() => {
+        diagnostics?.logs.record("desktop", {
+          level: "warn",
+          event: "server.stop_failed",
+        });
+        server.kill();
+      })
+      .finally(() => {
+        if (child === server) child = undefined;
+        pendingServerShutdown = undefined;
+        app.quit();
+      });
+    return;
+  }
   if (restartRequested) {
     restartRequested = false;
     app.relaunch();
@@ -1676,7 +1825,6 @@ app.on("before-quit", (event) => {
   updateService?.stop();
   proxySettings?.stop();
   recoveryServer?.stop();
-  child?.kill();
 });
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => app.quit());

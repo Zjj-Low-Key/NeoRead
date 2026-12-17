@@ -105,14 +105,17 @@ func TestChatAddsDocumentSummaryWithoutImplicitExcerpt(t *testing.T) {
 	if !strings.Contains(r.Body.String(), "event: done") {
 		t.Fatal(r.Body)
 	}
-	prompt := calls()[0].Messages[1].Content.(string)
+	// The first request can be a document-tool capability probe.
+	requests := calls()
+	messagesSent := requests[len(requests)-1].Messages
+	prompt := messagesSent[len(messagesSent)-1].Content.(string)
 	if !strings.Contains(prompt, "唯一摘要：讨论模型评估。") || !strings.Contains(prompt, "介绍一下Go的接口") {
 		t.Fatal(prompt)
 	}
 	if !strings.Contains(prompt, "Current source: \n") {
 		t.Fatal("summary was treated as a current excerpt", prompt)
 	}
-	if strings.Contains(calls()[0].Messages[0].Content.(string), "Answer only from supplied content") {
+	if strings.Contains(messagesSent[0].Content.(string), "Answer only from supplied content") {
 		t.Fatal("general questions remain forbidden")
 	}
 	messages, err := s.Store.chatHistory(d.ID)

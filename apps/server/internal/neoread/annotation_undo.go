@@ -43,8 +43,9 @@ func annotationSnapshotWhere(db annotationQuery, document, extraCondition string
 	return result, rows.Err()
 }
 
-// SQLite's field patches materialize optional defaults. They do not count as
-// edits and must not invalidate the preceding real operation's undo snapshot.
+// SQLite's field patches materialize optional defaults, and note cards move
+// without undo. Neither counts as an edit or invalidates the preceding real
+// operation's undo snapshot.
 func sameAnnotationBody(a, b string) bool {
 	if a == b {
 		return true
@@ -57,7 +58,8 @@ func sameAnnotationBody(a, b string) bool {
 		return false
 	}
 	for _, fields := range []map[string]any{left, right} {
-		for key, value := range map[string]any{"answerId": "", "resolved": false, "tags": []any{}} {
+		withoutCard(fields)
+		for key, value := range map[string]any{"answerId": "", "answerIds": []any{}, "resolved": false, "tags": []any{}} {
 			if fields[key] == nil || reflect.DeepEqual(fields[key], value) {
 				delete(fields, key)
 			}
@@ -185,6 +187,7 @@ func (s *Server) undoAnnotation(w http.ResponseWriter, r *http.Request) {
 		if body == "" {
 			_, err = tx.Exec("DELETE FROM annotations WHERE id=? AND document_id=?", id, document)
 		} else {
+			body = keepCurrentCard(body, current[id])
 			_, err = tx.Exec("INSERT INTO annotations(id,document_id,body) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE annotations.document_id=excluded.document_id", id, document, body)
 		}
 		if err != nil {

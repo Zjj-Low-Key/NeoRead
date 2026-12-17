@@ -7,24 +7,27 @@ import { resolve, join, dirname } from "node:path";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
 import { detectRegions } from "./detect";
-import {
-  readingRegions,
-  isAsset,
-  defaultPanelConfidence,
-  type ReadingRegion,
-} from "./layout";
+import { readingRegions, isAsset, type ReadingRegion } from "./layout";
 import { extractTextSpans } from "./text";
 import { model, resolveModel } from "./model";
+import { PDFiumDocument } from "./pdfium";
 import { renderPage } from "./render-page";
-import { addScanText, hasScanImage, missingScanText } from "./scan-page";
+import {
+  addScanText,
+  hasBodyText,
+  missingScanText,
+  scannedDocument,
+  textlessPages,
+} from "./scan-page";
 import type { TextSpan } from "./layout";
 import type { Canvas } from "@napi-rs/canvas";
 import { createAppleOCR } from "./apple-ocr";
 import { createPaddleOCR } from "./paddle-ocr";
+import { createInferenceSession } from "./onnx-providers";
 
 Object.assign(globalThis, { DOMMatrix, ImageData, Path2D });
 stage("pdfjs_load");
-const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
 const require = createRequire(import.meta.url);
 const assets = dirname(require.resolve("pdfjs-dist/package.json"));
 const pdfRequire = createRequire(require.resolve("pdfjs-dist/package.json"));
@@ -44,20 +47,16 @@ const { values } = parseArgs({
     "from-page": { type: "string" },
     "to-page": { type: "string" },
     debug: { type: "boolean", default: false },
-    // Minimum score for chart/image panels; others keep the 0.5 threshold.
-    "panel-confidence": { type: "string" },
+    // Pages whose rendering crashed an earlier run of this parse. They keep
+    // their text and get no layout analysis.
+    "skip-render": { type: "string" },
   },
 });
 const probe = values["scan-only"];
 if (!values.input || (!probe && !values.output))
   throw new Error(
-    "Usage: --input PDF --output DIRECTORY [--from-page N] [--to-page N] [--model FILE] [--panel-confidence 0.2-0.5] [--debug]",
+    "Usage: --input PDF --output DIRECTORY [--from-page N] [--to-page N] [--skip-render 3,7] [--model FILE] [--debug]",
   );
-const panelConfidence = Number(
-  values["panel-confidence"] ?? defaultPanelConfidence,
-);
-if (!(panelConfidence >= 0.2 && panelConfidence <= 0.5))
-  throw new Error("子图置信度须在 0.2—0.5 之间");
 const pageBound = (value: string | undefined) => {
   if (value === undefined) return undefined;
   const page = Number(value);
@@ -66,6 +65,7 @@ const pageBound = (value: string | undefined) => {
 };
 const fromPage = pageBound(values["from-page"]),
   toPage = pageBound(values["to-page"]);
+const skipRender = new Set(values["skip-render"]?.split(",").map(pageBound));
 const input = resolve(values.input),
   output = resolve(values.output ?? ".");
 if (!probe) {
@@ -81,10 +81,9 @@ const modelPath = await resolveModel(values.model && resolve(values.model));
 // codes. Raw ONNX messages (which may contain paths) are never persisted.
 ort.env.logLevel = "verbose";
 stage("session_create", 0, ort.env.versions.node ?? "");
-const session = await ort.InferenceSession.create(modelPath, {
+const session = await createInferenceSession(modelPath, {
   intraOpNumThreads: 2,
   interOpNumThreads: 1,
-  executionProviders: ["cpu"],
   logSeverityLevel: 0,
   logVerbosityLevel: 1,
 });
@@ -96,7 +95,8 @@ const inputSHA256 = probe ? undefined : createHash("sha256").update(file).digest
 stage("pdf_open");
 const loading = getDocument({
   data: new Uint8Array(file),
-  useSystemFonts: true,
+  // Linux system font substitutes can disappear from PDF.js canvas rendering.
+  useSystemFonts: process.platform !== "linux",
   cMapUrl: join(assets, "cmaps") + "/",
   cMapPacked: true,
   standardFontDataUrl: join(assets, "standard_fonts") + "/",
@@ -122,49 +122,84 @@ const engine = process.env.NEOREAD_OCR_ENGINE;
 let recognizer:
   | { recognize(canvas: Canvas): Promise<TextSpan[]>; close(): Promise<void> }
   | undefined;
-let notified = false;
+let pdfium: PDFiumDocument | undefined;
 const start = performance.now();
 async function processPages() {
   const pdf = await loading.promise;
+  stage("pdfium_open");
+  pdfium = new PDFiumDocument(file);
   const first = fromPage ?? 1,
     last = Math.min(toPage ?? pdf.numPages, pdf.numPages);
   if (first > last) throw new Error("页码范围无效");
   stage("pdf_metadata");
   const metadata = await pdf.getMetadata();
-  // Old, textless manifests have no scan evidence. Probe the front matter
-  // and interior without rewriting the user's existing manifest or notes.
-  const step = probe ? Math.max(1, Math.floor((last - first) / 7)) : 1;
-  for (
-    let number = first, sampled = 0;
-    number <= last && (!probe || sampled < 8);
-    number += step, sampled++
-  ) {
+  // A scan is judged over every page of the parsed range before any page is
+  // parsed: the whole paper, a book's chapter, or the whole PDF for a probe.
+  const [from, to] = probe ? [1, pdf.numPages] : [first, last];
+  const textless = await textlessPages(pdf, from, to, (number) =>
+    stage("page_text", number),
+  );
+  const scannedPDF = scannedDocument(textless.length, to - from + 1);
+  if (scannedPDF)
+    process.stdout.write(
+      JSON.stringify({
+        event: "scan",
+        page: textless[0],
+        total: pdf.numPages,
+      }) + "\n",
+    );
+  // The probe only reports the verdict for a manifest parsed under older rules.
+  if (probe) return;
+  const reportPage = (
+    number: number,
+    since: number,
+    regions: number,
+    assets: number,
+  ) => {
+    timings.push({
+      page: number,
+      milliseconds: Math.round(performance.now() - since),
+      regions,
+      assets,
+    });
+    process.stdout.write(
+      JSON.stringify({
+        event: "page",
+        ...timings.at(-1),
+        total: pdf.numPages,
+      }) + "\n",
+    );
+  };
+  for (let number = first; number <= last; number++) {
     const pageStart = performance.now();
     stage("page_load", number);
     const page = await pdf.getPage(number);
-    stage("page_render", number);
-    const { canvas, scale } = await renderPage(page);
-    const context = canvas.getContext("2d");
-    stage("page_inference", number);
-    const regions = await detectRegions(session, canvas, panelConfidence);
-    stage("page_text", number);
-    let spans = await extractTextSpans(page, scale);
-    const [x0, y0, x1, y1] = page.view;
-    const scanned =
-      missingScanText(regions, spans) &&
-      hasScanImage(await page.getOperatorList(), OPS, (x1 - x0) * (y1 - y0));
-    if (scanned && !notified) {
-      process.stdout.write(
-        JSON.stringify({ event: "scan", page: number, total: pdf.numPages }) +
-          "\n",
+    if (skipRender.has(number)) {
+      // Without pixels there is no layout to analyse. The page's text stays
+      // in the Markdown, outside any block.
+      stage("page_text", number);
+      const { unmatched } = readingRegions([], await extractTextSpans(page));
+      sections.push(`<!-- page:${number} -->`);
+      if (unmatched)
+        sections.push(`<!-- unmatched-text page:${number} -->\n${unmatched}`);
+      warnings.push(
+        `第 ${number} 页无法渲染，未做版面分析，不参与重排和翻译。`,
       );
-      notified = true;
-    }
-    if (probe) {
+      reportPage(number, pageStart, 0, 0);
       page.cleanup();
-      if (scanned) break;
       continue;
     }
+    stage("page_render", number);
+    const { canvas, scale } = renderPage(page, pdfium);
+    const context = canvas.getContext("2d");
+    stage("page_inference", number);
+    const regions = await detectRegions(session, canvas);
+    stage("page_text", number);
+    let spans = await extractTextSpans(page, scale);
+    // In a scan, every page without its own text is read from its pixels:
+    // the render draws outlined glyphs as well as scanned images.
+    const scanned =
+      scannedPDF && (!hasBodyText(spans) || missingScanText(regions, spans));
     let recognized = false;
     let ocrSpans: ReadonlySet<TextSpan> | undefined;
     if (scanned && (engine === "system" || engine === "paddle")) {
@@ -178,10 +213,14 @@ async function processPages() {
           recognizer = await createPaddleOCR(directory);
         }
       }
-      const pixels =
-        Math.max(canvas.width, canvas.height) < 1800
-          ? (await renderPage(page, 2000)).canvas
-          : canvas;
+      let pixels = canvas;
+      if (Math.max(canvas.width, canvas.height) < 1800) {
+        // A crash in this render must count as a rendering crash, so the
+        // parse can retry without drawing this page.
+        stage("page_render", number);
+        pixels = renderPage(page, pdfium, 2000).canvas;
+        stage("page_ocr", number);
+      }
       const lines = await recognizer.recognize(pixels);
       recognized = lines.length > 0;
       const merged = addScanText(spans, lines);
@@ -289,26 +328,18 @@ async function processPages() {
         { mode: 0o600 },
       );
     }
-    timings.push({
-      page: number,
-      milliseconds: Math.round(performance.now() - pageStart),
-      regions: regions.length,
-      assets: pageBlocks.filter((b) => b.image).length,
-    });
-    process.stdout.write(
-      JSON.stringify({
-        event: "page",
-        ...timings.at(-1),
-        total: pdf.numPages,
-      }) + "\n",
+    reportPage(
+      number,
+      pageStart,
+      regions.length,
+      pageBlocks.filter((b) => b.image).length,
     );
     page.cleanup();
   }
-  if (probe) return;
   stage("manifest_write");
   const manifest = {
     schemaVersion: 1,
-    scanDetectionVersion: 1,
+    scanDetectionVersion: 2,
     textExtractionVersion: 2,
     inputSHA256,
     model,
@@ -356,6 +387,7 @@ try {
   await processPages();
 } finally {
   await recognizer?.close();
+  pdfium?.close();
   await loading.destroy();
   await session.release();
 }

@@ -1,3 +1,5 @@
+import { safeProviderEvent } from "./provider-event";
+
 /** Shared wire format; never attach request bodies, document text or credentials. */
 export type DiagnosticEvent = {
   level: "info" | "warn" | "error";
@@ -60,7 +62,11 @@ export function redact(
     return Object.fromEntries(
       Object.entries(value).map(([key, v]) => [
         key,
-        privateKey.test(key) ? "[REDACTED]" : redact(v, secrets, depth + 1),
+        key === "unknownSseEvent" || key === "unknownJsonType"
+          ? safeProviderEvent(redact(v, secrets, depth + 1))
+          : privateKey.test(key)
+            ? "[REDACTED]"
+            : redact(v, secrets, depth + 1),
       ]),
     );
   return value;
@@ -150,6 +156,15 @@ export function diagnosticRoute(path: string): string {
     "migrate-legacy",
     "chat",
     "messages",
+    "workbench",
+    "activity",
+    "chat-sessions",
+    "chat-workspaces",
+    "artifacts",
+    "automations",
+    "runs",
+    "folder-plan",
+    "apply",
     "settings",
     "processing",
     "reparse",

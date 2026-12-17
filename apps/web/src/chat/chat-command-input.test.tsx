@@ -109,7 +109,7 @@ it("filters and navigates command options without moving focus from the textarea
 it("opens saved prompts and inserts the selected text without sending", async () => {
   await type("/prompt");
   await key("Enter");
-  expect(document.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe("常用 prompt");
+  expect(document.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe("常用提示词");
   await type("/prompt 公式");
   await key("Tab");
   expect(input.value).toBe("请逐步解释公式。");
@@ -233,7 +233,13 @@ it("asks before overwriting and shows the saved skill on the next slash", async 
   await clickDialogButton("保存技能");
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("覆盖技能？");
   expect(api.saveSkill).toHaveBeenCalledExactlyOnceWith({ ...exampleDraft, overwrite: false });
-  await clickDialogButton("取消覆盖");
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[role="alertdialog"] [data-slot="alert-dialog-close"]',
+      )!
+      .click(),
+  );
   expect(api.saveSkill).toHaveBeenCalledOnce();
   expect(draftFields()[0].value).toBe(exampleDraft.name);
   await clickDialogButton("保存技能");

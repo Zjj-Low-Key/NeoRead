@@ -33,6 +33,8 @@ import {
 } from "./attachments";
 import { toast } from "sonner";
 import { SearchInput } from "../SearchInput";
+import { pdfCanvasDocument } from "../pdf-canvas-options";
+import { t } from "../i18n";
 pdfjs.GlobalWorkerOptions.workerSrc = workerURL;
 
 export default function AttachmentPreview() {
@@ -133,18 +135,16 @@ function PreviewContent() {
         });
         links.externalLinkEnabled = false;
         links.setViewer(viewer);
-        task = pdfjs.getDocument({
-          ...paperAttachmentSource(preview.doc.id, preview.item.id),
-          // Request only needed ranges; disabling streaming is necessary for
-          // PDF.js to honor disableAutoFetch rather than consume the full file.
-          disableStream: true,
-          disableAutoFetch: true,
-          rangeChunkSize: 1 << 20,
-          cMapUrl: "/pdf-assets/cmaps/",
-          cMapPacked: true,
-          standardFontDataUrl: "/pdf-assets/standard_fonts/",
-          wasmUrl: "/pdf-assets/wasm/",
-        });
+        task = pdfjs.getDocument(
+          pdfCanvasDocument({
+            ...paperAttachmentSource(preview.doc.id, preview.item.id),
+            // Request only needed ranges; disabling streaming is necessary for
+            // PDF.js to honor disableAutoFetch rather than consume the full file.
+            disableStream: true,
+            disableAutoFetch: true,
+            rangeChunkSize: 1 << 20,
+          }),
+        );
         const pdfDocument = await task.promise;
         if (disposed) return;
         pdf.current = { viewer, bus };
@@ -170,7 +170,7 @@ function PreviewContent() {
           },
         );
         bus.on("updatefindcontrolstate", ({ state }: { state: number }) => {
-          if (!disposed && state === 1) setMatches("未找到");
+          if (!disposed && state === 1) setMatches(t("未找到"));
         });
         viewer.setDocument(pdfDocument);
         links.setDocument(pdfDocument);
@@ -226,14 +226,14 @@ function PreviewContent() {
       <div
         className="flex flex-wrap items-center gap-1"
         role="toolbar"
-        aria-label="附件预览操作"
+        aria-label={t("附件预览操作")}
       >
         {kind === "pdf" && (
           <>
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label="上一页"
+              aria-label={t("上一页")}
               disabled={page <= 1 || loading}
               onClick={() => {
                 if (pdf.current)
@@ -248,7 +248,7 @@ function PreviewContent() {
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label="下一页"
+              aria-label={t("下一页")}
               disabled={page >= pages || loading}
               onClick={() => {
                 if (pdf.current)
@@ -260,7 +260,7 @@ function PreviewContent() {
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label="缩小附件"
+              aria-label={t("缩小附件")}
               disabled={loading}
               onClick={() => {
                 if (pdf.current)
@@ -275,7 +275,7 @@ function PreviewContent() {
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label="放大附件"
+              aria-label={t("放大附件")}
               disabled={loading}
               onClick={() => {
                 if (pdf.current)
@@ -297,8 +297,8 @@ function PreviewContent() {
               <SearchInput
                 wrapperClassName="min-w-20 max-w-48 flex-1"
                 className="h-7 text-xs"
-                aria-label="搜索附件正文"
-                placeholder="搜索附件"
+                aria-label={t("搜索附件正文")}
+                placeholder={t("搜索附件")}
                 value={query}
                 disabled={loading}
                 onChange={(event) => {
@@ -314,7 +314,7 @@ function PreviewContent() {
                 type="submit"
                 size="icon-xs"
                 variant="ghost"
-                aria-label="查找附件内容"
+                aria-label={t("查找附件内容")}
                 disabled={!query.trim() || loading}
               >
                 <Search />
@@ -333,7 +333,7 @@ function PreviewContent() {
           onClick={() => void download()}
         >
           <Download />
-          {downloading ? "下载中…" : "下载"}
+          {downloading ? t("下载中…") : t("下载", { context: "action" })}
         </Button>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-md border bg-muted/30">
@@ -343,7 +343,7 @@ function PreviewContent() {
             role="status"
           >
             <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
-            正在读取附件…
+            {t("正在读取附件…")}
           </p>
         )}
         {error && (
@@ -362,7 +362,7 @@ function PreviewContent() {
               className="absolute inset-0 h-full w-full object-contain"
               src={image}
               alt={preview.item.title}
-              onError={() => setError("无法预览这张图片，可下载后查看")}
+              onError={() => setError(t("无法预览这张图片，可下载后查看"))}
             />
           )
         )}

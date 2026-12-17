@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { SmartCategory } from "@neoread/core";
+import { sameTag } from "../library";
 import { Button } from "@neoread/ui/components/button";
 import { Input } from "@neoread/ui/components/input";
 import {
@@ -14,6 +15,8 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@neoread/ui/components/toggle-group";
+import { pickedStyle } from "../picked";
+import { t } from "../i18n";
 
 /** Name a smart category and pick the tags its papers must all carry. */
 export function SmartCategoryDialog({
@@ -35,9 +38,7 @@ export function SmartCategoryDialog({
   // Chosen tags no paper carries yet stay listed so they can be removed.
   const choices = [
     ...tags,
-    ...chosen.filter(
-      (tag) => !tags.some((t) => t.toLowerCase() === tag.toLowerCase()),
-    ),
+    ...chosen.filter((tag) => !tags.some((t) => sameTag(t, tag))),
   ];
   const valid = name.trim() && [...name.trim()].length <= 40 && chosen.length;
   return (
@@ -45,10 +46,10 @@ export function SmartCategoryDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {isNew ? "新建智能标签分类" : "编辑智能标签分类"}
+            {isNew ? t("新建智能标签分类") : t("编辑智能标签分类")}
           </DialogTitle>
           <DialogDescription>
-            自动收录同时带有所选全部标签的论文
+            {t("自动收录同时带有所选全部标签的论文")}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -64,19 +65,19 @@ export function SmartCategoryDialog({
           <Input
             autoFocus
             maxLength={40}
-            aria-label="分类名"
-            placeholder="分类名"
+            aria-label={t("分类名")}
+            placeholder={t("分类名")}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
           {choices.length > 0 ? (
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground">
-                请选择需要的标签组合
+                {t("请选择需要的标签组合")}
               </p>
               <ToggleGroup
                 multiple
-                aria-label="所需标签"
+                aria-label={t("所需标签")}
                 size="sm"
                 variant="outline"
                 className="flex-wrap justify-start"
@@ -86,8 +87,8 @@ export function SmartCategoryDialog({
                 {choices.map((tag) => (
                   <ToggleGroupItem
                     key={tag}
-                    value={tag}
-                    className="px-2 text-xs aria-pressed:border-emerald-300 aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900 dark:aria-pressed:border-emerald-500/40 dark:aria-pressed:bg-emerald-500/20 dark:aria-pressed:text-emerald-200"
+                    value={chosen.find((item) => sameTag(item, tag)) ?? tag}
+                    className={`px-2 text-xs ${pickedStyle}`}
                   >
                     #{tag}
                   </ToggleGroupItem>
@@ -96,16 +97,13 @@ export function SmartCategoryDialog({
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
-              请先给论文加上一个标签吧！
+              {t("请先给论文加上一个标签吧！")}
             </p>
           )}
         </form>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            取消
-          </Button>
+        <DialogFooter variant="action">
           <Button type="submit" form="smart-category" disabled={!valid}>
-            {isNew ? "创建" : "保存"}
+            {isNew ? t("创建") : t("保存")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,14 +1,47 @@
-import type { ReactNode } from "react";
-import { Expand, Sparkles } from "lucide-react";
+import { t } from "./i18n";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { Expand, MessageSquarePlus, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
-import type { PDFBlockAction } from "@neoread/core";
+import type { PDFBlockAction, SelectionAnchor } from "@neoread/core";
 import { CopyButton } from "./CopyButton";
 /**
  * After the pointer leaves a block, its toolbar stays clickable this long, so
  * the pointer can cross a gap to reach it. Reaching the toolbar or the block
- * again keeps it; another block takes over at once.
+ * again keeps it; another block takes over at once, unless the pointer is
+ * still heading for the toolbar (`ToolbarAim`).
  */
 export const blockActionsHold = 320;
+let actionAnchor: SelectionAnchor | undefined;
+/**
+ * The button of the block action being handled. Actions pass through several
+ * reader layers without event objects; the note editor opens beside it.
+ */
+export function takeBlockActionAnchor() {
+  const anchor = actionAnchor;
+  actionAnchor = undefined;
+  return anchor;
+}
+/**
+ * Whether an image block carries a note, as the active reader's annotations
+ * say; its toolbar then offers to delete that note.
+ */
+let notedFigure: (block: object) => boolean = () => false;
+const notedListeners = new Set<() => void>();
+export function setNotedFigure(lookup: (block: object) => boolean) {
+  notedFigure = lookup;
+  notedListeners.forEach((listener) => listener());
+  return () => {
+    if (notedFigure !== lookup) return;
+    notedFigure = () => false;
+    notedListeners.forEach((listener) => listener());
+  };
+}
+const subscribeNoted = (listener: () => void) => {
+  notedListeners.add(listener);
+  return () => {
+    notedListeners.delete(listener);
+  };
+};
 /** A block-specific icon action shown before the shared ones. */
 export type BlockTool = {
   action: string;
@@ -29,6 +62,9 @@ export function BlockActions<Block extends { image?: string }>({
   /** Preview, copy and ask-AI; off where only the block's tools apply. */
   shared?: boolean;
 }) {
+  const noted = useSyncExternalStore(subscribeNoted, () =>
+    block.image ? notedFigure(block) : false,
+  );
   const action = (name: PDFBlockAction, label: string, icon: ReactNode) => (
     <Button
       data-block-action={name}
@@ -38,7 +74,14 @@ export function BlockActions<Block extends { image?: string }>({
       title={label}
       onClick={(event) => {
         event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        actionAnchor = {
+          x: rect.left + rect.width / 2,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
         onAction(block, name);
+        actionAnchor = undefined;
       }}
     >
       {icon}
@@ -62,12 +105,18 @@ export function BlockActions<Block extends { image?: string }>({
           {tool.icon}
         </Button>
       ))}
-      {shared && block.image && action("preview", "放大查看原图", <Expand />)}
+      {shared &&
+        block.image &&
+        action("note", t("批注此图"), <MessageSquarePlus />)}
+      {shared && noted && action("removeNote", t("删除批注"), <Trash2 />)}
+      {shared &&
+        block.image &&
+        action("preview", t("放大查看原图"), <Expand />)}
       {shared && (
         <CopyButton
           data-block-action="copy"
           variant="secondary"
-          label={block.image ? "复制图片" : "复制此段"}
+          label={block.image ? t("复制图片") : t("复制此段")}
           onCopy={(event) => {
             event.stopPropagation();
             // The host copies asynchronously and reports failures itself.
@@ -79,7 +128,7 @@ export function BlockActions<Block extends { image?: string }>({
       {shared &&
         action(
           "explain",
-          block.image ? "AI 解释此图" : "询问 AI 此段",
+          block.image ? t("AI 解释此图") : t("询问 AI 此段"),
           <Sparkles />,
         )}
     </div>

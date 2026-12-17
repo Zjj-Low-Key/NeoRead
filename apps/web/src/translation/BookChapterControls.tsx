@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Languages, Pause, RotateCcw } from "lucide-react";
+import { Languages, Pause, RotateCcw } from "lucide-react";
 import type { Processing } from "@neoread/core";
 import { api, type ChapterTranslationStatus } from "@neoread/api";
 import { Button } from "@neoread/ui/components/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@neoread/ui/components/tooltip";
 import { toast } from "sonner";
 import { chapterPhase } from "./chapterTranslation";
 import {
@@ -18,8 +13,8 @@ import {
   AlertDialogTitle,
   AlertDialogDescription,
   AlertDialogFooter,
-  AlertDialogCancel,
 } from "@neoread/ui/components/alert-dialog";
+import { t } from "../i18n";
 
 /**
  * Book translation controls bound to the reader's current chapter: translate,
@@ -30,7 +25,6 @@ export function BookChapterControls({
   processing,
   status,
   stale = false,
-  title,
   onRequest,
   onChange,
 }: {
@@ -40,8 +34,6 @@ export function BookChapterControls({
   status?: ChapterTranslationStatus;
   /** The counts belong to an earlier anchor and are being refetched. */
   stale?: boolean;
-  /** Chapter name for the completion tooltip, overriding the server title. */
-  title?: string;
   /** Queues unfinished paragraphs, or explicitly retranslates the chapter. */
   onRequest: (retranslate?: boolean) => Promise<void>;
   /** Called after an action so the chapter counts are refetched. */
@@ -84,26 +76,8 @@ export function BookChapterControls({
     }
   };
   if (phase === "complete") {
-    const name = title || status?.title;
-    const label = name ? `翻译完成：${name}` : "翻译完成";
     return (
       <div className="assistance-controls">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={label}
-                aria-disabled
-                className="cursor-default"
-              />
-            }
-          >
-            <Check aria-hidden="true" />
-          </TooltipTrigger>
-          <TooltipContent>{label}</TooltipContent>
-        </Tooltip>
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
           <AlertDialogTrigger
             render={
@@ -111,22 +85,21 @@ export function BookChapterControls({
                 variant="ghost"
                 size="icon-sm"
                 disabled={busy || stale}
-                title="重新翻译本章"
-                aria-label="重新翻译本章"
+                title={t("重新翻译本章")}
+                aria-label={t("重新翻译本章")}
               />
             }
           >
             <RotateCcw aria-hidden="true" />
           </AlertDialogTrigger>
-          <AlertDialogContent>
+          <AlertDialogContent showCloseButton={!busy}>
             <AlertDialogHeader>
-              <AlertDialogTitle>重新翻译本章？</AlertDialogTitle>
+              <AlertDialogTitle>{t("重新翻译本章？")}</AlertDialogTitle>
               <AlertDialogDescription>
-                将使用当前翻译模型和已保存的翻译提示词重新翻译本章。旧译文会在新结果完成后逐段替换。
+                {t("会用当前模型重新翻译本章，完成前旧译文照常显示。")}
               </AlertDialogDescription>
             </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+            <AlertDialogFooter variant="action">
               <Button
                 disabled={busy || stale}
                 onClick={() =>
@@ -136,7 +109,7 @@ export function BookChapterControls({
                   })
                 }
               >
-                {busy ? "正在开始…" : "开始重新翻译"}
+                {busy ? t("正在开始…") : t("开始重新翻译")}
               </Button>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -155,7 +128,7 @@ export function BookChapterControls({
         variant="ghost"
         size="sm"
         disabled={busy || stale || !phase}
-        title={working ? undefined : "翻译当前完整章节，复用已完成译文"}
+        title={working ? undefined : t("翻译本章未译内容")}
         onClick={() =>
           void act(
             working ? () => api.setAssistance(documentId, "pause") : onRequest,
@@ -163,7 +136,11 @@ export function BookChapterControls({
         }
       >
         {working ? <Pause /> : <Languages />}
-        {working ? "暂停翻译" : action === "paused" ? "继续翻译" : "翻译本章"}
+        {working
+          ? t("暂停翻译")
+          : action === "paused"
+            ? t("继续翻译")
+            : t("翻译本章")}
       </Button>
     </div>
   );

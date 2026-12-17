@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { ReaderSelection } from "@neoread/core";
 import { api } from "@neoread/api";
 import { Popover, PopoverContent } from "@neoread/ui/components/popover";
+import { t } from "./i18n";
+import { translationDetail } from "./translation/failure";
 
 export function SelectionTranslation({
   selection,
@@ -27,7 +29,8 @@ export function SelectionTranslation({
         if (!controller.signal.aborted)
           setResult({
             selection,
-            error: error instanceof Error ? error.message : "翻译失败，请重试",
+            error:
+              error instanceof Error ? error.message : t("翻译失败，请重试"),
           });
       },
     );
@@ -74,7 +77,7 @@ export function SelectionTranslation({
           align="start"
           sideOffset={12}
           finalFocus={false}
-          aria-label="翻译"
+          aria-label={t("翻译")}
           data-selection-translation=""
           className="max-h-[min(24rem,70vh)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto"
         >
@@ -83,7 +86,9 @@ export function SelectionTranslation({
             aria-live="polite"
             className="whitespace-pre-wrap break-words text-sm leading-relaxed"
           >
-            {current?.error || current?.text || "正在翻译…"}
+            {translationDetail(current?.error) ||
+              current?.text ||
+              t("正在翻译…")}
           </div>
         </PopoverContent>
       )}

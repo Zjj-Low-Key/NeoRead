@@ -54,6 +54,7 @@ interface Window {
     }>;
     cancelEndNoteSearch?: (id: string) => Promise<void>;
     chooseEndNoteLibrary?: (directory?: boolean) => Promise<string | null>;
+    chooseChatWorkDirectory?: () => Promise<string | null>;
     chooseZoteroDirectory?: () => Promise<string | null>;
     importFiles: (
       library: "books" | "papers",
@@ -66,6 +67,14 @@ interface Window {
     ) => Promise<string[]>;
     showDocumentFile: (id: string, type: "pdf" | "epub") => Promise<void>;
     openDocumentFile: (id: string, type: "pdf" | "epub") => Promise<void>;
+    chatFileHasPath?: (file: File) => boolean;
+    rememberChatFile?: (ids: string[], file: File) => Promise<void>;
+    chatFilesKnown?: (ids: string[]) => Promise<boolean[]>;
+    openChatFile?: (id: string) => Promise<void>;
+    openPaperAttachment?: (
+      documentId: string,
+      attachmentId: string,
+    ) => Promise<"opened" | "unsupported">;
     openExternal: (url: string) => Promise<void>;
     focusWindow?: () => Promise<void>;
     setCitationVisible?: (visible: boolean) => Promise<void>;

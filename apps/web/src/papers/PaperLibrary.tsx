@@ -26,25 +26,20 @@ import {
   LayoutGrid,
   Table2,
   Network,
-  FileDown,
-  FolderMinus,
-  FolderPlus,
   Loader2,
   Languages,
   Merge,
   MoreHorizontal,
-  Tag,
-  PanelLeft,
   Search,
   Star,
   StickyNote,
   Highlighter,
   CircleHelp,
-  Quote,
   RefreshCw,
   Trash2,
 } from "lucide-react";
 import { api } from "@neoread/api";
+import { DocumentBatchBar } from "../DocumentBatchBar";
 import type {
   Document,
   JournalRankConfig,
@@ -78,31 +73,25 @@ import {
 } from "@neoread/ui/components/context-menu";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@neoread/ui/components/dropdown-menu";
 import { useReaderStore } from "../store";
 import { TrashView } from "../TrashView";
 import { BookCoverImage } from "../book-cover";
 import { CoverProcessing } from "../ProcessingStatus";
+import { useDocumentLanguageState } from "../translation/useDocumentLanguage";
 import { useCardZoom } from "../useCardZoom";
 import { trashWithUndo } from "../library-actions";
 import { displayTitleTranslation } from "../library";
 import { toast } from "sonner";
 import {
-  addToCategory,
   createCategory,
   importReference,
   looksLikeReference,
-  addTag,
-  removeFromCategory,
+  addTags,
   savePaperPreferences,
-  toggleTagFor,
   toggleCategoryFor,
-  setStarred,
 } from "./actions";
 import {
   authorsShort,
@@ -115,18 +104,17 @@ import {
 } from "./format";
 import { PaperByline, PaperVenue } from "./PaperVenue";
 import {
-  categoryTree,
   columnLabels,
   columnSort,
   defaultColumnWidths,
   descendingSorts,
   duplicateGroups,
   filterPapers,
-  flattenCategories,
   hasTag,
   pairKey,
   paperCategories,
   paperTags,
+  tagKey,
   saveSmartCategory,
   paperColors,
   sortLabels,
@@ -144,7 +132,7 @@ import { CitationDialog } from "./CitationDialog";
 import { MergeDialog } from "./MergeDialog";
 import { SmartCategoryDialog } from "./SmartCategoryDialog";
 import { copyCitations, exportCitations } from "./CitationMenu";
-import { PAPER_DRAG_TYPE } from "./PaperSidebar";
+import { DOCUMENT_DRAG_TYPE } from "../LibrarySidebar";
 import { JournalRankBadges } from "./JournalRankBadges";
 import {
   dragHorizontally,
@@ -162,7 +150,10 @@ import {
   uploadAttachments,
 } from "./attachments";
 import { LibraryBatchButton } from "../LibraryBatchButton";
+import { LibraryWorkbenchButton } from "../LibraryWorkbenchButton";
 import { SearchInput } from "../SearchInput";
+import { locale, t } from "../i18n";
+import { useScrollMemoryOn } from "../panel-memory";
 const AttachmentPreview = lazy(() => import("./AttachmentPreview"));
 const PaperGraph = lazy(() => import("./PaperGraph"));
 
@@ -174,8 +165,6 @@ export interface PaperLibraryProps {
   openDocument: (doc: Document) => void;
   openDocuments?: (docs: Document[]) => void;
   moveToBooks: (doc: Document) => void;
-  navOpen: boolean;
-  onToggleNav: () => void;
   onSettings?: () => void;
 }
 
@@ -190,8 +179,6 @@ export function PaperLibrary({
   openDocument,
   openDocuments,
   moveToBooks,
-  navOpen,
-  onToggleNav,
   onSettings,
 }: PaperLibraryProps) {
   const prefs = useReaderStore((s) => s.libraryPreferences.papers) || {};
@@ -283,6 +270,7 @@ export function PaperLibrary({
   );
   const cardScale = prefs.cardScale || 1;
   const [listPane, setListPane] = useState<HTMLElement | null>(null);
+  useScrollMemoryOn(listPane, `library:papers:${view}:${layout}`);
   useCardZoom(
     listPane,
     !table && !graph && view !== "duplicates" && view !== "trash",
@@ -311,14 +299,15 @@ export function PaperLibrary({
   const smart = prefs.smartCategories || [];
   const title =
     view === "trash"
-      ? "回收站"
+      ? t("回收站")
       : view.startsWith("tag:")
         ? `#${view.slice(4)}`
         : view.startsWith("smart:")
-          ? smart.find((s) => `smart:${s.id}` === view)?.name || "智能标签分类"
+          ? smart.find((s) => `smart:${s.id}` === view)?.name ||
+            t("智能标签分类")
           : category.replaceAll("/", " / ") ||
             viewLabels[view as BuiltinView] ||
-            "全部论文";
+            t("全部论文");
   useEffect(() => {
     // Pasting an arXiv ID, DOI or link anywhere outside a field imports it.
     const paste = (e: ClipboardEvent) => {
@@ -332,13 +321,13 @@ export function PaperLibrary({
       const text = e.clipboardData?.getData("text/plain")?.trim() || "";
       if (!looksLikeReference(text)) return;
       e.preventDefault();
-      const id = toast.loading("正在查找并下载论文…");
+      const id = toast.loading(t("正在查找并下载论文…"));
       void importReference(text)
         .then((doc) =>
           toast.success(
             doc.library === "papers"
-              ? `已导入《${doc.title}》`
-              : "这篇论文已在图书库中，可在那里移动",
+              ? t("已导入《{{title}}》", { title: doc.title })
+              : t("这篇论文已在图书库中，可在那里移动"),
             { id },
           ),
         )
@@ -375,8 +364,13 @@ export function PaperLibrary({
   }, []);
   useEffect(() => {
     // A paper that left the library (trash, move) cannot stay selected.
-    if (selectedId && !selected) ui.select(null);
-  }, [selectedId, selected, ui]);
+    if (
+      selectedId &&
+      !selected &&
+      !(view === "trash" && trash.some((doc) => doc.id === selectedId))
+    )
+      ui.select(null);
+  }, [selectedId, selected, view, trash, ui]);
   const mainRef = useRef<HTMLElement>(null);
   const [libraryBody, setLibraryBody] = useState<HTMLDivElement | null>(null);
   const clickIntent = useClickIntent(selectedId);
@@ -670,7 +664,7 @@ export function PaperLibrary({
   };
   const emptyState = (
     <div className="empty-state">
-      <h2>{documents.length ? "没有符合条件的论文" : "暂无论文"}</h2>
+      <h2>{documents.length ? t("没有符合条件的论文") : t("暂无论文")}</h2>
       {documents.length > 0 &&
         (query || view !== "all" || tagFilter.tags.length > 0) && (
           <Button
@@ -681,7 +675,7 @@ export function PaperLibrary({
               ui.setTagFilter({ ...tagFilter, tags: [] });
             }}
           >
-            显示全部论文
+            {t("显示全部论文")}
           </Button>
         )}
     </div>
@@ -737,9 +731,7 @@ export function PaperLibrary({
         onFilterTag={(tag) =>
           ui.setTagFilter({
             match: "all",
-            tags: tagFilter.tags.some(
-              (item) => item.toLowerCase() === tag.toLowerCase(),
-            )
+            tags: tagFilter.tags.some((item) => tagKey(item) === tagKey(tag))
               ? tagFilter.tags
               : [...tagFilter.tags, tag],
           })
@@ -776,30 +768,23 @@ export function PaperLibrary({
     <main className="library-main paper-library" ref={mainRef}>
       <header className="library-topbar">
         <div className="flex min-w-0 items-center gap-3">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="切换侧栏"
-            aria-expanded={navOpen}
-            onClick={onToggleNav}
-          >
-            <PanelLeft />
-          </Button>
           <h1 className="library-title truncate">{title}</h1>
           {view !== "trash" && tagFilter.tags.length > 0 && (
             <div
               className="paper-tag-summary"
               role="region"
-              aria-label="当前标签条件"
+              aria-label={t("当前标签条件")}
             >
-              <span>{tagFilter.match === "all" ? "全部 AND" : "任一 OR"}</span>
+              <span>
+                {tagFilter.match === "all" ? t("全部 AND") : t("任一 OR")}
+              </span>
               {tagFilter.tags.map((tag) => (
                 <Button
-                  key={tag.toLowerCase()}
+                  key={tagKey(tag)}
                   variant="secondary"
                   size="xs"
                   title={tag}
-                  aria-label={`取消标签筛选 ${tag}`}
+                  aria-label={t("取消标签筛选 {{tag}}", { tag })}
                   onClick={() =>
                     ui.setTagFilter({
                       ...tagFilter,
@@ -811,12 +796,14 @@ export function PaperLibrary({
                   <X className="size-3" />
                 </Button>
               ))}
-              <span className="tabular-nums">{visible.length} 篇</span>
+              <span className="tabular-nums">
+                {t("{{count}} 篇", { count: visible.length })}
+              </span>
               <Button
                 variant="destructive-ghost"
                 size="icon-xs"
-                aria-label="清除当前标签条件"
-                title="清除当前标签条件"
+                aria-label={t("清除当前标签条件")}
+                title={t("清除当前标签条件")}
                 onClick={() => ui.setTagFilter({ ...tagFilter, tags: [] })}
               >
                 <Trash2 />
@@ -834,9 +821,11 @@ export function PaperLibrary({
             <div className="search-field paper-search">
               <Search className="size-4" />
               <SearchInput
-                aria-label="搜索论文"
-                placeholder="标题、作者、出处、DOI、摘要、标签…"
-                title="空格分隔的词需全部命中，不支持 AND/OR 表达式；标签组合可点击表格标签列筛选"
+                aria-label={t("搜索论文")}
+                placeholder={t("标题、作者、出处、DOI、摘要、标签…")}
+                title={t(
+                  "空格分隔的词需全部命中，不支持 AND/OR 表达式；标签组合可点击表格标签列筛选",
+                )}
                 value={query}
                 onChange={(e) => ui.setQuery(e.target.value)}
                 onClear={() => ui.setQuery("")}
@@ -855,7 +844,7 @@ export function PaperLibrary({
                     }));
                 }}
               >
-                <SelectTrigger size="sm" aria-label="排序">
+                <SelectTrigger size="sm" aria-label={t("排序")}>
                   <SelectValue>{sortLabels[sort]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -878,24 +867,45 @@ export function PaperLibrary({
                 }));
               }}
             >
-              <TabsList aria-label="显示方式">
-                <TabsTrigger value="table" aria-label="表格" title="表格">
+              <TabsList aria-label={t("显示方式")}>
+                <TabsTrigger
+                  value="table"
+                  aria-label={t("表格")}
+                  title={t("表格")}
+                >
                   <Table2 />
                 </TabsTrigger>
-                <TabsTrigger value="card" aria-label="卡片" title="卡片">
+                <TabsTrigger
+                  value="card"
+                  aria-label={t("卡片")}
+                  title={t("卡片")}
+                >
                   <LayoutGrid />
                 </TabsTrigger>
-                <TabsTrigger value="graph" aria-label="图谱" title="图谱">
+                <TabsTrigger
+                  value="graph"
+                  aria-label={t("图谱")}
+                  title={t("图谱")}
+                >
                   <Network />
                 </TabsTrigger>
               </TabsList>
             </Tabs>
+            {!graph && (
+              <LibraryBatchButton
+                active={picking}
+                disabled={!visible.length && !picking}
+                onToggle={() =>
+                  picking ? ui.stopPicking() : ui.startPicking()
+                }
+              />
+            )}
           </div>
         )}
       </header>
       {view === "trash" ? (
         <div className="library-content">
-          <TrashView documents={trash} />
+          <TrashView documents={trash} focusedId={selectedId} />
         </div>
       ) : (
         <div className="paper-library-body" ref={setLibraryBody}>
@@ -903,7 +913,7 @@ export function PaperLibrary({
             className="paper-list-pane"
             ref={setListPane}
             style={{ "--card-scale": cardScale } as React.CSSProperties}
-            aria-label={graph ? "论文图谱" : "论文列表"}
+            aria-label={graph ? t("论文图谱") : t("论文列表")}
             onKeyDown={onListKey}
           >
             {loading ? (
@@ -912,7 +922,9 @@ export function PaperLibrary({
               </div>
             ) : graph ? (
               <Suspense
-                fallback={<div className="empty-state">正在加载图谱…</div>}
+                fallback={
+                  <div className="empty-state">{t("正在加载图谱…")}</div>
+                }
               >
                 <PaperGraph
                   documents={visible}
@@ -934,10 +946,14 @@ export function PaperLibrary({
                     <section
                       key={group[0].id}
                       className="paper-duplicate-group"
-                      aria-label={`${group.length} 个版本`}
+                      aria-label={t("{{count}} 个版本", {
+                        count: group.length,
+                      })}
                     >
                       <header className="paper-duplicate-head">
-                        <span>{group.length} 个版本</span>
+                        <span>
+                          {t("{{count}} 个版本", { count: group.length })}
+                        </span>
                         <Button
                           size="xs"
                           variant="ghost"
@@ -957,7 +973,7 @@ export function PaperLibrary({
                             }))
                           }
                         >
-                          不是重复
+                          {t("不是重复")}
                         </Button>
                         <Button
                           size="xs"
@@ -966,7 +982,7 @@ export function PaperLibrary({
                           onClick={() => setMerging(group)}
                         >
                           <Merge />
-                          合并…
+                          {t("合并…")}
                         </Button>
                       </header>
                       <div role="list">
@@ -978,7 +994,7 @@ export function PaperLibrary({
               ) : table ? (
                 <div className="paper-list paper-table" ref={listRef}>
                   <Table {...columnControls.target()} style={{ width: "100%" }}>
-                    <caption className="sr-only">论文库</caption>
+                    <caption className="sr-only">{t("论文库")}</caption>
                     <TableHeader>
                       <TableRow>
                         {picking && <TableHead className="w-8" />}
@@ -1009,6 +1025,24 @@ export function PaperLibrary({
                                   <PaperTagFilterButton
                                     documents={documents}
                                     jobs={jobs}
+                                    trash={trash}
+                                    onLocate={(doc, trashed) => {
+                                      ui.stopPicking();
+                                      useAttachments.setState({
+                                        selected: null,
+                                      });
+                                      if (trashed) ui.setView("trash");
+                                      else if (!visibleIds.includes(doc.id)) {
+                                        ui.setView("all");
+                                        ui.setQuery("");
+                                        ui.setTagFilter({
+                                          ...tagFilter,
+                                          tags: [],
+                                        });
+                                      }
+                                      ui.select(doc.id);
+                                      if (!trashed) focusRow(doc.id);
+                                    }}
                                     trigger={columnControls.handle(c)}
                                   />
                                 ) : (
@@ -1017,7 +1051,7 @@ export function PaperLibrary({
                                     <>
                                       <span className="shrink-0 whitespace-nowrap">
                                         {c === "title"
-                                          ? "标题"
+                                          ? t("标题")
                                           : columnLabels[c]}
                                       </span>
                                       {sortKey && (
@@ -1036,7 +1070,10 @@ export function PaperLibrary({
                               <span
                                 role="separator"
                                 aria-orientation="vertical"
-                                aria-label={`调整${c === "title" ? "标题" : columnLabels[c]}列宽度`}
+                                aria-label={t("调整{{column}}列宽度", {
+                                  column:
+                                    c === "title" ? t("标题") : columnLabels[c],
+                                })}
                                 tabIndex={0}
                                 className="paper-column-resizer"
                                 onPointerDown={(e) =>
@@ -1091,191 +1128,47 @@ export function PaperLibrary({
               emptyState
             )}
           </section>
-          {!graph && (
-            <LibraryBatchButton
-              active={picking}
-              disabled={!visible.length && !picking}
-              onToggle={() => (picking ? ui.stopPicking() : ui.startPicking())}
-            />
-          )}
           {picking && (
-            <div
+            <DocumentBatchBar
               className="paper-batch-bar"
-              role="toolbar"
-              aria-label="批量操作"
-            >
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={allPicked}
-                  indeterminate={picked.size > 0 && !allPicked}
-                  onCheckedChange={() =>
-                    allPicked
-                      ? ui.setPicked(
-                          [...picked].filter((id) => !visibleIds.includes(id)),
-                        )
-                      : ui.setPicked([...picked, ...visibleIds])
-                  }
-                />
-                全选
-              </label>
-              <span className="text-sm text-muted-foreground" role="status">
-                已选 {picked.size} 篇
-              </span>
-              <div className="ml-auto flex items-center gap-1">
-                {openDocuments && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!pickedDocs.length}
-                    onClick={() => {
-                      openDocuments(pickedDocs);
-                      ui.stopPicking();
-                    }}
-                  >
-                    在标签页中打开
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={!pickedDocs.length}
-                  onClick={() =>
-                    setExportDocuments(
-                      [...picked].flatMap((id) => {
-                        const doc = pickedById.get(id);
-                        return doc ? [doc] : [];
-                      }),
+              docs={pickedDocs}
+              allChecked={allPicked}
+              onToggleAll={() =>
+                allPicked
+                  ? ui.setPicked(
+                      [...picked].filter((id) => !visibleIds.includes(id)),
                     )
-                  }
-                >
-                  <FileDown />
-                  导出
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={!pickedDocs.length}
-                      />
-                    }
-                  >
-                    <FolderPlus />
-                    分类
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="max-h-80 w-48">
-                    {flattenCategories(categoryTree(categories)).map((node) => (
-                      <DropdownMenuItem
-                        key={node.name}
-                        onClick={() =>
-                          void addToCategory(pickedDocs, node.name)
-                        }
-                      >
-                        <span
-                          className="truncate"
-                          style={{ paddingLeft: node.depth * 12 }}
-                        >
-                          {node.label}
-                        </span>
-                      </DropdownMenuItem>
-                    ))}
-                    {categories.length > 0 && <DropdownMenuSeparator />}
-                    <DropdownMenuItem
-                      onClick={() => actions.newCategory(pickedDocs)}
-                    >
-                      <FolderPlus />
-                      新建分类并放入…
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                {category && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!pickedDocs.length}
-                    onClick={() =>
-                      void removeFromCategory(pickedDocs, category)
-                    }
-                  >
-                    <FolderMinus />
-                    移出当前分类
-                  </Button>
-                )}
-                <Button
-                  size="icon-sm"
-                  aria-label="星标"
-                  title="星标"
-                  variant="ghost"
-                  disabled={!pickedDocs.length}
-                  onClick={() =>
-                    void setStarred(
-                      pickedDocs,
-                      !pickedDocs.every((d) => d.favorite),
-                    )
-                  }
-                >
-                  <Star />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  aria-label="导出引用"
-                  title="导出引用"
-                  variant="ghost"
-                  disabled={!pickedDocs.length}
-                  onClick={() =>
-                    exportCitations(pickedDocs, `${pickedDocs.length} 篇论文`)
-                  }
-                >
-                  <Quote />
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        size="icon-sm"
-                        aria-label="标签"
-                        title="标签"
-                        variant="ghost"
-                        disabled={!pickedDocs.length}
-                      />
-                    }
-                  >
-                    <Tag />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="max-h-80 w-48">
-                    {tags.map((tag) => (
-                      <DropdownMenuCheckboxItem
-                        key={tag}
-                        checked={pickedDocs.every((d) => hasTag(d, tag))}
-                        onCheckedChange={() =>
-                          void toggleTagFor(pickedDocs, tag)
-                        }
-                      >
-                        <span className="truncate">#{tag}</span>
-                      </DropdownMenuCheckboxItem>
-                    ))}
-                    {tags.length > 0 && <DropdownMenuSeparator />}
-                    <DropdownMenuItem
-                      onClick={() => actions.newTag(pickedDocs)}
-                    >
-                      <Tag />
-                      新标签…
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button
-                  size="icon-sm"
-                  aria-label="移到回收站"
-                  title="移到回收站"
-                  variant="destructive-ghost"
-                  disabled={!pickedDocs.length}
-                  onClick={() => void trashPapers(pickedDocs, true)}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            </div>
+                  : ui.setPicked([...picked, ...visibleIds])
+              }
+              countLabel={t("已选 {{count}} 篇", { count: picked.size })}
+              categories={categories}
+              tags={tags}
+              category={category}
+              onOpen={
+                openDocuments &&
+                ((docs) => {
+                  openDocuments(docs);
+                  ui.stopPicking();
+                })
+              }
+              onExport={() =>
+                setExportDocuments(
+                  [...picked].flatMap((id) => {
+                    const doc = pickedById.get(id);
+                    return doc ? [doc] : [];
+                  }),
+                )
+              }
+              onExportCitations={(docs) =>
+                exportCitations(
+                  docs,
+                  t("{{count}} 篇论文", { count: docs.length }),
+                )
+              }
+              onNewCategory={actions.newCategory}
+              onNewTag={actions.newTag}
+              onTrash={(docs) => void trashPapers(docs, true)}
+            />
           )}
           <DetailSheet
             open={
@@ -1286,7 +1179,7 @@ export function PaperLibrary({
               else ui.select(null);
             }}
             container={libraryBody}
-            label="论文详情"
+            label={t("论文详情")}
             width={prefs.detailWidth}
             saveWidth={saveDetailWidth}
           >
@@ -1345,18 +1238,12 @@ export function PaperLibrary({
             ),
           )}
           onClose={() => setTagging(null)}
-          onSave={async (name) => {
-            const typed = name.trim();
-            const cleaned = typed.replace(/^#/, "").trim();
-            const tag = tags.find((item) => item.toLowerCase() === typed.toLowerCase())
-              ?? tags.find((item) => item.toLowerCase() === cleaned.toLowerCase())
-              ?? cleaned;
-            if (!tag || [...tag].length > 40) {
-              toast.error("标签须为 1–40 个字符");
-              return false;
-            }
-            const targets = documents.filter((d) => tagging.includes(d.id) && !hasTag(d, tag));
-            return (await addTag(targets, tag)) === targets.length;
+          onSave={async (names) => {
+            await addTags(
+              documents.filter((d) => tagging.includes(d.id)),
+              names,
+            );
+            return true;
           }}
         />
       )}
@@ -1380,8 +1267,9 @@ export function PaperLibrary({
           count={naming.length}
           parent={ui.namingParent}
           onClose={() => ui.setNaming(null)}
-          onSave={(name) =>
+          onSave={([name]) =>
             createCategory(
+              "papers",
               name,
               documents.filter((d) => naming.includes(d.id)),
               ui.namingParent,
@@ -1394,7 +1282,7 @@ export function PaperLibrary({
         type="file"
         multiple
         ref={attachmentPicker}
-        aria-label="为论文选择附件"
+        aria-label={t("为论文选择附件")}
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files || []);
           event.currentTarget.value = "";
@@ -1406,7 +1294,7 @@ export function PaperLibrary({
         <Suspense
           fallback={
             <span role="status" className="sr-only">
-              正在打开附件预览…
+              {t("正在打开附件预览…")}
             </span>
           }
         >
@@ -1417,37 +1305,66 @@ export function PaperLibrary({
   );
 }
 
-function PaperProcessing({ job }: { job?: Processing }) {
+// A paper already in the reader's first language offers no translate action.
+// It appears only once the server confirms a different or unknown language.
+function ManualTranslationButton({
+  doc,
+  job,
+  disabled,
+  onStart,
+}: {
+  doc: Document;
+  job: Processing;
+  disabled: boolean;
+  onStart: () => void;
+}) {
+  const sameLanguage = useDocumentLanguageState(doc, job);
+  if (sameLanguage !== false) return null;
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      data-row-action
+      disabled={disabled}
+      onClick={(event) => {
+        event.stopPropagation();
+        onStart();
+      }}
+    >
+      <Languages className="size-3" />
+      {t("翻译", { context: "action" })}
+    </Button>
+  );
+}
+
+function PaperProcessing({ doc, job }: { doc: Document; job?: Processing }) {
   const [retrying, setRetrying] = useState(false);
   const retryLock = useRef(false);
   useEffect(() => {
     retryLock.current = false;
     setRetrying(false);
   }, [job?.updatedAt]);
-  if (job?.manualTranslation && !job.enabled && job.phase !== "learning") {
+  // Never rejects: a failure unlocks the button and shows a toast.
+  const startTranslation = async (documentId: string) => {
+    if (retryLock.current) return;
+    retryLock.current = true;
+    setRetrying(true);
+    try {
+      await api.setAssistance(documentId, "start");
+    } catch (error) {
+      retryLock.current = false;
+      setRetrying(false);
+      toast.error((error as Error).message);
+    }
+  };
+  if (job?.manualTranslation && !job.enabled && job.phase === "translating") {
     return (
-      <Button
-        size="xs"
-        variant="ghost"
-        data-row-action
+      <ManualTranslationButton
+        doc={doc}
+        job={job}
         disabled={retrying}
-        onClick={async (event) => {
-          event.stopPropagation();
-          if (retryLock.current) return;
-          retryLock.current = true;
-          setRetrying(true);
-          try {
-            await api.setAssistance(job.documentId, "start");
-          } catch (error) {
-            retryLock.current = false;
-            setRetrying(false);
-            toast.error((error as Error).message);
-          }
-        }}
-      >
-        <Languages className="size-3" />
-        翻译
-      </Button>
+        onStart={() => void startTranslation(job.documentId)}
+      />
     );
   }
   if (
@@ -1458,19 +1375,26 @@ function PaperProcessing({ job }: { job?: Processing }) {
     job.status === "complete"
   )
     return null;
-  const parsing = job.phase === "learning";
-  const status = parsing ? job.status : (job.translating?.status ?? job.status);
-  const name = parsing ? "解析" : "翻译";
+  const parsing = job.phase === "learning" || !!job.reparsing;
+  const status = job.reparsing
+    ? (job.translating?.status ?? job.status)
+    : parsing
+      ? job.status
+      : (job.translating?.status ?? job.status);
   const label =
     status === "queued"
-      ? `等待${name}`
+      ? parsing
+        ? t("等待解析")
+        : t("等待翻译")
       : status === "waiting"
-        ? "等待 AI 配置"
+        ? t("等待 AI 配置")
         : status === "failed"
           ? parsing
-            ? "解析失败"
-            : "翻译中断"
-          : `${name}中`;
+            ? t("解析失败")
+            : t("翻译中断")
+          : parsing
+            ? t("解析中")
+            : t("翻译中");
   const done = parsing ? job.pagesDone : job.translationsDone;
   const total = parsing ? job.pagesTotal : job.translationsTotal;
   const value =
@@ -1492,7 +1416,7 @@ function PaperProcessing({ job }: { job?: Processing }) {
     <span className="paper-title-processing" role="status">
       <span>{label}</span>
       <Progress
-        aria-label={`${name}进度`}
+        aria-label={parsing ? t("解析进度") : t("翻译进度")}
         value={value}
         className="processing-progress"
       />
@@ -1500,7 +1424,7 @@ function PaperProcessing({ job }: { job?: Processing }) {
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={`重试${name}`}
+          aria-label={parsing ? t("重试解析") : t("重试翻译")}
           data-row-action
           disabled={retrying}
           onClick={(event) => {
@@ -1577,7 +1501,11 @@ function PaperRow({
       variant="ghost"
       className="paper-attachment-toggle"
       data-row-action
-      aria-label={`${expanded ? "收起" : "展开"} ${doc.title} 的附件`}
+      aria-label={
+        expanded
+          ? t("收起 {{title}} 的附件", { title: doc.title })
+          : t("展开 {{title}} 的附件", { title: doc.title })
+      }
       aria-expanded={expanded}
       onClick={(event) => {
         event.stopPropagation();
@@ -1600,7 +1528,7 @@ function PaperRow({
     <span className="paper-row-check" data-row-action>
       <Checkbox
         checked={picked}
-        aria-label={`选择 ${doc.title}`}
+        aria-label={t("选择 {{title}}", { title: doc.title })}
         onCheckedChange={() => onActivate({} as React.MouseEvent)}
       />
     </span>
@@ -1644,7 +1572,7 @@ function PaperRow({
   const dropHint = drop.armed && (
     <span className="paper-attachment-drop-hint" role="status">
       <Paperclip />
-      松开以添加为论文附件
+      {t("松开以添加为论文附件")}
     </span>
   );
   const status = (
@@ -1656,21 +1584,25 @@ function PaperRow({
   );
   const counts = (
     <>
-      {!columns && <PaperProcessing job={job} />}
+      {!columns && <PaperProcessing doc={doc} job={job} />}
       {doc.noteCount > 0 && (
-        <span title={`${doc.noteCount} 条批注`}>
+        <span title={t("{{count}} 条批注", { count: doc.noteCount })}>
           <StickyNote className="size-3" />
           {doc.noteCount}
         </span>
       )}
       {doc.openQuestionCount > 0 && (
-        <span title={`${doc.openQuestionCount} 个问题待回答`}>
+        <span
+          title={t("{{count}} 个问题待回答", {
+            count: doc.openQuestionCount,
+          })}
+        >
           <CircleHelp className="size-3" />
           {doc.openQuestionCount}
         </span>
       )}
       {doc.highlightCount > 0 && (
-        <span title={`${doc.highlightCount} 处划线`}>
+        <span title={t("{{count}} 处划线", { count: doc.highlightCount })}>
           <Highlighter className="size-3" />
           {doc.highlightCount}
         </span>
@@ -1686,7 +1618,7 @@ function PaperRow({
               size="icon-xs"
               variant="ghost"
               className="paper-row-more"
-              aria-label={`${doc.title} 的更多操作`}
+              aria-label={t("{{title}} 的更多操作", { title: doc.title })}
             />
           }
         >
@@ -1726,8 +1658,8 @@ function PaperRow({
                 render={<button type="button" />}
                 data-row-action
                 className="max-w-28 shrink-0 cursor-pointer hover:bg-secondary/80 motion-safe:active:scale-95"
-                aria-label={`按 AND 筛选标签 ${tag}`}
-                title={`加入 AND 筛选：${tag}`}
+                aria-label={t("按 AND 筛选标签 {{tag}}", { tag })}
+                title={t("加入 AND 筛选：{{tag}}", { tag })}
                 onClick={(event) => {
                   event.stopPropagation();
                   onFilterTag(tag);
@@ -1744,9 +1676,9 @@ function PaperRow({
       case "venue":
         return <PaperVenue metadata={doc.metadata} />;
       case "added":
-        return new Date(doc.createdAt).toLocaleDateString("zh-CN");
+        return new Date(doc.createdAt).toLocaleDateString(locale());
       case "opened":
-        return wasOpened(doc) ? relativeTime(doc.lastOpenedAt) : "未打开";
+        return wasOpened(doc) ? relativeTime(doc.lastOpenedAt) : t("未打开");
       case "notes":
         return <span className="paper-row-meta">{counts}</span>;
       case "remark":
@@ -1775,10 +1707,17 @@ function PaperRow({
         data-picked={picked || undefined}
         tabIndex={0}
         draggable
-        aria-label={translated ? `${doc.title}，译名：${translated}` : doc.title}
+        aria-label={
+          translated
+            ? t("{{title}}，译名：{{translated}}", {
+                title: doc.title,
+                translated,
+              })
+            : doc.title
+        }
         onDragStart={(e) => {
           const ids = dragIds();
-          e.dataTransfer.setData(PAPER_DRAG_TYPE, JSON.stringify(ids));
+          e.dataTransfer.setData(DOCUMENT_DRAG_TYPE, JSON.stringify(ids));
           e.dataTransfer.effectAllowed = "copy";
           dragImage.current?.();
           dragImage.current = setPaperDragImage(
@@ -1844,7 +1783,7 @@ function PaperRow({
                   <div className="paper-table-title-stack">
                     <div className="paper-table-title-content">
                       {title}
-                      <PaperProcessing job={job} />
+                      <PaperProcessing doc={doc} job={job} />
                     </div>
                     {translationLine}
                     {authorLine}
@@ -1868,9 +1807,11 @@ function PaperRow({
                       : column === "arxiv"
                         ? doc.metadata.arxiv
                         : column === "added"
-                          ? new Date(doc.createdAt).toLocaleString("zh-CN")
+                          ? new Date(doc.createdAt).toLocaleString(locale())
                           : column === "opened" && wasOpened(doc)
-                            ? new Date(doc.lastOpenedAt).toLocaleString("zh-CN")
+                            ? new Date(doc.lastOpenedAt).toLocaleString(
+                                locale(),
+                              )
                             : undefined
                   }
                 >
@@ -1906,7 +1847,7 @@ function PaperRow({
                   !job.enabled &&
                   job.phase !== "learning" ? (
                     <span className="cover-analyze">
-                      <PaperProcessing job={job} />
+                      <PaperProcessing doc={doc} job={job} />
                     </span>
                   ) : (
                     <CoverProcessing
@@ -1926,7 +1867,7 @@ function PaperRow({
             <div
               className="book-progress"
               role="progressbar"
-              aria-label="阅读进度"
+              aria-label={t("阅读进度")}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent}
@@ -1934,7 +1875,9 @@ function PaperRow({
               <div style={{ width: `${percent}%` }} />
             </div>
             <p className="book-status">
-              {doc.percentage > 0 ? `已读 ${percent}%` : "还未开始阅读"}
+              {doc.percentage > 0
+                ? t("已读 {{percent}}%", { percent })
+                : t("还未开始阅读")}
               <span>{(doc.size / 1024 / 1024).toFixed(1)} MB</span>
             </p>
           </>

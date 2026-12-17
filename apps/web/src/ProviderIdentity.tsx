@@ -1,4 +1,13 @@
-import { Claude, DeepSeek, Kimi, OpenAI, Qwen } from "@lobehub/icons";
+import { t } from "./i18n";
+import {
+  Claude,
+  DeepSeek,
+  Gemini,
+  Kimi,
+  OpenAI,
+  Qwen,
+  Zhipu,
+} from "@lobehub/icons";
 import { KeyRound } from "lucide-react";
 
 // The API agent is not one brand, so it uses a neutral key mark.
@@ -38,7 +47,13 @@ const providers = {
   omp: { Icon: OMPIcon, Avatar: OMPIcon, label: "OMP" },
   "openai-api": { Icon: OpenAI, Avatar: OpenAI.Avatar, label: "OpenAI API" },
   "claude-api": { Icon: Claude, Avatar: Claude.Avatar, label: "Claude API" },
-  "kimi-api": { Icon: Kimi, Avatar: Kimi.Avatar, label: "Kimi 开放平台" },
+  "kimi-api": {
+    Icon: Kimi,
+    Avatar: Kimi.Avatar,
+    get label() {
+      return t("Kimi 开放平台");
+    },
+  },
   api: { Icon: APIIcon, Avatar: APIAvatar, label: "API" },
 };
 
@@ -72,8 +87,10 @@ export function ProviderIcon({
         .map((name) => {
           if (/gpt|openai/i.test(name)) return OpenAI;
           if (/claude/i.test(name)) return Claude;
+          if (/gemini|gemma|google/i.test(name)) return Gemini;
           if (/qwen/i.test(name)) return Qwen;
           if (/deepseek|^ds[\s-]/i.test(name)) return DeepSeek;
+          if (/\bglm(?=\b|\d)/i.test(name)) return Zhipu;
           if (/kimi/i.test(name)) return Kimi;
           return undefined;
         })

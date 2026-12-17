@@ -45,6 +45,19 @@ vi.mock("./Workspace", () => ({
     );
   },
 }));
+vi.mock("./workbench/LiveWorkbench", () => ({
+  LiveWorkbench: ({ active }: { active: boolean }) => {
+    const [draft, setDraft] = useState("");
+    return (
+      <input
+        aria-label="工作台草稿"
+        data-active={active}
+        value={draft}
+        onInput={(event) => setDraft(event.currentTarget.value)}
+      />
+    );
+  },
+}));
 let root: Root, host: HTMLDivElement;
 const docs = [
   paper({ id: "a", title: "Alpha" }),
@@ -65,7 +78,12 @@ function Harness() {
         jobs={[]}
         onLibrary={() => s.open(null)}
         onSettings={() => {}}
+        onAbout={() => {}}
+        onQuickFind={() => {}}
       />
+      <button type="button" onClick={() => useReaderStore.getState().openWorkbench()}>
+        打开工作台
+      </button>
     </TooltipProvider>
   );
 }
@@ -79,6 +97,7 @@ beforeEach(async () => {
     tabIds: [],
     visitedTabs: [],
     active: null,
+    workbench: null,
     closedTabGroups: [],
     sessionReady: true,
     theme: { ...defaultTheme, reducedMotion: true },
@@ -159,7 +178,7 @@ it("warns before discarding a background draft and disposes only the explicitly 
   await click("Beta");
   await click("关闭标签页：Alpha");
   expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
-  await click("返回阅读");
+  await click("Close");
   expect(fixture.unmounts).toEqual([]);
   await click("关闭标签页：Alpha");
   await click("关闭标签页");
@@ -284,7 +303,7 @@ it("keeps every tab if a group contains a saving document, and identifies affect
     "批注正在保存",
   );
   expect(useReaderStore.getState().tabIds).toHaveLength(3);
-  await click("返回阅读");
+  await click("Close");
   remove();
 });
 it("closes a background tab with the middle button and restores keyboard focus to the active tab", async () => {
@@ -340,52 +359,6 @@ it("closes only the right-side tabs from a tab's context menu", async () => {
   expect(useReaderStore.getState().tabIds).toEqual(["a", "b"]);
   expect(useReaderStore.getState().active?.id).toBe("a");
 });
-it("moves a tab from its context menu and saves the new order", async () => {
-  const tab = document.getElementById("document-tab-a")!;
-  await act(async () =>
-    tab.dispatchEvent(
-      new MouseEvent("contextmenu", {
-        bubbles: true,
-        button: 2,
-        cancelable: true,
-        clientX: 40,
-        clientY: 20,
-      }),
-    ),
-  );
-  await menuClick("向右移动");
-  const state = useReaderStore.getState();
-  expect(state.tabIds).toEqual(["b", "a", "c"]);
-  expect(state.active?.id).toBe("a");
-  expect(state.theme.readingSession?.documentIds).toEqual(["b", "a", "c"]);
-});
-it("closes the other tabs when tabs are turned off and keeps them on if cancelled", async () => {
-  useReaderStore.getState().open(docs[0]);
-  await act(async () => root.render(<Harness />));
-  const input = document.querySelector<HTMLInputElement>(
-    '[aria-label="问题 a"]',
-  )!;
-  await act(async () => {
-    input.value = "draft";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  useReaderStore.getState().open(docs[1]);
-  await act(async () =>
-    useReaderStore.getState().setTheme({ documentTabs: false }),
-  );
-  expect(document.body.textContent).toContain("未发送内容");
-  await click("返回阅读");
-  expect(useReaderStore.getState().theme.documentTabs).toBe(true);
-  expect(useReaderStore.getState().tabIds).toEqual(["a", "b", "c"]);
-  await act(async () =>
-    useReaderStore.getState().setTheme({ documentTabs: false }),
-  );
-  await click("关闭标签页");
-  await act(async () => {});
-  expect(useReaderStore.getState().tabIds).toEqual(["b"]);
-  expect(document.querySelector(".document-tabbar")).toBeNull();
-});
-
 it("keeps the tab mounted until its close animation finishes when motion is enabled", async () => {
   vi.useFakeTimers();
   try {
@@ -431,4 +404,68 @@ it("drags equal-width document tabs into both end slots without remounting reade
     "c",
   ]);
   expect(fixture.unmounts).toEqual([]);
+});
+
+it("restores the selected reader after closing the workbench", async () => {
+  await act(async () => useReaderStore.getState().closeTabs(["b", "c"]));
+  await act(async () => useReaderStore.getState().openWorkbench());
+  expect(
+    host.querySelector("#reader-workbench-tab")?.getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    host.querySelector<HTMLElement>("#document-panel-a")?.dataset.background,
+  ).toBe("");
+  await click("关闭工作台");
+  expect(host.querySelector("#reader-workbench-panel")).toBeNull();
+  expect(
+    host.querySelector("#document-tab-a")?.getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    host.querySelector<HTMLElement>("#document-panel-a")?.dataset.background,
+  ).toBeUndefined();
+  expect(fixture.unmounts).toEqual([]);
+});
+
+it("keeps the same global workbench when readers open, change or disappear", async () => {
+  const selected = () =>
+    host.querySelector("#reader-workbench-tab")?.getAttribute("aria-selected");
+  const draft = () =>
+    host.querySelector<HTMLInputElement>('[aria-label="工作台草稿"]')!;
+  await act(async () => useReaderStore.getState().openWorkbench());
+  const input = draft();
+  await act(async () => {
+    input.value = "待发送";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Beta");
+  expect(selected()).toBe("false");
+  expect(draft().dataset.active).toBe("false");
+  await click("标签页列表");
+  await menuClick("工作台");
+  expect(selected()).toBe("true");
+  expect(useReaderStore.getState().active?.id).toBe("b");
+  await act(async () => useReaderStore.getState().setDocuments([]));
+  expect(selected()).toBe("true");
+  expect(useReaderStore.getState().active).toBeNull();
+  await click("返回文库");
+  expect(selected()).toBe("false");
+  await click("工作台");
+  expect(selected()).toBe("true");
+  expect(draft()).toBe(input);
+  expect(draft().value).toBe("待发送");
+});
+
+it("opens the global workbench with no open documents", async () => {
+  await act(async () => {
+    useReaderStore.getState().open(null);
+    useReaderStore.getState().setDocuments([]);
+  });
+  expect(host.querySelector(".document-tabbar")).toBeNull();
+  await click("打开工作台");
+  const panel = host.querySelector<HTMLElement>("#reader-workbench-panel")!;
+  expect(panel.querySelector('[aria-label="工作台草稿"]')).not.toBeNull();
+  expect(useReaderStore.getState().active).toBeNull();
+  expect(useReaderStore.getState().tabIds).toEqual([]);
+  await click("关闭工作台");
+  expect(host.querySelector("#reader-workbench-panel")).toBeNull();
 });

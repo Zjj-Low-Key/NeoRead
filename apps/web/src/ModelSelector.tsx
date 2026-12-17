@@ -1,6 +1,7 @@
 import { subscribeModelCatalog } from "./model-catalog";
 import { useHiddenModels } from "./model-visibility";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { compactModelName } from "./model-name";
 import { api } from "@neoread/api";
 import type {
   AIConfig,
@@ -8,7 +9,7 @@ import type {
   ModelTask,
   ReasoningEffort,
 } from "@neoread/core";
-import { RotateCcw, Zap } from "lucide-react";
+import { RotateCcw, Signal, SignalHigh, SignalLow, SignalMedium, Zap } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -85,6 +86,7 @@ export function ModelSelector({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const effortTextId = useId();
   const [open, setOpen] = useState(false);
   const [effortSaving, setEffortSaving] = useState(false);
   const [animateEffort, setAnimateEffort] = useState(true);
@@ -172,6 +174,10 @@ export function ModelSelector({
     ? current!.thoughtDefault as ReasoningEffort : levels.includes("medium") ? "medium" : levels[0] ?? "medium";
   const requestedEffort = draftEffort ?? currentEffort;
   const effort = levels.includes(requestedEffort) ? requestedEffort : fallbackEffort;
+  const showEffort = !!current && !fixedEffort && levels.length > 1;
+  const intensity = Math.round(3 * levels.indexOf(effort) / Math.max(1, levels.length - 1));
+  const EffortIcon = [SignalLow, SignalMedium, SignalHigh, Signal][intensity] ?? Signal;
+  const pending = loading && retry === 0;
   const effortFromSlider = (value: number | readonly number[]) => levels[typeof value === "number" ? value : value[0]!] ?? fallbackEffort;
   useEffect(() => {
     setDraftEffort(null);
@@ -290,16 +296,21 @@ export function ModelSelector({
       <PopoverTrigger
         render={<Button variant="ghost" size="sm" />}
         className="model-select-trigger"
-        aria-label="选择模型和 Effort"
+        aria-label="选择模型和思考强度"
+        aria-describedby={showEffort ? effortTextId : undefined}
+        title={showEffort ? `思考强度：${labelEffort(effort)}` : undefined}
         disabled={disabled}
       >
         <ProviderIcon provider={provider} size={20} />
         <span className="model-trigger-name">
-          {current?.name ?? (loading ? "加载模型…" : "选择模型")}
+          {current ? compactModelName(current.name) : pending ? "加载模型…" : "选择模型"}
         </span>
-        <span className="model-trigger-effort">
-          {fixedEffort ? "自动" : labelEffort(effort)}
-        </span>
+        {showEffort && (
+          <>
+            <EffortIcon className="model-trigger-effort" aria-hidden="true" />
+            <span hidden id={effortTextId}>{labelEffort(effort)}</span>
+          </>
+        )}
       </PopoverTrigger>
       <PopoverContent
         className="effort-panel"
@@ -316,8 +327,8 @@ export function ModelSelector({
             variant="ghost"
             size="icon"
             className="effort-reset"
-            aria-label="恢复默认 Effort"
-            title={`恢复默认 Effort（${labelEffort(fallbackEffort)}）`}
+            aria-label="恢复默认思考强度"
+            title={`恢复默认思考强度（${labelEffort(fallbackEffort)}）`}
             disabled={
               disabled ||
               fixedEffort ||
@@ -345,7 +356,7 @@ export function ModelSelector({
                 <ProviderIcon provider={provider} model={current} size={20} />
               )}
               <SelectValue>
-                {current?.name ?? (loading ? "加载模型…" : "选择模型")}
+                {current?.name ?? (pending ? "加载模型…" : "选择模型")}
               </SelectValue>
             </SelectTrigger>
             <SelectContent
@@ -444,6 +455,6 @@ export function usableModels(
   if (provider !== "api") return models;
   return models.filter(
     (model) =>
-      model.capability?.text && (task !== "vision" || model.capability.vision),
+      !model.disabled && model.capability?.text && (task !== "vision" || model.capability.vision),
   );
 }

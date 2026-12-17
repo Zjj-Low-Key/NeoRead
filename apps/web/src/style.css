@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "../../../packages/ui/src/styles/shimmer.css";
 @import "../../../packages/ui/src/styles/sonner.css";
+@import "../../../packages/ui/src/styles/scroll-area.css";
 @source "../../../packages/ui/src";
 @custom-variant dark (&:is(.dark *));
 @custom-variant motion-reduce (&:where([data-reduced-motion="true"], [data-reduced-motion="true"] *));
@@ -25,6 +26,9 @@
   --accent: oklch(0.955 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
+  /* Check marks and checked boxes; green in every theme and brand color. */
+  --picked: oklch(0.596 0.145 163.225);
+  --picked-foreground: oklch(1 0 0);
   --border: oklch(0.925 0 0);
   --input: oklch(0.9 0 0);
   --ring: oklch(0.708 0 0);
@@ -80,6 +84,7 @@
   --input: #4d494d;
   --ring: #777477;
   --destructive: #f87171;
+  --picked: oklch(0.696 0.17 162.48);
 }
 /* Pure black keeps the neutral dark palette, without paper texture. */
 .dark[data-dark-contrast="high"] {
@@ -107,10 +112,12 @@
 .dark .app {
   position: relative;
   isolation: isolate;
-  background: #211e21;
+  --app-chrome: #211e21;
+  background: var(--app-chrome);
 }
 .dark[data-dark-contrast="high"] .app {
-  background: color-mix(in oklch, var(--muted) 60%, var(--background));
+  --app-chrome: color-mix(in oklch, var(--muted) 60%, var(--background));
+  background: var(--app-chrome);
 }
 .dark .app::before {
   content: "";
@@ -166,7 +173,8 @@
   --ring: color-mix(in srgb, #c2643e 90%, transparent);
 }
 :root[data-theme="sepia"] .app {
-  background: #eeede7;
+  --app-chrome: #eeede7;
+  background: var(--app-chrome);
 }
 :root[data-theme="sepia"]
   .model-select-menu
@@ -192,6 +200,8 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-picked: var(--picked);
+  --color-picked-foreground: var(--picked-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -207,13 +217,11 @@
   }
   body {
     margin: 0;
-    font-family:
-      Inter,
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      "PingFang SC",
+    /* The UI font; annotation cards inside reading text reset to it. */
+    --font-ui:
+      Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
       sans-serif;
+    font-family: var(--font-ui);
     color: var(--foreground);
     background: var(--background);
     font-size: 14px;
@@ -293,9 +301,16 @@ kbd {
   display: flex;
   height: 100dvh;
   overflow: hidden;
-  background: color-mix(in oklch, var(--muted) 60%, var(--background));
+  --app-chrome: color-mix(in oklch, var(--muted) 60%, var(--background));
+  /* Content trays (library main, reader panels) and the gaps between them,
+     one value everywhere, as in JetBrains IDEs. */
+  --tray-gap: 8px;
+  --tray-radius: 10px;
+  background: var(--app-chrome);
 }
-.library-tab-panel {
+/* The workbench sets its own remembered width on its root. */
+.library-tab-panel,
+.global-workbench {
   --sidebar-width: var(--library-sidebar-width, 238px);
   position: relative;
 }
@@ -308,21 +323,79 @@ kbd {
   padding: 24px 16px 16px;
   background: transparent;
   transition:
-    margin-left 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 160ms ease;
+    width 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    padding 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }
-.library-sidebar.collapsed {
-  margin-left: calc(-1 * var(--sidebar-width));
-  transform: translateX(-16px);
-  opacity: 0;
-  pointer-events: none;
+/* Collapsed sidebars (library and workbench) narrow to a rail of icons:
+   labels stay for assistive technology, secondary sections hide. */
+.library-sidebar[data-collapsed] {
+  width: 60px;
+  padding-inline: 10px;
+}
+.library-sidebar[data-collapsed] .rail-hidden {
+  display: none;
+}
+.library-sidebar[data-collapsed] .nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.library-sidebar[data-collapsed] .nav-item {
+  justify-content: center;
+  gap: 0;
+  padding-inline: 0;
+}
+.library-sidebar[data-collapsed] :is(.nav-count, .nav-item > .lucide-pin) {
+  display: none;
+}
+.library-sidebar[data-collapsed] .sidebar-rail-button {
+  width: 40px;
+  padding: 0;
+  margin-inline: auto;
+  display: flex;
+}
+.library-sidebar[data-collapsed] .library-sidebar-header,
+.library-sidebar[data-collapsed] .library-sidebar-actions {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.library-sidebar[data-collapsed] .library-sidebar-header {
+  margin-inline: 0;
+}
+/* An open sidebar is the resting state: the toggle looks like quick find. */
+.sidebar-toggle[aria-expanded="true"]:not(:hover) {
+  background: transparent;
+}
+/* In the rail the expand button leads the column, above the logo. */
+.library-sidebar[data-collapsed] .library-sidebar-actions {
+  display: contents;
+}
+.library-sidebar[data-collapsed] .sidebar-toggle {
+  order: -1;
+}
+.library-sidebar[data-collapsed] .library-mode-trigger {
+  width: 40px;
+  padding-inline: 0;
+  justify-content: center;
+}
+/* A dragged boundary follows the pointer without easing. */
+body[data-resizing] .library-sidebar {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .library-sidebar {
+    transition: none;
+  }
 }
 .library-sidebar-resizer {
   position: absolute;
   z-index: 30;
-  top: 10px;
-  bottom: 10px;
+  top: var(--tray-gap);
+  bottom: var(--tray-gap);
   left: var(--sidebar-width);
   width: 8px;
   height: auto;
@@ -398,28 +471,28 @@ kbd {
 .sidebar-bottom {
   margin-top: auto;
 }
+/* The content tray next to a sidebar casts its shadow onto the sidebar edge.
+   Shared by the library and the workbench. */
+:root {
+  --content-tray-shadow:
+    -4px 0 16px rgb(0 0 0 / 5%), 0 8px 28px rgb(0 0 0 / 6%),
+    0 0 0 1px rgb(0 0 0 / 3%);
+}
+.dark {
+  --content-tray-shadow:
+    -4px 0 18px rgb(0 0 0 / 18%), 0 8px 28px rgb(0 0 0 / 22%),
+    0 0 0 1px rgb(255 255 255 / 5%);
+}
 .library-main {
   transition: margin-left 220ms cubic-bezier(0.32, 0.72, 0, 1);
   flex: 1;
   min-width: 0;
   overflow: auto;
-  margin: 10px 10px 10px 0;
-  border-radius: 14px;
+  margin: var(--tray-gap) var(--tray-gap) var(--tray-gap) 0;
+  border-radius: var(--tray-radius);
   background: var(--background);
-  box-shadow:
-    -4px 0 16px rgb(0 0 0 / 5%),
-    0 8px 28px rgb(0 0 0 / 6%),
-    0 0 0 1px rgb(0 0 0 / 3%);
+  box-shadow: var(--content-tray-shadow);
   position: relative;
-}
-.dark .library-main {
-  box-shadow:
-    -4px 0 18px rgb(0 0 0 / 18%),
-    0 8px 28px rgb(0 0 0 / 22%),
-    0 0 0 1px rgb(255 255 255 / 5%);
-}
-.library-sidebar.collapsed + .library-main {
-  margin-left: 10px;
 }
 .library-topbar {
   transition: padding-left 220ms cubic-bezier(0.32, 0.72, 0, 1);
@@ -710,14 +783,14 @@ kbd {
   flex-direction: column;
 }
 .neoread-toolbar {
-  height: 58px;
+  /* Same height and bottom gap as the tab bar, so trays start alike. */
+  height: 44px;
+  padding: 6px 17px var(--tray-gap);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 17px;
   gap: 15px;
-  border-bottom: 1px solid var(--border);
 }
 .neoread-title-group {
   display: flex;
@@ -749,6 +822,33 @@ kbd {
 .neoread-panels {
   flex: 1;
   min-height: 0;
+  padding: 0 var(--tray-gap) var(--tray-gap);
+}
+.neoread-panels > [data-slot="resizable-handle"]:not(.sidebar-handle-closed) {
+  width: var(--tray-gap);
+  background: transparent;
+}
+.neoread-sidebar,
+.assistant-sidebar,
+.reading-pane {
+  overflow: hidden;
+  border-radius: var(--tray-radius);
+}
+/* The shadow sits on the panel's outer element: its inner wrapper clips
+   overflow, which would cut a shadow on the trays. Collapsed sidebars drop it. */
+.neoread-panels > [data-slot="resizable-panel"] {
+  border-radius: var(--tray-radius);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 4%),
+    0 1px 3px rgb(0 0 0 / 4%);
+}
+.dark .neoread-panels > [data-slot="resizable-panel"] {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 5%),
+    0 1px 3px rgb(0 0 0 / 18%);
+}
+.neoread-panels > [data-slot="resizable-panel"]:has(> * > [data-open="false"]) {
+  box-shadow: none;
 }
 .neoread-panels[data-toggling] > [data-slot="resizable-panel"] {
   transition: flex-grow 220ms cubic-bezier(0.32, 0.72, 0, 1);
@@ -777,10 +877,11 @@ kbd {
   position: relative;
   min-width: 250px;
 }
-/* Shared by both sidebars and all their tabs: keep controls crisp while the
-   surface and blur fade independently over the content below the toolbar. */
-:is(.neoread-sidebar, .assistant-sidebar)::before,
-:is(.neoread-sidebar, .assistant-sidebar)::after {
+/* Shared by both sidebars, all their tabs and the Workbench thread: keep
+   controls crisp while the surface and blur fade independently over the
+   content scrolling beneath the toolbar. */
+:is(.neoread-sidebar, .assistant-sidebar, .workbench-thread-island)::before,
+:is(.neoread-sidebar, .assistant-sidebar, .workbench-thread-island)::after {
   content: "";
   position: absolute;
   inset: 0 0 auto;
@@ -788,7 +889,7 @@ kbd {
   z-index: 1;
   pointer-events: none;
 }
-:is(.neoread-sidebar, .assistant-sidebar)::before {
+:is(.neoread-sidebar, .assistant-sidebar, .workbench-thread-island)::before {
   background: linear-gradient(
     to bottom,
     var(--background) 0%,
@@ -800,14 +901,12 @@ kbd {
   backdrop-filter: blur(16px);
   mask-image: linear-gradient(to bottom, #000 42%, #0009 70%, transparent);
 }
-:is(.neoread-sidebar, .assistant-sidebar)::after {
+:is(.neoread-sidebar, .assistant-sidebar, .workbench-thread-island)::after {
   backdrop-filter: blur(4px);
   mask-image: linear-gradient(to bottom, #000 55%, #000b 78%, transparent);
 }
 :is(.neoread-sidebar, .assistant-sidebar) > [data-slot="tabs"] > .panel-tabs {
   z-index: 2;
-  border-bottom: 0;
-  background: transparent;
 }
 .assistant-sidebar .notes-header,
 .assistant-sidebar .paper-note-toolbar,
@@ -874,21 +973,16 @@ kbd {
   opacity: 0;
   transform: translateX(12px);
 }
+/* The app's standard segmented tabs, centred in a 48px header band that the
+   sidebar contents scroll beneath. */
 .panel-tabs {
   flex-shrink: 0;
-  width: 100%;
-  height: 48px;
-  border-radius: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
-  padding: 8px 14px;
-  gap: 8px;
+  width: calc(100% - 24px);
+  margin: 8px 12px;
 }
-.panel-tabs [data-slot="tabs-trigger"] {
+.panel-tabs small {
   font-size: 11px;
-  font-weight: 500;
-  gap: 6px;
-  border: 0;
+  color: var(--muted-foreground);
 }
 .panel-label {
   font-size: 9px;
@@ -1030,10 +1124,7 @@ kbd {
   background: var(--popover);
 }
 .navigation-drag-layer {
-  transform: translate(
-    calc(var(--depth) * 4px),
-    calc(var(--depth) * 4px)
-  );
+  transform: translate(calc(var(--depth) * 4px), calc(var(--depth) * 4px));
 }
 .navigation-drag-card {
   display: flex;
@@ -1248,13 +1339,24 @@ kbd {
   inset: 0;
   overflow: hidden;
 }
-/* Annotation cards over a PDF: the reader viewport clips them, so they never
-   cover the toolbar; the layer itself passes pointer input to the PDF. */
+/* Annotation cards in a reader's scroll pane: page content, so they scroll
+   with the text without script and the pane clips them. The layer spans the
+   pane (on the PDF, the pages' width) and clips cards sideways, so they never
+   add horizontal scrolling. Above PDF.js annotation layers. Cards reset the
+   reading text's font. */
 .neoread-card-layer {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  z-index: 20;
+  overflow-x: clip;
   pointer-events: none;
+  font-family: var(--font-ui);
+  font-weight: 400;
+  font-style: normal;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: start;
+  text-indent: 0;
 }
 .neoread-engine.pdf-container {
   /* PDF.js assigns increasing z-index values to native annotations. Keep
@@ -1262,10 +1364,55 @@ kbd {
   isolation: isolate;
   overflow: auto;
 }
-/* Both reading panes keep their gutter; the thumb shows while scrolling. */
+/* Both reading panes draw their vertical thumb over the pages
+   (overlay-scrollbar.ts), so the native one takes no width. Only the
+   WebKit pseudo-elements can drop one axis, and Chromium ignores them once
+   scrollbar-width or scrollbar-color is set; the horizontal bar of a zoomed
+   PDF keeps the shared style. */
 .neoread-engine.pdf-container,
 .pdf-reading .translation-document {
-  scrollbar-gutter: stable;
+  scrollbar-gutter: auto;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.neoread-engine.pdf-container::-webkit-scrollbar,
+.pdf-reading .translation-document::-webkit-scrollbar {
+  width: 0;
+}
+/* The translation pane's thumb moves with its panel when the panes swap. */
+.pdf-reading .translation-pane-content {
+  position: relative;
+}
+.neoread-overlay-scrollbar {
+  position: absolute;
+  z-index: 4;
+  width: 8px;
+  translate: -100% 0;
+  pointer-events: none;
+}
+.neoread-overlay-scrollbar-thumb {
+  position: absolute;
+  inset: 0 0 auto;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.neoread-overlay-scrollbar-thumb::before {
+  position: absolute;
+  inset: 2px;
+  border-radius: 8px;
+  background: rgb(128 128 128 / 55%);
+  content: "";
+}
+[data-neoread-scrolling]
+  ~ .neoread-overlay-scrollbar
+  > .neoread-overlay-scrollbar-thumb,
+.neoread-overlay-scrollbar[data-dragging] > .neoread-overlay-scrollbar-thumb,
+.neoread-overlay-scrollbar-thumb:hover {
+  opacity: 1;
+}
+:root[data-reduced-motion="true"] .neoread-overlay-scrollbar-thumb {
+  transition: none;
 }
 .pdfViewer .page {
   margin: 20px auto !important;
@@ -1275,6 +1422,13 @@ kbd {
 .pdf-container[data-theme="dark"] .pdfViewer .page {
   background: var(--pdf-dark-paper, #2f2c2f);
   box-shadow: 0 1px 8px #00000050;
+}
+/* PDF.js overlays its 24px GIF spinner whenever any layer of a page renders,
+   including the detail canvas that sharpens a page already shown at lower
+   resolution. Keep it only until the page has a completed frame
+   (data-painted, set by the PDF reader). */
+.pdf-container .pdfViewer .page[data-painted]::after {
+  display: none;
 }
 /* Keep every page canvas inside a single stacking context below the text,
    search and NeoRead annotation layers. Native PDF.js selection lives inside it. */
@@ -1296,6 +1450,18 @@ kbd {
 }
 .pdfViewer {
   --page-margin: 20px auto;
+}
+/* Set on .pdfViewer by the reader; not inherited, so changing them does not
+   restyle every text span below. */
+@property --reading-inset-x {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --reading-inset-y {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
 }
 /* Insets let edge-column blocks and the first block reach the viewport center. */
 .pdf-block-reading .pdfViewer {
@@ -1348,13 +1514,67 @@ kbd {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/%3E%3C/svg%3E")
     center / contain no-repeat;
 }
-.epub-web-note-layer {
+.epub-web-note-layer,
+.translation-document > .neoread-note-layer {
   position: absolute;
   top: 0;
   left: 0;
   width: 0;
   height: 0;
   pointer-events: none;
+}
+/* Badge hung on the top-right corner of an image block that carries a note,
+   outside its content (equation numbers, figure edges); as translucent as
+   note cards. */
+.figure-note-marker {
+  position: absolute;
+  top: 0;
+  right: 0;
+  translate: 50% -50%;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--popover) 80%, transparent);
+  opacity: var(--annotation-card-opacity, 0.8);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 1px 4px #0002;
+  color: color-mix(
+    in srgb,
+    var(--annotation-color, #facc15) 55%,
+    var(--foreground)
+  );
+  cursor: pointer;
+  pointer-events: auto;
+}
+.figure-note-marker::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.figure-note-marker:hover,
+.figure-note-marker:focus-visible {
+  background: var(--popover);
+}
+.epub-web-figure-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+}
+.epub-web-figure-layer > .figure-note-marker {
+  right: auto;
+  translate: -50% -50%;
 }
 .neoread-loading {
   position: absolute;
@@ -1384,6 +1604,64 @@ kbd {
   z-index: 20;
   white-space: nowrap;
 }
+/* Floating annotation tools, docked to one edge of the reading area. */
+.annotation-tool-dock {
+  position: absolute;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--popover) 70%, transparent);
+  backdrop-filter: blur(6px);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 999px;
+  box-shadow: 0 6px 25px #00000015;
+  transform: translateX(-50%);
+}
+.annotation-tool-dock[data-position="left"],
+.annotation-tool-dock[data-position="right"],
+.annotation-tool-dock[data-position="left"] [data-slot="toggle-group"],
+.annotation-tool-dock[data-position="right"] [data-slot="toggle-group"] {
+  flex-direction: column;
+}
+.annotation-tool-dock[data-position="left"],
+.annotation-tool-dock[data-position="right"] {
+  transform: translateY(-50%);
+}
+.annotation-tool-dock .annotation-tool {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+.annotation-tool-dock .annotation-tool:hover {
+  background: var(--muted);
+}
+.annotation-tool-dock .annotation-tool[data-pressed] {
+  background: var(--primary-10);
+  color: var(--primary);
+}
+.annotation-tool-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border);
+}
+.annotation-tool-dock[data-position="left"] .annotation-tool-divider,
+.annotation-tool-dock[data-position="right"] .annotation-tool-divider {
+  width: 16px;
+  height: 1px;
+  margin: 2px 0;
+}
+.annotation-tool-color {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%);
+}
 .selection-bar [data-slot="button"],
 .note-card-actions [data-slot="button"] {
   border-radius: 999px;
@@ -1391,6 +1669,17 @@ kbd {
 .selection-bar [data-slot="badge"] {
   font-size: 9px;
   margin-right: 5px;
+}
+/* Settings dropdowns are at least three characters wide, grow with their
+   value up to a limit, then truncate it on one line. The extra width is the
+   trigger's padding, the gap and the chevron. */
+.settings-select {
+  width: auto;
+  min-width: calc(3em + 2.625rem);
+  max-width: 16rem;
+}
+.settings-select > :first-child {
+  min-width: 0;
 }
 .setting-row {
   display: flex;
@@ -1434,15 +1723,9 @@ kbd {
   color: var(--foreground);
 }
 .chat-scroll {
+  --scroll-fade: 32px;
   flex: 1;
   min-height: 0;
-}
-.chat-scroll [data-slot="scroll-area-viewport"][data-overflow-y-end] {
-  mask-image: linear-gradient(
-    to bottom,
-    #000 calc(100% - min(32px, var(--scroll-area-overflow-y-end, 32px))),
-    transparent 100%
-  );
 }
 .chat-messages {
   padding: 0 18px;
@@ -1453,10 +1736,15 @@ kbd {
 .ai-panel > [role="alert"] {
   margin-top: 48px;
 }
+/* Suggestions line up with the session picker above them (inset 12px,
+   32px tall), not with the 18px message gutter. */
+.ai-panel .chat-empty {
+  margin-inline: -6px;
+}
 .suggestion {
   width: 100%;
   justify-content: flex-start;
-  height: 39px;
+  height: 32px;
   margin-bottom: 9px;
   font-size: 11px;
   font-weight: 400;
@@ -1495,20 +1783,25 @@ kbd {
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1;
-  opacity: 0;
+  --action-opacity: 0;
   pointer-events: none;
+}
+/* Keep opted-in turn totals readable while the buttons wait for hover. */
+.chat-message-actions:not([data-usage]),
+.chat-message-actions[data-usage] > button {
+  opacity: var(--action-opacity);
   transition: opacity 150ms ease;
 }
 .chat-message.assistant:hover .chat-message-actions,
 .chat-message.assistant:focus-within .chat-message-actions,
 .chat-message-actions[data-copied],
 .chat-message-actions[data-status] {
-  opacity: 1;
+  --action-opacity: 1;
   pointer-events: auto;
 }
 @media (hover: none) {
   .chat-message-actions {
-    opacity: 1;
+    --action-opacity: 1;
     pointer-events: auto;
   }
 }
@@ -1516,7 +1809,7 @@ kbd {
 @media (hover: hover) {
   .chat-message.assistant
     .chat-message-actions[data-dismissed]:not([data-status]) {
-    opacity: 0;
+    --action-opacity: 0;
     pointer-events: none;
   }
 }
@@ -1527,10 +1820,12 @@ kbd {
   min-width: 0;
   line-height: 1.4;
 }
-.chat-copy-button {
+.chat-copy-button,
+.chat-annotate-button {
   transition: transform 120ms ease;
 }
-.chat-copy-button:active {
+.chat-copy-button:active,
+.chat-annotate-button:active {
   transform: scale(0.85);
 }
 .chat-copy-check {
@@ -1549,10 +1844,13 @@ kbd {
   .paper-column-resizer::after,
   .paper-detail-resizer::after,
   .chat-message-actions,
-  .chat-copy-button {
+  .chat-message-actions[data-usage] > button,
+  .chat-copy-button,
+  .chat-annotate-button {
     transition: none;
   }
-  .chat-copy-button:active {
+  .chat-copy-button:active,
+  .chat-annotate-button:active {
     transform: none;
   }
   .chat-copy-check {
@@ -1560,10 +1858,27 @@ kbd {
   }
 }
 .chat-message.user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 0;
+  margin-block: 10px;
+}
+.chat-user-bubble {
+  width: fit-content;
+  min-width: 0;
+  max-width: min(88%, 44rem);
+  padding: 12px 18px;
+  border-radius: 18px;
+  font-size: calc(15px * var(--assistant-font-scale, 1));
   background: var(--muted);
-  border-radius: 11px;
-  padding: 14px;
-  margin: 10px 0;
+}
+.chat-message.user > .chat-message-actions {
+  --action-opacity: 1;
+  pointer-events: auto;
+  padding-bottom: 0;
+  font-variant-numeric: tabular-nums;
 }
 .chat-reading-location {
   display: flex;
@@ -1587,7 +1902,9 @@ kbd {
   margin: 4px 12px 12px;
   padding: 10px 10px 8px;
   background: color-mix(in oklab, var(--foreground) 4%, var(--background));
-  box-shadow: 0 1px 4px color-mix(in oklab, var(--foreground) 8%, transparent);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 2px 8px color-mix(in oklab, var(--foreground) 7%, transparent);
 }
 .dark .chat-compose {
   background: color-mix(in oklab, var(--foreground) 8%, var(--background));
@@ -1608,7 +1925,7 @@ kbd {
 }
 .compose-footer {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   padding: 3px 0 0;
   gap: 0.375rem;
@@ -1616,6 +1933,22 @@ kbd {
 .compose-footer > [data-slot="button"] {
   border-radius: 9999px;
 }
+.compose-footer > .compose-submit {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.work-compose-context {
+  min-width: 0;
+  max-width: min(48%, 11rem);
+  flex: 0 1 auto;
+}
+
+.work-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .compose-footer .model-select-trigger {
   width: max-content;
   min-width: 0;
@@ -1676,8 +2009,10 @@ kbd {
   overflow-wrap: anywhere;
 }
 .model-trigger-effort {
+  flex: none;
+  width: 16px;
+  height: 16px;
   color: var(--muted-foreground);
-  white-space: nowrap;
 }
 .effort-panel {
   --effort-blue: #5197f5;
@@ -1859,8 +2194,9 @@ kbd {
 .search-input[data-icon] > svg {
   position: absolute;
   z-index: 1;
-  top: 8px;
+  top: 50%;
   left: 10px;
+  transform: translateY(-50%);
   width: 16px;
   height: 16px;
   color: var(--muted-foreground);
@@ -1958,6 +2294,23 @@ kbd {
   align-items: center;
   gap: 8px;
 }
+/* A figure note's image, above its caption. */
+.note-figure {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 0 6px;
+  padding: 0;
+  border-radius: 6px;
+}
+.note-figure img {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  margin: 0 auto;
+  border-radius: 4px;
+  object-fit: contain;
+}
 .note-quote {
   display: block;
   white-space: pre-wrap;
@@ -1987,11 +2340,24 @@ kbd {
 .page-navigation input {
   font-size: 11px;
 }
+.page-number {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.page-total {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+  white-space: nowrap;
+  user-select: none;
+}
 @media (max-width: 1000px) {
   .library-content {
     padding: 35px 28px;
   }
-  .library-tab-panel {
+  .library-tab-panel,
+  .global-workbench {
     --sidebar-width: var(--library-sidebar-width, 210px);
   }
   .neoread-title {
@@ -2030,7 +2396,7 @@ kbd {
     gap: 6px;
   }
   .neoread-toolbar {
-    padding: 0 8px;
+    padding-inline: 8px;
   }
   .toolbar-actions {
     gap: 0;
@@ -2515,12 +2881,71 @@ kbd {
 .api-model-list {
   max-height: 16rem;
   overflow-y: auto;
+  scrollbar-width: none;
+}
+.api-model-list::-webkit-scrollbar {
+  display: none;
 }
 .api-model-list .agent-check-status {
   margin-top: 0;
 }
 .api-model-list > li + li {
   border-top: 1px solid var(--border);
+}
+/* Disable/remove controls sit beside the name and appear with the row. */
+.api-model-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.api-model-list li:hover .api-model-actions,
+.api-model-list li:focus-within .api-model-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .api-model-actions {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .api-model-actions {
+    transition: none;
+  }
+}
+/* A disabled model is one control: clicking anywhere on the row enables it. */
+.api-model-disabled {
+  display: flex;
+  width: 100%;
+  min-height: 2.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.25rem;
+  font-size: 0.875rem;
+  text-align: left;
+  color: var(--muted-foreground);
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 150ms ease-out;
+}
+.api-model-disabled:hover,
+.api-model-disabled:focus-visible {
+  opacity: 1;
+}
+.api-model-disabled:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm, 4px);
+}
+.api-model-disabled:disabled {
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .api-model-disabled {
+    transition: none;
+  }
 }
 
 /* Native macOS controls occupy this sidebar space; web/other platforms keep
@@ -2558,12 +2983,15 @@ kbd {
   :is(button, input, a, select, textarea, [role="button"], .research-header label) {
   -webkit-app-region: no-drag;
 }
-.app[data-platform="darwin"] .neoread-toolbar,
+.app[data-platform="darwin"] .neoread-toolbar {
+  padding-left: 104px;
+}
+/* The traffic lights are wider than the collapsed rail. */
 .app[data-platform="darwin"]
-  .library-sidebar.collapsed
+  .library-sidebar[data-collapsed]
   + .library-main
   .library-topbar {
-  padding-left: 104px;
+  padding-left: 44px;
 }
 
 .reference-list {
@@ -2641,6 +3069,11 @@ kbd {
   padding: 2px 3px 6px;
   pointer-events: auto;
   z-index: 1;
+}
+/* On a zoomed-out PDF page the capsule shrinks with the page (PDF.js sets
+   --scale-factor to the zoom × 96/72), but never grows past its normal size. */
+.neoread-block-hover > .block-actions {
+  zoom: min(1, calc(var(--scale-factor, 1.3333) * 0.75));
 }
 /* Translucent capsule behind the buttons, excluding the pointer bridge. */
 .block-actions::before {
@@ -3278,8 +3711,12 @@ kbd {
   border-radius: 2px;
   background: var(--primary);
 }
-.paper-nav-node[data-placement="before"]::after { top: 0; }
-.paper-nav-node[data-placement="after"]::after { bottom: 0; }
+.paper-nav-node[data-placement="before"]::after {
+  top: 0;
+}
+.paper-nav-node[data-placement="after"]::after {
+  bottom: 0;
+}
 .paper-nav-node > .nav-item.paper-nav-item {
   width: 100%;
   padding-left: calc(12px + var(--depth, 0) * 14px);
@@ -3413,7 +3850,7 @@ kbd {
   overflow-y: auto;
   padding: 8px 20px 24px;
 }
-/* Batch actions float beside the batch button so entering batch mode never
+/* Batch actions float beside the workbench entry so entering batch mode never
    shifts the list; the pane's bottom padding keeps the last row uncovered. */
 .paper-batch-bar {
   position: absolute;
@@ -3834,29 +4271,27 @@ body[data-resizing] * {
 .book-library-body {
   position: relative;
 }
-/* Batch selection floats over the bottom-right of the list, below detail
+/* The workbench entry floats over the bottom-right of the list, below detail
    sheets; the list keeps room so its last row is never covered. */
-.library-batch-fab {
+.library-fab {
   position: absolute;
   z-index: 15;
   right: 20px;
   bottom: 20px;
   border-radius: 999px;
+  background: var(--background);
   box-shadow:
     0 8px 24px -8px rgb(0 0 0 / 0.28),
     0 1px 3px rgb(0 0 0 / 0.08);
 }
-.library-batch-fab[aria-pressed="false"] {
-  background: var(--background);
-}
-:root:not([data-reduced-motion="true"]) .library-batch-fab {
+:root:not([data-reduced-motion="true"]) .library-fab {
   transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-:root:not([data-reduced-motion="true"]) .library-batch-fab:active {
+:root:not([data-reduced-motion="true"]) .library-fab:active {
   transform: scale(0.95);
 }
-.paper-list-pane:has(+ .library-batch-fab),
-.book-list-pane:has(+ .library-batch-fab) {
+.paper-list-pane:has(+ .library-fab),
+.book-list-pane:has(+ .library-fab) {
   padding-bottom: 76px;
 }
 .detail-sheet {
@@ -4091,9 +4526,6 @@ textarea.paper-title-input {
 .paper-abstract p[data-open="true"] {
   display: block;
 }
-.paper-related {
-  margin-top: 16px;
-}
 .paper-related h3,
 .paper-attachments h3 {
   font-size: 12px;
@@ -4112,7 +4544,6 @@ textarea.paper-title-input {
   font-weight: 400;
 }
 .paper-attachments {
-  margin-top: 16px;
   min-width: 0;
   border-radius: 6px;
 }
@@ -4121,11 +4552,91 @@ textarea.paper-title-input {
   outline: 1px dashed var(--ring);
   outline-offset: 4px;
 }
-.paper-attachments-empty {
-  margin: 4px 0;
-  padding: 8px 0;
-  color: var(--muted-foreground);
+.paper-notes {
+  min-width: 0;
+}
+.paper-notes-trigger.paper-notes-trigger {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  padding-inline: 0;
   font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.paper-notes-trigger.paper-notes-trigger:is(:hover, [aria-expanded="true"]) {
+  background: transparent;
+  color: var(--foreground);
+}
+.paper-notes-chevron.paper-notes-chevron {
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  transition: transform 150ms ease-out;
+}
+.paper-notes-trigger[aria-expanded="true"] .paper-notes-chevron {
+  transform: rotate(90deg);
+}
+:root[data-reduced-motion="true"] .paper-notes-chevron.paper-notes-chevron {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .paper-notes-chevron.paper-notes-chevron {
+    transition: none;
+  }
+}
+.paper-notes-empty {
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.paper-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+/* The note renders as Markdown, clipped to about six lines until opened. */
+.paper-notes-note {
+  max-height: calc(13px * 1.65 * 6);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.paper-notes-note[data-open="true"] {
+  max-height: none;
+  mask-image: none;
+}
+.paper-notes-note .message-markdown > :first-child {
+  margin-top: 0;
+}
+.paper-note-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.paper-note-item blockquote {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted-foreground);
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+.paper-note-item p {
+  white-space: pre-line;
+}
+.paper-note-page {
+  font-size: 11px;
+  color: var(--muted-foreground);
 }
 .paper-attachment-item.paper-attachment-item {
   height: auto;
@@ -4743,11 +5254,62 @@ textarea.citation-preview {
 .paper-tag-options {
   align-content: flex-start;
   max-height: 200px;
+  padding-block-start: 5px;
+  padding-inline-end: 5px;
   overflow-y: auto;
   scrollbar-width: none;
 }
 .paper-tag-options::-webkit-scrollbar {
   display: none;
+}
+.paper-tag-actions {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.paper-tag-actions .paper-tag-option {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.paper-tag-remove {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: -4px;
+  inset-inline-end: -4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.paper-tag-remove::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--background);
+}
+.paper-tag-remove:is(:hover, :focus-visible) {
+  color: color-mix(in oklch, var(--destructive) 70%, var(--foreground));
+}
+.paper-tag-remove:is(:hover, :focus-visible)::before {
+  border-color: color-mix(in oklch, var(--destructive) 28%, var(--border));
+  background: color-mix(in oklch, var(--destructive) 12%, var(--background));
+}
+@media (hover: hover) {
+  .paper-tag-remove {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .paper-tag-actions:hover .paper-tag-remove,
+  .paper-tag-actions:focus-within .paper-tag-remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .paper-tag-summary {
   -webkit-app-region: no-drag;
@@ -4807,15 +5369,9 @@ textarea.citation-preview {
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
 }
-:is(.paper-note, .paper-note-dialog) .paper-note-rich .ProseMirror,
+:is(.paper-note, .paper-note-dialog) .paper-note-rich .cm-content,
 :is(.paper-note, .paper-note-dialog) textarea.paper-note-editor-input {
   padding: 10px 14px;
-}
-:is(.paper-note, .paper-note-dialog)
-  .paper-note-rich
-  .ProseMirror
-  > :first-child {
-  margin-top: 0;
 }
 .paper-note-actions > .paper-note-status {
   margin-right: 8px;
@@ -4853,7 +5409,7 @@ textarea.citation-preview {
 .paper-note-editor-message {
   margin: 0;
 }
-/* Column flex lets the ProseMirror surface fill the box, so clicks below
+/* Column flex lets the editor surface fill the box, so clicks below
    the last line still land in the editor; % min-heights don't chain. */
 .paper-note-rich {
   display: flex;
@@ -4870,16 +5426,7 @@ textarea.citation-preview {
 .paper-note-rich[hidden] {
   display: none;
 }
-.paper-note-rich .ProseMirror {
-  flex: 1 0 auto;
-  padding: 20px 24px;
-  outline: none;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  line-height: 1.8;
-}
-.paper-note-rich > div,
-.paper-note-rich .milkdown {
+.paper-note-rich > .note-editor-mount {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;
@@ -4887,45 +5434,6 @@ textarea.citation-preview {
 .paper-note-rich:focus-within {
   border-color: var(--ring);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 18%, transparent);
-}
-.paper-note-rich [data-note-link] {
-  color: var(--primary);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.paper-note-rich li[data-item-type="task"] {
-  position: relative;
-  list-style: none;
-}
-.paper-note-rich li[data-item-type="task"] > input {
-  position: absolute;
-  top: 0.45em;
-  left: -1.4em;
-  accent-color: var(--primary);
-  cursor: pointer;
-}
-.paper-note-rich .ProseMirror-selectednode {
-  outline: 2px solid var(--ring);
-}
-.paper-note-rich table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.paper-note-rich td,
-.paper-note-rich th {
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-}
-.paper-note-rich .markdown-math.display {
-  overflow-x: auto;
-}
-.paper-note-rich .ProseMirror-separator,
-.paper-note-rich .ProseMirror-trailingBreak {
-  display: inline;
-}
-.paper-note-rich .ProseMirror-separator {
-  margin: 0;
-  border: 0;
 }
 textarea.paper-note-editor-input {
   flex: 1;
@@ -4976,10 +5484,6 @@ textarea.paper-note-editor-input {
   border-radius: 6px;
   box-shadow: 0 0 0 1px var(--border);
 }
-.note-image-node.ProseMirror-selectednode img {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
 :root:not([data-reduced-motion="true"]) {
   .paper-note-rich,
   .paper-note-editor-input {
@@ -4993,7 +5497,7 @@ textarea.paper-note-editor-input {
   .annotation-markdown-editor .paper-note-editor-input {
     animation: annotation-editor-enter 180ms cubic-bezier(0.2, 0, 0, 1);
   }
-  .paper-note-rich .ProseMirror {
+  .paper-note-rich .cm-content {
     animation: paper-note-content-enter 140ms ease-out;
   }
 }
@@ -5045,27 +5549,112 @@ textarea.paper-note-editor-input {
   textarea.paper-note-editor-input::-webkit-scrollbar {
   display: none;
 }
-.annotation-markdown-editor .paper-note-rich .ProseMirror,
+.annotation-markdown-editor .paper-note-rich .cm-content,
 .annotation-markdown-editor textarea.paper-note-editor-input {
   padding: 8px 10px;
   font-size: 13px;
   line-height: 1.7;
 }
-.annotation-markdown-editor .ProseMirror > :first-child,
 .note-card > .message-markdown > :first-child,
 [data-annotation-preview] .message-markdown > :first-child {
   margin-top: 0;
 }
-.annotation-markdown-editor .ProseMirror > :last-child,
 [data-annotation-preview] .message-markdown > :last-child {
   margin-bottom: 0;
 }
 
-.paper-note-rich [data-note-math] {
-  cursor: pointer;
-  border-radius: 3px;
+/* Note colors: the reader highlight palette, brighter in dark mode. Notes
+   store the hex; renderers map palette values to these tokens. */
+:root {
+  --note-yellow: #b98a1c;
+  --note-green: #3d9a5f;
+  --note-blue: #3b7fd0;
+  --note-red: #d2574d;
+  --note-mark-yellow: color-mix(in srgb, #e6b94c 38%, transparent);
+  --note-mark-green: color-mix(in srgb, #6cc58c 34%, transparent);
+  --note-mark-blue: color-mix(in srgb, #5b9fe8 30%, transparent);
+  --note-mark-red: color-mix(in srgb, #e8746b 30%, transparent);
 }
-.paper-note-rich [data-note-math]:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+.dark {
+  --note-yellow: #edc96a;
+  --note-green: #86d6a2;
+  --note-blue: #82b6ef;
+  --note-red: #f0958d;
+  --note-mark-yellow: color-mix(in srgb, #e6b94c 30%, transparent);
+  --note-mark-green: color-mix(in srgb, #6cc58c 28%, transparent);
+  --note-mark-blue: color-mix(in srgb, #5b9fe8 28%, transparent);
+  --note-mark-red: color-mix(in srgb, #e8746b 28%, transparent);
+}
+:is(.note-highlight, .cm-note-highlight) {
+  border-radius: 2px;
+  color: inherit;
+  background: var(--note-mark-yellow);
+}
+:is(.note-highlight, .cm-note-highlight)[data-note-color="green"] {
+  background: var(--note-mark-green);
+}
+:is(.note-highlight, .cm-note-highlight)[data-note-color="blue"] {
+  background: var(--note-mark-blue);
+}
+:is(.note-highlight, .cm-note-highlight)[data-note-color="red"] {
+  background: var(--note-mark-red);
+}
+:is(.note-color, .cm-note-color)[data-note-color="yellow"] {
+  color: var(--note-yellow);
+}
+:is(.note-color, .cm-note-color)[data-note-color="green"] {
+  color: var(--note-green);
+}
+:is(.note-color, .cm-note-color)[data-note-color="blue"] {
+  color: var(--note-blue);
+}
+:is(.note-color, .cm-note-color)[data-note-color="red"] {
+  color: var(--note-red);
+}
+/* Entering or leaving the reader: the library tray and the reader's centre
+   tray morph into each other (see tray-transition.ts). Names exist only during the
+   transition; background reader tabs never take part. */
+:root[data-tray-transition] .library-main,
+:root[data-tray-transition]
+  .reader-tab-panel:not([data-background])
+  .reading-pane {
+  view-transition-name: content-tray;
+}
+::view-transition-group(content-tray) {
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+::view-transition-old(content-tray),
+::view-transition-new(content-tray) {
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  animation-duration: 220ms;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+/* A citation in a rendered note: the label as a chip that opens the source. */
+.message-markdown a.note-cite-link {
+  display: inline;
+  margin-inline: 2px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.86em;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.message-markdown a.note-cite-link:hover {
+  color: var(--foreground);
+}
+.message-markdown a.note-cite-link svg {
+  display: inline;
+  width: 0.95em;
+  height: 0.95em;
+  margin-right: 4px;
+  vertical-align: -0.12em;
 }

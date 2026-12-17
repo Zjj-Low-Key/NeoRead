@@ -5,6 +5,7 @@ import {
   type SourceReference,
 } from "@neoread/core";
 import { contextReferences } from "../references";
+import { t } from "../i18n";
 
 // Mirrors the server request limit. Explicit quotations are never shortened.
 export const chatContextBytes = 256000;
@@ -39,11 +40,14 @@ export async function readingContext(
   let context = quotes
     .map((quote) => `[选区 · ${locationLabel(quote.location)}]\n${quote.text}`)
     .join("\n\n");
-  let references: SourceReference[] = quotes.map(({ text, location }) => ({
-    text,
-    location,
-    kind: "selection",
-  }));
+  let references: SourceReference[] = quotes.map(
+    ({ text, location, annotationId }) => ({
+      text,
+      location,
+      kind: "selection",
+      ...(annotationId ? { annotationId } : {}),
+    }),
+  );
   // Pi can use the reading position to retrieve text for an explicit summary.
   // Keep renderer text for explicit requests that also include images.
   if (useSection && hasImages && adapter) {
@@ -53,6 +57,6 @@ export async function readingContext(
       : [];
   }
   if (new TextEncoder().encode(context).length > chatContextBytes)
-    throw new Error("引用原文超过 256 KB，请减少引用内容或分开提问。");
+    throw new Error(t("引用的内容太长了，请少选一点或分开提问。"));
   return { context, references, readingLocation };
 }

@@ -1,10 +1,12 @@
 import { useId, useState } from "react";
+import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
 import { Input } from "@neoread/ui/components/input";
 import { Textarea } from "@neoread/ui/components/textarea";
 import { toast } from "sonner";
 import {
   Dialog,
+  DialogFooter,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -16,6 +18,8 @@ import {
   savePrompts,
   useCustomPrompts,
 } from "./chat/custom-prompts";
+import { t } from "./i18n";
+import { randomUUID } from "@neoread/api";
 
 export function CustomPromptSettings() {
   const id = useId();
@@ -32,9 +36,7 @@ export function CustomPromptSettings() {
     setPrompt("");
   }
   const failed = () =>
-    toast.error(
-      "无法保存常用 prompt，请检查连接或存储空间；最多 50 条，每条提示词不超过 16,000 UTF-8 字节。",
-    );
+    toast.error(t("无法保存常用提示词，请稍后重试（最多 50 条）。"));
   return (
     <section>
       <div className="settings-agent-heading">
@@ -48,7 +50,7 @@ export function CustomPromptSettings() {
             setOpen(true);
           }}
         >
-          添加
+          {t("添加")}
         </Button>
       </div>
       {error && (
@@ -63,7 +65,7 @@ export function CustomPromptSettings() {
             disabled={loading || saving}
             onClick={() => void loadPrompts()}
           >
-            重试
+            {t("重试")}
           </Button>
         </div>
       )}
@@ -75,8 +77,9 @@ export function CustomPromptSettings() {
             </span>
             <Button
               variant="ghost"
-              size="sm"
-              aria-label={`编辑 ${p.description}`}
+              size="icon-sm"
+              aria-label={t("编辑 {{name}}", { name: p.description })}
+              title={t("编辑")}
               disabled={busy}
               onClick={() => {
                 setEditing(p.id);
@@ -85,12 +88,13 @@ export function CustomPromptSettings() {
                 setOpen(true);
               }}
             >
-              编辑
+              <Pencil />
             </Button>
             <Button
-              variant="ghost"
-              size="sm"
-              aria-label={`删除 ${p.description}`}
+              variant="destructive-ghost"
+              size="icon-sm"
+              aria-label={t("删除 {{name}}", { name: p.description })}
+              title={t("删除")}
               disabled={busy}
               onClick={async () => {
                 if (await savePrompts(prompts.filter((x) => x.id !== p.id))) {
@@ -98,7 +102,7 @@ export function CustomPromptSettings() {
                 } else failed();
               }}
             >
-              删除
+              <Trash2 />
             </Button>
           </div>
         ))}
@@ -107,7 +111,7 @@ export function CustomPromptSettings() {
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editing ? "编辑常用 prompt" : "添加常用 prompt"}
+              {editing ? t("编辑常用提示词") : t("添加常用提示词")}
             </DialogTitle>
           </DialogHeader>
           <form
@@ -117,7 +121,7 @@ export function CustomPromptSettings() {
               if (busy || !description.trim() || !prompt.trim() || tooLong)
                 return;
               const next = {
-                id: editing ?? crypto.randomUUID(),
+                id: editing ?? randomUUID(),
                 description: description.trim(),
                 prompt: prompt.trim(),
               };
@@ -135,7 +139,7 @@ export function CustomPromptSettings() {
           >
             <div className="space-y-2">
               <label htmlFor={`${id}-description`} className="block text-sm">
-                功能描述
+                {t("名称")}
               </label>
               <Input
                 id={`${id}-description`}
@@ -147,7 +151,7 @@ export function CustomPromptSettings() {
             </div>
             <div className="space-y-2">
               <label htmlFor={`${id}-prompt`} className="block text-sm">
-                具体 prompt
+                {t("提示词内容")}
               </label>
               <Textarea
                 id={`${id}-prompt`}
@@ -166,29 +170,20 @@ export function CustomPromptSettings() {
                   role="alert"
                   className="text-sm text-destructive"
                 >
-                  提示词最多 16,000 UTF-8 字节，当前为{" "}
-                  {promptBytes(prompt.trim()).toLocaleString()}{" "}
-                  字节。请缩短后保存。
+                  {t("提示词太长了，请精简后再保存。")}
                 </p>
               )}
             </div>
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setOpen(false)}
-              >
-                取消
-              </Button>
+            <DialogFooter variant="action">
               <Button
                 type="submit"
                 disabled={
                   busy || !description.trim() || !prompt.trim() || tooLong
                 }
               >
-                保存
+                {t("保存")}
               </Button>
-            </div>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

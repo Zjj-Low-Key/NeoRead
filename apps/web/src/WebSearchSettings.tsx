@@ -239,7 +239,7 @@ export function WebSearchSettings({
                 });
               }}
             >
-              移除搜索密钥
+              移除 API Key
             </Button>
           </div>
         )}

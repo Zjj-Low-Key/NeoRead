@@ -7,15 +7,22 @@ import {
   type LibraryMode,
   type LibraryPreferences,
   type NeoReadLinkTarget,
+  type DocumentLocation,
 } from "@neoread/core";
 import { api } from "@neoread/api";
 import { readingSession } from "./reading-session";
 import { forgetProgress } from "./progress";
+import { trayTransition } from "./tray-transition";
+import { t } from "./i18n";
 let openRevision = 0;
 type ClosedTabGroup = {
   tabs: { id: string; index: number }[];
   activeId: string;
 };
+type WorkbenchTab = { active: boolean };
+
+const leaveWorkbench = (tab: WorkbenchTab | null) =>
+  tab?.active ? { active: false } : tab;
 
 function sessionPatch(
   theme: ReaderTheme,
@@ -36,21 +43,22 @@ function sessionPatch(
         : { ...theme, readingSession: { documentIds: tabIds, activeId } },
   };
 }
-const tabsEnabled = (theme: ReaderTheme) => theme.documentTabs === true;
-/** The tab bar also stays while turning tabs off closes the extra tabs. */
 export const documentTabsShown = (state: {
-  theme: ReaderTheme;
   tabIds: string[];
   closedTabGroups: ClosedTabGroup[];
+  workbench: WorkbenchTab | null;
 }) =>
-  tabsEnabled(state.theme)
-    ? state.tabIds.length > 0 || state.closedTabGroups.length > 0
-    : state.tabIds.length > 1;
+  !!state.workbench ||
+  state.tabIds.length > 0 ||
+  state.closedTabGroups.length > 0;
 export const useReaderStore = create<{
   documents: Document[];
   active: Document | null;
   tabIds: string[];
   visitedTabs: string[];
+  workbench: WorkbenchTab | null;
+  openWorkbench: () => void;
+  closeWorkbench: () => void;
   sessionReady: boolean;
   restoreSession: () => void;
   openMany: (documents: Document[]) => void;
@@ -67,8 +75,8 @@ export const useReaderStore = create<{
   trash: Document[];
   setTrash: (trash: Document[]) => void;
   /** A neoread:// target waiting for its document to open. */
-  linkTarget: NeoReadLinkTarget | null;
-  setLinkTarget: (target: NeoReadLinkTarget | null) => void;
+  linkTarget: ReaderLinkTarget | null;
+  setLinkTarget: (target: ReaderLinkTarget | null) => void;
   setLibraryPreferences: (preferences: LibraryPreferences) => void;
   setAIConfig: (config: AIConfig) => void;
   setAIModelSaving: (saving: boolean) => void;
@@ -80,14 +88,25 @@ export const useReaderStore = create<{
   active: null,
   tabIds: [],
   visitedTabs: [],
+  workbench: null,
+  openWorkbench: () => {
+    if (get().workbench?.active) return;
+    ++openRevision;
+    set({ workbench: { active: true } });
+  },
+  closeWorkbench: () => {
+    ++openRevision;
+    set({ workbench: null });
+  },
   sessionReady: false,
   closedTabGroups: [],
   restoreSession: () =>
     set((state) => {
       if (state.sessionReady) return state;
-      const session = tabsEnabled(state.theme)
-        ? readingSession(state.theme.readingSession, state.documents)
-        : { documentIds: [], activeId: null };
+      const session = readingSession(
+        state.theme.readingSession,
+        state.documents,
+      );
       const active =
         state.documents.find((d) => d.id === session.activeId) ?? null;
       return {
@@ -107,6 +126,7 @@ export const useReaderStore = create<{
           [...new Set([...state.tabIds, ...documents.map((d) => d.id)])],
           active,
         ),
+        workbench: leaveWorkbench(state.workbench),
         visitedTabs: [...new Set([...state.visitedTabs, active.id])],
         sessionReady: true,
       };
@@ -122,44 +142,56 @@ export const useReaderStore = create<{
       ids.splice(to, 0, id);
       return sessionPatch(state.theme, ids, state.active);
     }),
-  closeTabs: (requested) =>
-    set((state) => {
-      const removing = new Set(requested);
-      const closed = state.tabIds.flatMap((id, index) =>
-        removing.has(id) ? [{ id, index }] : [],
-      );
-      if (!closed.length) return state;
-      const ids = state.tabIds.filter((id) => !removing.has(id));
-      const activeRemoved = state.active && removing.has(state.active.id);
-      const index = state.tabIds.indexOf(state.active?.id ?? "");
-      const neighbor =
-        state.tabIds.slice(index + 1).find((id) => !removing.has(id)) ??
-        state.tabIds
-          .slice(0, index)
-          .reverse()
-          .find((id) => !removing.has(id));
-      const active = activeRemoved
-        ? (state.documents.find((doc) => doc.id === neighbor) ?? null)
-        : state.active;
-      return {
-        ...sessionPatch(state.theme, ids, active),
-        visitedTabs: [
-          ...new Set([
-            ...state.visitedTabs.filter((id) => !removing.has(id)),
-            ...(active ? [active.id] : []),
-          ]),
-        ],
-        closedTabGroups: [
-          ...state.closedTabGroups,
-          {
-            tabs: closed,
-            activeId: activeRemoved
-              ? state.active!.id
-              : closed[closed.length - 1].id,
-          },
-        ].slice(-20),
-      };
-    }),
+  closeTabs: (requested) => {
+    const before = get();
+    const apply = () =>
+      set((state) => {
+        const removing = new Set(requested);
+        const closed = state.tabIds.flatMap((id, index) =>
+          removing.has(id) ? [{ id, index }] : [],
+        );
+        if (!closed.length) return state;
+        const ids = state.tabIds.filter((id) => !removing.has(id));
+        const activeRemoved = state.active && removing.has(state.active.id);
+        const index = state.tabIds.indexOf(state.active?.id ?? "");
+        const neighbor =
+          state.tabIds.slice(index + 1).find((id) => !removing.has(id)) ??
+          state.tabIds
+            .slice(0, index)
+            .reverse()
+            .find((id) => !removing.has(id));
+        const active = activeRemoved
+          ? (state.documents.find((doc) => doc.id === neighbor) ?? null)
+          : state.active;
+        return {
+          ...sessionPatch(state.theme, ids, active),
+          visitedTabs: [
+            ...new Set([
+              ...state.visitedTabs.filter((id) => !removing.has(id)),
+              ...(active ? [active.id] : []),
+            ]),
+          ],
+          closedTabGroups: [
+            ...state.closedTabGroups,
+            {
+              tabs: closed,
+              activeId: activeRemoved
+                ? state.active!.id
+                : closed[closed.length - 1].id,
+            },
+          ].slice(-20),
+        };
+      });
+    // Closing every tab from the reader returns to the library.
+    if (
+      !before.workbench?.active &&
+      before.active &&
+      requested.includes(before.active.id) &&
+      before.tabIds.every((id) => requested.includes(id))
+    )
+      trayTransition(apply);
+    else apply();
+  },
   reopenTabs: () => {
     let opened: Document | null = null;
     set((state) => {
@@ -181,6 +213,7 @@ export const useReaderStore = create<{
         opened = state.documents.find((doc) => doc.id === selected)!;
         return {
           ...sessionPatch(state.theme, ids, opened),
+          workbench: leaveWorkbench(state.workbench),
           visitedTabs: [...new Set([...state.visitedTabs, selected])],
           closedTabGroups: groups,
         };
@@ -233,32 +266,18 @@ export const useReaderStore = create<{
     }),
   open: (active) => {
     ++openRevision;
-    set((state) => {
-      // Without tabs, a document replaces the current one and the library
-      // releases it, as before tabs existed.
-      if (!tabsEnabled(state.theme)) {
-        const ids = active ? [active.id] : [];
-        return {
-          ...sessionPatch(state.theme, ids, active),
-          visitedTabs: ids,
-          sessionReady: true,
-        };
-      }
-      return {
-        ...sessionPatch(
-          state.theme,
-          active && !state.tabIds.includes(active.id)
-            ? [...state.tabIds, active.id]
-            : state.tabIds,
-          active,
-        ),
-        visitedTabs:
-          active && !state.visitedTabs.includes(active.id)
-            ? [...state.visitedTabs, active.id]
-            : state.visitedTabs,
-        sessionReady: true,
-      };
-    });
+    set((state) => ({
+      ...sessionPatch(
+        state.theme,
+        active ? [...new Set([...state.tabIds, active.id])] : state.tabIds,
+        active,
+      ),
+      workbench: leaveWorkbench(state.workbench),
+      visitedTabs: active
+        ? [...new Set([...state.visitedTabs, active.id])]
+        : state.visitedTabs,
+      sessionReady: true,
+    }));
   },
   setTheme: (patch) =>
     set((state) => ({ theme: { ...state.theme, ...patch } })),
@@ -302,7 +321,7 @@ let pendingFolderMove: Promise<void> | undefined;
 /** Apply locally at once; writes are serialized so the last change wins. */
 export function updateLibraryPreferences(
   patch: Partial<LibraryPreferences>,
-  move?: { from: string; to?: string },
+  move?: { library: LibraryMode; from: string; to?: string },
 ) {
   const state = useReaderStore.getState();
   const next = { ...state.libraryPreferences, ...patch };
@@ -316,10 +335,10 @@ export function updateLibraryPreferences(
       await dependency;
       if (move)
         await api.changeLibraryFolder(
-          "papers",
+          move.library,
           move.from,
           move.to,
-          next.papers,
+          next[move.library],
         );
       else await api.saveLibraryPreferences(next);
     });
@@ -348,22 +367,28 @@ export async function refreshTrash() {
   const trash = await api.trash(libraryMode(state.libraryPreferences));
   if (revision === trashRevision) useReaderStore.getState().setTrash(trash);
 }
-/** Validate new paper readers and link targets; a mounted tab can switch immediately. */
+type ReaderLinkTarget = NeoReadLinkTarget & {
+  location?: DocumentLocation;
+  /** A citation clicked in a note: the note stays in the side panel. */
+  fromNote?: boolean;
+};
+
+/** Check the persisted parsing stage before entering a paper reader. */
 export async function openLibraryDocument(
   doc: Document,
-  target?: NeoReadLinkTarget,
+  target?: ReaderLinkTarget,
 ) {
   const revision = ++openRevision;
-  const { theme, visitedTabs } = useReaderStore.getState();
+  const { visitedTabs } = useReaderStore.getState();
   if (
     doc.library === "papers" &&
-    (target || !tabsEnabled(theme) || !visitedTabs.includes(doc.id))
+    (target || !visitedTabs.includes(doc.id))
   ) {
     const jobs = await api.processing();
     if (revision !== openRevision) return false;
     const job = jobs.find((job) => job.documentId === doc.id);
     if (!job || job.phase === "learning" || job.incomplete)
-      throw new Error("论文飞速解析中，请稍等");
+      throw new Error(t("论文飞速解析中，请稍等"));
   }
   const state = useReaderStore.getState();
   if (target && libraryMode(state.libraryPreferences) !== doc.library)
@@ -374,15 +399,14 @@ export async function openLibraryDocument(
 }
 
 /** Open the document a neoread:// link points to, in its own library. */
-export async function openLinkTarget(target: NeoReadLinkTarget) {
+export async function openLinkTarget(target: ReaderLinkTarget) {
   let doc = useReaderStore.getState().documents.find((d) => d.id === target.id);
   if (!doc) {
     await refreshLibrary();
     doc = useReaderStore.getState().documents.find((d) => d.id === target.id);
   }
   if (!doc) return false;
-  await openLibraryDocument(doc, target);
-  return true;
+  return openLibraryDocument(doc, target);
 }
 
 let parsedRevision = 0;
@@ -406,12 +430,12 @@ export async function openWhenParsed(id: string, onWaiting: () => void) {
     if (job && job.phase !== "learning") {
       if (job.incomplete)
         throw new Error(
-          job.warning || job.detail || "论文正文不完整，无法打开",
+          job.warning || job.detail || t("论文正文不完整，无法打开"),
         );
       break;
     }
     if (job && ["failed", "waiting", "paused"].includes(job.status))
-      throw new Error(job.detail || "论文解析没有完成，无法打开");
+      throw new Error(job.detail || t("论文解析没有完成，无法打开"));
     if (!waiting) {
       waiting = true;
       onWaiting();

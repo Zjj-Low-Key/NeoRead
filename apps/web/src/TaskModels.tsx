@@ -195,7 +195,7 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
                 const key = fields[task].efforts;
                 return { ...latest, [key]: { ...latest[key], [provider]: { ...latest[key]?.[provider], [model]: value as ReasoningEffort } } };
               })}>
-              <SelectTrigger className="w-full" aria-label={`${label} Effort`}><SelectValue>{fixedEffort ? "固定／自动" : effortLabel(effort)}</SelectValue></SelectTrigger>
+              <SelectTrigger className="w-full" aria-label={`${label}思考强度`}><SelectValue>{fixedEffort ? "固定／自动" : effortLabel(effort)}</SelectValue></SelectTrigger>
               <SelectContent>{efforts.filter(value => !effortInfo?.mappings || !!effortInfo.mappings[value]).map(value => <SelectItem key={value} value={value}>{effortLabel(value)}</SelectItem>)}</SelectContent>
             </Select>
           </>}

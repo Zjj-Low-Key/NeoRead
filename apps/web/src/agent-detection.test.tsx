@@ -13,6 +13,7 @@ vi.mock("@neoread/api", () => ({
   api: {
     ocr: () => readEmptyOCRStatus(),
     connectorStatus: vi.fn(async () => ({ available: true })),
+    gpu: async () => ({ supported: true, enabled: true, notice: false }),
     journalRankConfig: vi.fn(async () => ({
       enabled: true,
       hasKey: false,
@@ -35,6 +36,7 @@ vi.mock("@neoread/ui/components/dialog", () => {
     Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
       open ? <div>{children}</div> : null,
     DialogContent: Content,
+    DialogFooter: Content,
     DialogHeader: Content,
     DialogTitle: Content,
     DialogDescription: Content,

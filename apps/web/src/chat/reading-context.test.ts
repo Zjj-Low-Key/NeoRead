@@ -110,5 +110,34 @@ it("keeps long explicit quotations intact and rejects oversized UTF-8 input", as
       false,
       false,
     ),
-  ).rejects.toThrow("256 KB");
+  ).rejects.toThrow("引用的内容太长了");
+});
+
+it("keeps which saved annotation a quotation came from", async () => {
+  const reader = {
+    getLocation: () => ({ type: "pdf" as const, page: 1 }),
+    getContext: vi.fn(async () => ""),
+  };
+  const result = await readingContext(
+    reader,
+    [
+      { text: "from the reader", location: { type: "pdf", page: 2 } },
+      {
+        text: "from a note",
+        location: { type: "pdf", page: 3 },
+        annotationId: "saved",
+      },
+    ],
+    false,
+    false,
+  );
+  expect(result.references).toEqual([
+    { text: "from the reader", location: { type: "pdf", page: 2 }, kind: "selection" },
+    {
+      text: "from a note",
+      location: { type: "pdf", page: 3 },
+      kind: "selection",
+      annotationId: "saved",
+    },
+  ]);
 });

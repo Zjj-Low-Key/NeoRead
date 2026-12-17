@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { LayoutGrid, List, Trash2, X } from "lucide-react";
 import type { Document } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
@@ -9,7 +10,12 @@ import {
   SelectContent,
   SelectItem,
 } from "@neoread/ui/components/select";
-import { libraryTags, initialFilters, type LibraryFilters } from "./library";
+import {
+  libraryTags,
+  initialFilters,
+  tagKey,
+  type LibraryFilters,
+} from "./library";
 
 function Choice({
   label,
@@ -58,76 +64,68 @@ export function LibraryFilterBar({
   count: number;
 }) {
   const tags = libraryTags(documents);
-  const changed =
-    filters.format !== "all" ||
-    filters.reading !== "all" ||
-    filters.tags.length > 0;
+  const changed = filters.format !== "all" || filters.tags.length > 0;
   return (
     <div className="library-filter-bar">
       <Choice
-        label="文件格式筛选"
+        label={t("文件格式筛选")}
         value={filters.format}
-        options={{ all: "全部格式", epub: "EPUB", pdf: "PDF" }}
+        options={{ all: t("全部格式"), epub: "EPUB", pdf: "PDF" }}
         onChange={(format) => onChange({ ...filters, format })}
-      />
-      <Choice
-        label="阅读状态筛选"
-        value={filters.reading}
-        options={{
-          all: "全部阅读状态",
-          unread: "未读",
-          reading: "阅读中",
-          finished: "已读完",
-        }}
-        onChange={(reading) => onChange({ ...filters, reading })}
       />
       <Select
         multiple
         value={filters.tags}
         onValueChange={(tags) => onChange({ ...filters, tags })}
       >
-        <SelectTrigger aria-label="标签筛选（同时包含所选标签）">
+        <SelectTrigger aria-label={t("标签筛选（同时包含所选标签）")}>
           <SelectValue>
-            {filters.tags.length ? `标签 · ${filters.tags.length}` : "全部标签"}
+            {filters.tags.length
+              ? t("标签 · {{count}}", { count: filters.tags.length })
+              : t("全部标签")}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           {tags.length ? (
             tags.map((tag) => (
-              <SelectItem key={tag.toLowerCase()} value={tag.toLowerCase()}>
+              <SelectItem key={tagKey(tag)} value={tagKey(tag)}>
                 {tag}
               </SelectItem>
             ))
           ) : (
-            <p className="p-3 text-sm text-muted-foreground">暂无标签</p>
+            <p className="p-3 text-sm text-muted-foreground">{t("暂无标签")}</p>
           )}
         </SelectContent>
       </Select>
       <Choice
-        label="文档排序"
+        label={t("文档排序")}
         value={filters.sort}
-        options={{ recent: "最近打开", added: "最近导入", title: "标题排序" }}
+        options={{
+          recent: t("最近打开"),
+          added: t("最近导入"),
+          title: t("标题排序"),
+        }}
         onChange={(sort) => onChange({ ...filters, sort })}
       />
       {changed && (
         <Button
           size="icon-sm"
           variant="destructive-ghost"
-          aria-label="清除筛选"
-          title="清除筛选"
+          aria-label={t("清除筛选")}
+          title={t("清除筛选")}
           onClick={() => onChange({ ...initialFilters, sort: filters.sort })}
         >
           <Trash2 />
         </Button>
       )}
       <span className="text-xs text-muted-foreground" role="status">
-        {count} 份文档
+        {t("{{count}} 份文档", { count })}
       </span>
       <div className="flex gap-1">
         <Button
           size="icon-sm"
           variant={view === "grid" ? "secondary" : "ghost"}
-          aria-label="网格视图"
+          aria-label={t("网格视图")}
           aria-pressed={view === "grid"}
           onClick={() => onViewChange("grid")}
         >
@@ -136,7 +134,7 @@ export function LibraryFilterBar({
         <Button
           size="icon-sm"
           variant={view === "list" ? "secondary" : "ghost"}
-          aria-label="列表视图"
+          aria-label={t("列表视图")}
           aria-pressed={view === "list"}
           onClick={() => onViewChange("list")}
         >
@@ -159,14 +157,14 @@ export function LibraryTagFilters({
   const tags = libraryTags(documents);
   return (
     <div className="library-tag-filters">
-      <span className="text-xs text-muted-foreground">同时包含</span>
+      <span className="text-xs text-muted-foreground">{t("同时包含")}</span>
       {filters.tags.map((tag) => (
         <Badge key={tag} variant="secondary">
-          {tags.find((t) => t.toLowerCase() === tag) ?? tag}
+          {tags.find((t) => tagKey(t) === tag) ?? tag}
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label={`取消筛选 ${tag}`}
+            aria-label={t("取消筛选 {{tag}}", { tag })}
             onClick={() =>
               onChange({
                 ...filters,

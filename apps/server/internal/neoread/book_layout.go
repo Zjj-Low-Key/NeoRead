@@ -13,15 +13,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// The adapter list does not change while the server runs.
+var detectDiscreteGPU = sync.OnceValues(discreteGPU)
 
 // Parse long chapters in bounded worker runs, continuing automatically.
 const bookLayoutPages = 30
 
 const layoutIdleTimeout = 30 * time.Minute
 
-var errLayoutIdle = errors.New("PDF 解析长时间无进展")
+var errLayoutIdle = generationError(ErrorTimeout, "PDF 解析长时间无进展")
 
 type PageRange struct {
 	From int `json:"fromPage"`
@@ -44,37 +48,78 @@ func (s *Server) runLayout(ctx context.Context, d Document, work string, from, t
 	return s.Store.verifyOriginal(ctx, d, original)
 }
 
-// Layout keeps chart/image panels at or above this score; lower values find
-// more subfigures. Panels below 0.5 still need a numbered caption to survive.
-const (
-	defaultLayoutPanelConfidence = 0.35
-	minLayoutPanelConfidence     = 0.2
-	maxLayoutPanelConfidence     = 0.5
-)
+// A native crash while drawing one page must not cost the whole document:
+// the parse runs again without rendering that page, which then keeps only
+// its text. A document gets at most this many such pages.
+const maxLayoutSkippedPages = 3
 
-func (s *Server) layoutPanelConfidence() float64 {
-	var body string
-	var settings struct {
-		LayoutPanelConfidence *float64 `json:"layoutPanelConfidence"`
+// layoutORTProvider picks the provider for a new parse: CPU when forced, on
+// Linux, on Windows without a discrete GPU, or when the user turned GPU
+// acceleration off.
+func (s *Server) layoutORTProvider() string {
+	if os.Getenv("NEOREAD_ORT_EP") == "cpu" {
+		return "cpu"
 	}
-	if s.Store.DB.QueryRow("SELECT value FROM settings WHERE key='neoread'").Scan(&body) == nil {
-		_ = json.Unmarshal([]byte(body), &settings)
+	if supported, reason, adapters := gpuSupport(); !supported {
+		if reason == "no_discrete_gpu" && s.gpuAbsenceLogged.CompareAndSwap(false, true) {
+			s.diagnosticEvent(slog.LevelInfo, "pdf.parse.no_discrete_gpu", "adapters", adapters)
+		}
+		return "cpu"
 	}
-	if v := settings.LayoutPanelConfidence; v != nil && *v >= minLayoutPanelConfidence && *v <= maxLayoutPanelConfidence {
-		return *v
+	if !s.gpuAccelerationEnabled() {
+		return "cpu"
 	}
-	return defaultLayoutPanelConfidence
+	return "auto"
 }
 
-func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work string, from, to int, p *Processing, idleTimeout time.Duration) (result error) {
-	runID := id()
+// layoutONNXStage reports a stage that runs ONNX, and so WebGPU when enabled.
+// OCR counts only for PaddleOCR; Apple's system OCR does not use ONNX.
+func layoutONNXStage(stage, ocrEngine string) bool {
+	return stage == "session_create" || stage == "page_inference" || (stage == "page_ocr" && ocrEngine == "paddle")
+}
+
+// runLayoutWithIdleTimeout retries a run that failed or hung on the GPU once
+// on CPU; when CPU succeeds, GPU acceleration is turned off for later parses.
+// The worker may also fall back on its own when WebGPU session creation
+// throws; a successful parse after that turns GPU acceleration off too.
+func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work string, from, to int, p *Processing, idleTimeout time.Duration) error {
+	skip := []int{}
+	ortProvider := s.layoutORTProvider()
+	fellBack := ""
+	recovered := false
+	for {
+		runID := id()
+		crashed, fallbackCPU, err := s.runLayoutOnce(ctx, runID, d, work, from, to, p, idleTimeout, skip, ortProvider, &recovered)
+		if fallbackCPU {
+			ortProvider, fellBack = "cpu", runID
+			continue
+		}
+		if crashed == 0 || len(skip) == maxLayoutSkippedPages {
+			if err == nil && (fellBack != "" || recovered) {
+				if fellBack == "" {
+					fellBack = runID
+				}
+				s.disableGPUAfterFallback(fellBack, d.ID)
+			}
+			return err
+		}
+		skip = append(skip, crashed)
+	}
+}
+
+// runLayoutOnce runs the parser process once. crashed is the page whose
+// rendering killed it, or zero for any other outcome; fallbackCPU reports a
+// GPU session/inference failure or timeout that should be retried on CPU.
+// recovered is set when the worker itself switched from WebGPU to CPU.
+func (s *Server) runLayoutOnce(ctx context.Context, runID string, d Document, work string, from, to int, p *Processing, idleTimeout time.Duration, skip []int, ortProvider string, recovered *bool) (crashed int, fallbackCPU bool, result error) {
 	started := time.Now()
 	lastStage := "prepare"
+	lastPage := 0
 	exitCode := -1
+	signal := ""
 	stderr := &layoutStderr{}
 	engine, modelDir := s.workerOCREnv()
-	panelConfidence := s.layoutPanelConfidence()
-	s.diagnosticEvent(slog.LevelInfo, "pdf.parse.start", "runId", runID, "documentId", d.ID, "fromPage", from, "toPage", to, "ocrEngine", engine, "panelConfidence", panelConfidence)
+	s.diagnosticEvent(slog.LevelInfo, "pdf.parse.start", "runId", runID, "documentId", d.ID, "fromPage", from, "toPage", to, "ocrEngine", engine, "ortProvider", ortProvider, "skipRenderPages", skip)
 	defer func() {
 		level := slog.LevelInfo
 		outcome := "complete"
@@ -83,7 +128,7 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 			outcome = "failed"
 		}
 		s.diagnosticEvent(level, "pdf.parse.finish", "runId", runID, "documentId", d.ID,
-			"stage", lastStage, "outcome", outcome, "exitCode", exitCode,
+			"stage", lastStage, "page", lastPage, "outcome", outcome, "ortProvider", ortProvider, "exitCode", exitCode, "signal", signal,
 			"fromPage", from, "toPage", to,
 			"exitCodeHex", layoutExitHex(exitCode), "nativeDiagnostics", stderr.nativeCodes(), "nativeTrace", stderr.nativeTrace(),
 			"durationMs", time.Since(started).Milliseconds(), "stderrBytes", stderr.total,
@@ -93,10 +138,10 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 	worker := os.Getenv("NEOREAD_PROCESSOR")
 	node := os.Getenv("NEOREAD_NODE")
 	if worker == "" || node == "" {
-		return errors.New("本地解析程序未启动，请重新构建并打开 NeoRead")
+		return 0, false, generationError(ErrorLocalParse, "本地解析程序未启动，请重新构建并打开 NeoRead")
 	}
 	if err := os.RemoveAll(work); err != nil {
-		return errors.New("无法清理未完成的解析")
+		return 0, false, generationError(ErrorSave, "无法清理未完成的解析")
 	}
 	// A long scan can take hours while making steady page progress. Bound
 	// inactivity instead of total runtime, while retaining caller cancellation.
@@ -104,25 +149,33 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 	defer cancel(nil)
 	idle := time.AfterFunc(idleTimeout, func() { cancel(errLayoutIdle) })
 	defer idle.Stop()
-	args := []string{worker, "--input", s.Store.File(d), "--output", work,
-		"--panel-confidence", strconv.FormatFloat(panelConfidence, 'f', -1, 64)}
+	gpu := newGPUWatchdog(ortProvider, engine, func() { cancel(errGPUStageTimeout) })
+	defer gpu.stop()
+	args := []string{worker, "--input", s.Store.File(d), "--output", work}
 	if from > 0 {
 		args = append(args, "--from-page", strconv.Itoa(from), "--to-page", strconv.Itoa(to))
+	}
+	if len(skip) > 0 {
+		pages := make([]string, len(skip))
+		for i, page := range skip {
+			pages[i] = strconv.Itoa(page)
+		}
+		args = append(args, "--skip-render", strings.Join(pages, ","))
 	}
 	cmd := runtimeenv.CommandContext(child, node, args...)
 	// Disable ONNX telemetry before loading native modules to avoid its exit-time teardown crash.
 	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1", "NODE_USE_ENV_PROXY=1", "ORT_DISABLE_TELEMETRY=1",
-		"NEOREAD_OCR_ENGINE="+engine, "NEOREAD_OCR_MODEL_DIR="+modelDir)
+		"NEOREAD_ORT_EP="+ortProvider, "NEOREAD_OCR_ENGINE="+engine, "NEOREAD_OCR_MODEL_DIR="+modelDir)
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Dir = s.Store.Root
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return 0, false, generationError(ErrorLocalParse, "无法启动本地 PDF 解析程序")
 	}
 	lastStage = "process_start"
 	if err = cmd.Start(); err != nil {
-		return errors.New("无法启动本地 PDF 解析程序")
+		return 0, false, generationError(ErrorLocalParse, "无法启动本地 PDF 解析程序")
 	}
 	lastStage = "bootstrap"
 	s.diagnosticEvent(slog.LevelInfo, "pdf.parse.spawned", "runId", runID, "documentId", d.ID, "pid", cmd.Process.Pid)
@@ -140,7 +193,10 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 				continue
 			}
 			idle.Reset(idleTimeout)
-			lastStage = event.Stage
+			if event.Status == "start" {
+				gpu.stage(event.Stage)
+			}
+			lastStage, lastPage = event.Stage, event.Page
 			level := slog.LevelInfo
 			if event.Status == "failed" {
 				level = slog.LevelError
@@ -153,6 +209,16 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 				"rssBytes", event.RSSBytes, "heapUsedBytes", event.HeapUsedBytes,
 				"externalBytes", event.ExternalBytes, "freeMemoryBytes", event.FreeMemoryBytes,
 				"totalMemoryBytes", event.TotalMemoryBytes)
+			continue
+		case "gpu_fallback":
+			if ortProvider != "cpu" && !*recovered {
+				*recovered = true
+				s.diagnosticEvent(slog.LevelWarn, "pdf.parse.gpu_fallback", "runId", runID, "documentId", d.ID,
+					"reason", "session_error", "stage", lastStage, "page", lastPage)
+			}
+			// The worker now runs on CPU; GPU stage limits no longer apply.
+			gpu.stop()
+			gpu = nil
 			continue
 		case "scan":
 			if event.validScan() {
@@ -188,21 +254,35 @@ func (s *Server) runLayoutWithIdleTimeout(ctx context.Context, d Document, work 
 	err = cmd.Wait()
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
+		signal = layoutSignal(cmd.ProcessState)
 	}
 	if errors.Is(context.Cause(child), errLayoutIdle) {
 		lastStage = "timeout"
-		return errLayoutIdle
+		return 0, false, errLayoutIdle
+	}
+	if errors.Is(context.Cause(child), errGPUStageTimeout) {
+		s.diagnosticEvent(slog.LevelWarn, "pdf.parse.gpu_fallback", "runId", runID, "documentId", d.ID,
+			"reason", "timeout", "stage", lastStage, "page", lastPage)
+		lastStage = "gpu_timeout"
+		return 0, true, generationError(ErrorLocalParse, "PDF 解析未完成。请检查文件，或重新构建或安装 NeoRead 后重试")
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, false, ctx.Err()
 	}
 	if saveErr != nil {
-		return errors.New("无法保存解析进度")
+		return 0, false, generationError(ErrorSave, "无法保存解析进度")
 	}
 	if err != nil || scan.Err() != nil {
-		return errors.New("PDF 解析未完成。请检查文件，或重新构建或安装 NeoRead 后重试")
+		if scan.Err() == nil && lastStage == "page_render" && layoutCrashed(signal, exitCode) {
+			crashed = lastPage
+		} else if ortProvider != "cpu" && layoutONNXStage(lastStage, engine) {
+			fallbackCPU = true
+			s.diagnosticEvent(slog.LevelWarn, "pdf.parse.gpu_fallback", "runId", runID, "documentId", d.ID,
+				"reason", "crash", "stage", lastStage, "page", lastPage, "exitCode", exitCode, "exitCodeHex", layoutExitHex(exitCode), "signal", signal)
+		}
+		return crashed, fallbackCPU, generationError(ErrorLocalParse, "PDF 解析未完成。请检查文件，或重新构建或安装 NeoRead 后重试")
 	}
-	return nil
+	return 0, false, nil
 }
 
 func parsedPage(m *layoutManifest, page int) bool {

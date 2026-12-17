@@ -26,7 +26,7 @@ describe("layout boundary", () => {
         10,
         0,
         22,
-        0.4,
+        0.35,
         0,
         0,
         50,
@@ -116,7 +116,7 @@ it("does not merge neighboring figures with different captions", () => {
   );
 });
 
-it("does not absorb an adjacent uncaptioned chart into a narrow caption", () => {
+it("merges an uncaptioned chart beside a captioned one into one figure", () => {
   const r = decodeRegions(
     [
       3, 0.9, 52, 10, 71, 20, 0, 3, 0.9, 72, 10, 91, 20, 1, 7, 0.9, 51, 22, 71,
@@ -131,8 +131,29 @@ it("does not absorb an adjacent uncaptioned chart into a narrow caption", () => 
       bounds: { x: 0.52, y: 0.23, width: 0.18, height: 0.01 },
     },
   ]);
-  expect(blocks).toHaveLength(3);
-  expect(blocks.find((b) => b.members)?.bounds.width).toBeLessThan(0.22);
+  expect(blocks).toHaveLength(2);
+  expect(blocks.find((b) => b.members)?.members).toEqual([0, 1]);
+});
+
+it("merges panels across a panel letter but not across a numbered caption", () => {
+  const r = decodeRegions(
+    [
+      14, 0.9, 10, 10, 40, 40, 0, 7, 0.9, 42, 10, 45, 13, 1, 14, 0.9, 46, 10,
+      76, 40, 2, 7, 0.9, 10, 42, 76, 46, 3, 14, 0.9, 10, 48, 76, 80, 4,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, [
+    { text: "B", bounds: { x: 0.42, y: 0.1, width: 0.03, height: 0.03 } },
+    {
+      text: "Figure 1. Panels",
+      bounds: { x: 0.1, y: 0.42, width: 0.66, height: 0.04 },
+    },
+  ]);
+  const figures = blocks.filter((b) => b.label === "image");
+  expect(figures).toHaveLength(2);
+  expect(figures[0]?.bounds.width).toBeCloseTo(0.66);
 });
 
 it("expands a grouped crop to include full subfigure captions", () => {
@@ -159,7 +180,7 @@ it("expands a grouped crop to include full subfigure captions", () => {
   expect(blocks[0].bounds.width).toBeCloseTo(0.31);
 });
 
-it("chains weak stacked panels above a two-column caption into one figure", () => {
+it("keeps a whole-figure box above a two-column caption and drops the panels inside it", () => {
   const r = decodeRegions(
     [
       // A, B (weak), C stacked; a weak whole-figure box; a stray weak image.
@@ -170,7 +191,7 @@ it("chains weak stacked panels above a two-column caption into one figure", () =
     100,
     100,
   );
-  expect(r).toHaveLength(6);
+  expect(r).toHaveLength(7);
   const { blocks } = readingRegions(r, [
     {
       text: "Fig. 2 | Variation in Spike. A Entropy.",
@@ -182,10 +203,180 @@ it("chains weak stacked panels above a two-column caption into one figure", () =
     },
   ]);
   const figures = blocks.filter((b) => ["chart", "image"].includes(b.label));
-  expect(figures).toHaveLength(1);
-  expect(figures[0].members).toEqual([0, 1, 2]);
-  expect(figures[0].bounds.y).toBeCloseTo(0.06);
-  expect(figures[0].bounds.height).toBeCloseTo(0.75);
+  // The stray image scores above the panel threshold and stays on its own.
+  expect(figures).toHaveLength(2);
+  const [figure] = figures;
+  expect(figure?.members).toEqual([3]);
+  expect(figure?.bounds.y).toBeCloseTo(0.06);
+  expect(figure?.bounds.height).toBeCloseTo(0.76);
+  expect(figures[1]?.bounds.y).toBeCloseTo(0.9);
+});
+
+it("keeps a full-page figure", () => {
+  const r = decodeRegions([14, 0.9, 0, 0, 100, 98, 0], 100, 100);
+  expect(r).toHaveLength(1);
+});
+
+it("drops panels inside a confident figure box", () => {
+  const r = decodeRegions(
+    [
+      14, 0.6, 5, 5, 95, 60, 0, 3, 0.9, 10, 10, 50, 50, 1, 3, 0.9, 55, 10, 90,
+      50, 2,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks).toHaveLength(1);
+  expect(blocks[0]?.bounds.width).toBeCloseTo(0.9);
+});
+
+it("keeps a low-score figure without a caption and drops the panels inside it", () => {
+  const r = decodeRegions(
+    [
+      14, 0.25, 0, 0, 100, 98, 0, 3, 0.9, 10, 10, 50, 50, 1, 3, 0.9, 55, 10, 90,
+      50, 2,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks).toHaveLength(1);
+  expect(blocks[0]?.bounds.width).toBeCloseTo(1);
+});
+
+it("merges a grid of panels and a tall neighbour into one figure without a caption", () => {
+  const r = decodeRegions(
+    [
+      // 2×2 grid at the left, one tall panel spanning both rows on the right.
+      3, 0.9, 10, 10, 30, 30, 0, 3, 0.9, 32, 10, 52, 30, 1, 3, 0.9, 10, 32, 30,
+      52, 2, 3, 0.9, 32, 32, 52, 52, 3, 14, 0.9, 55, 10, 90, 52, 4,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks).toHaveLength(1);
+  expect(blocks[0]?.members).toEqual([0, 1, 2, 3, 4]);
+  expect(blocks[0]?.bounds.width).toBeCloseTo(0.8);
+  expect(blocks[0]?.bounds.height).toBeCloseTo(0.42);
+});
+
+it("keeps panels apart when prose lies between them and drops icon-sized boxes", () => {
+  const r = decodeRegions(
+    [
+      14, 0.9, 10, 10, 90, 40, 0, 22, 0.9, 10, 42, 90, 50, 1, 14, 0.9, 10, 52,
+      90, 80, 2, 14, 0.9, 92, 2, 95, 5, 3,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks.map((b) => b.label)).toEqual(["image", "text", "image"]);
+});
+
+it("merges irregular figure and table blocks with no text between them", () => {
+  const r = decodeRegions(
+    [
+      // Short chart, tall image beside it, table under the chart, prose below.
+      3, 0.9, 10, 10, 30, 20, 0, 14, 0.9, 35, 10, 90, 45, 1, 21, 0.9, 10, 25,
+      30, 60, 2, 22, 0.9, 10, 65, 90, 75, 3,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks.map((b) => b.label)).toEqual(["chart", "text"]);
+  expect(blocks[0]?.members).toEqual([0, 1, 2]);
+  expect(blocks[0]?.bounds.width).toBeCloseTo(0.8);
+  expect(blocks[0]?.bounds.height).toBeCloseTo(0.5);
+});
+
+it("keeps a weak numbered caption with its legend lines and drops weak panel letters", () => {
+  const r = decodeRegions(
+    [
+      3, 0.9, 10, 10, 90, 85, 0, 7, 0.3, 50, 12, 52, 14, 1, 7, 0.32, 10, 88, 90,
+      89.5, 2, 7, 0.23, 10, 89.6, 90, 92, 3, 24, 0.79, 10, 92.2, 90, 93.5, 4,
+    ],
+    100,
+    100,
+  );
+  const span = (text: string, y: number) => ({
+    text,
+    bounds: { x: 0.1, y, width: 0.6, height: 0.01 },
+  });
+  const { blocks } = readingRegions(r, [
+    { text: "B", bounds: { x: 0.505, y: 0.125, width: 0.01, height: 0.01 } },
+    span("Figure 1. Panels of a figure.", 0.882),
+    span("(A) First panel. (B) Second panel.", 0.9),
+    span("(C) Third panel.", 0.925),
+  ]);
+  const titles = blocks.filter((b) => b.label === "figure_title");
+  expect(titles).toHaveLength(1);
+  expect(titles[0]?.text).toBe(
+    "Figure 1. Panels of a figure. (A) First panel. (B) Second panel. (C) Third panel.",
+  );
+});
+
+it("treats a footnote that starts with Figure N as a caption and keeps its weak legend lines", () => {
+  const r = decodeRegions(
+    [
+      // Caption and (A) as footnotes; weak (B)/(C) footnote; weak stray text.
+      14, 0.9, 10, 10, 90, 70, 0, 10, 0.7, 8, 79, 72, 80.5, 1, 10, 0.7, 8, 80.6,
+      89, 82.5, 2, 10, 0.48, 8, 83, 83, 85, 3, 22, 0.3, 8, 90, 50, 92, 4,
+    ],
+    100,
+    100,
+  );
+  const span = (text: string, y: number) => ({
+    text,
+    bounds: { x: 0.08, y, width: 0.6, height: 0.008 },
+  });
+  const { blocks } = readingRegions(r, [
+    span("Figure 2. Splicing patterns.", 0.792),
+    span("(A) Donor sites.", 0.812),
+    span("(B) Classes. (C) Motifs.", 0.832),
+  ]);
+  expect(blocks.map((b) => b.label)).toEqual(["image", "figure_title"]);
+  expect(blocks[1]?.text).toBe(
+    "Figure 2. Splicing patterns. (A) Donor sites. (B) Classes. (C) Motifs.",
+  );
+});
+
+it("treats a weak running head in the top margin as a header over a title box", () => {
+  const r = decodeRegions(
+    [
+      // "Article" logo: title 0.44 and header 0.24 on the same spot; prose.
+      17, 0.44, 73, 6, 91, 10, 0, 12, 0.24, 73, 6.1, 91, 10.2, 1, 22, 0.9, 10,
+      20, 90, 40, 2,
+    ],
+    100,
+    100,
+  );
+  expect(r.map((b) => b.label)).toEqual(["header", "text"]);
+});
+
+it("ignores unclaimed text beside a running head but keeps body lines below it", () => {
+  const r = decodeRegions(
+    [12, 0.9, 10, 2, 60, 5, 0, 22, 0.9, 10, 20, 90, 40, 1],
+    100,
+    100,
+  );
+  const { unmatched } = readingRegions(r, [
+    { text: "Article", bounds: { x: 0.73, y: 0.03, width: 0.1, height: 0.02 } },
+    { text: "Top line", bounds: { x: 0.1, y: 0.07, width: 0.3, height: 0.02 } },
+  ]);
+  expect(unmatched).toBe("Top line");
+});
+
+it("keeps two neighbouring tables apart", () => {
+  const r = decodeRegions(
+    [21, 0.9, 10, 10, 45, 40, 0, 21, 0.9, 55, 10, 90, 40, 1],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(r, []);
+  expect(blocks.map((b) => b.label)).toEqual(["table", "table"]);
 });
 
 it("keeps OCR geometry with final asset, caption, contents row and unmatched line assignment", () => {
@@ -208,7 +399,7 @@ it("keeps OCR geometry with final asset, caption, contents row and unmatched lin
   const secondRow = span("System calls", 0.15, 0.5, 0.2);
   const upperUnassigned = span("Outside every region", 0.6, 0.1, 0.25);
   const lowerUnassigned = span("Still selectable", 0.15, 0.7, 0.25);
-  const nativeUnassigned = span("Native header", 0.16, 0.01, 0.23);
+  const nativeUnassigned = span("Native line", 0.16, 0.8, 0.23);
   const ocr = [
     lowerUnassigned,
     secondRow,
@@ -411,6 +602,36 @@ describe("equation numbers", () => {
     expect(unmatched).toBe("");
   });
 
+  it("keeps a formula on the page when an invisible copy of its number runs past the edge", () => {
+    const { blocks } = readingRegions(
+      [
+        region("text", 0, 0.1, 0.2, 0.8, 0.04),
+        region("display_formula", 1, 0.47, 0.3, 0.43, 0.014),
+      ],
+      [
+        span(prose, 0.1, 0.2, 0.8),
+        span("(8)", 0.92, 0.301, 0.02),
+        span("(8", 0.991, 0.302, 0.013),
+      ],
+    );
+    expect(blocks.map((b) => b.label)).toEqual(["text", "display_formula"]);
+    const { x, width } = blocks[1]!.bounds;
+    expect(x + width).toBeCloseTo(0.94);
+  });
+
+  it("clips a split paragraph line that runs past the page edge", () => {
+    const { blocks } = readingRegions(
+      [region("content", 0, 0.1, 0.2, 0.85, 0.04)],
+      [
+        span("first line of the paragraph", 0.1, 0.2, 0.8),
+        span("second line that runs past the edge", 0.1, 0.22, 0.905),
+      ],
+    );
+    expect(blocks).toHaveLength(2);
+    const { x, width } = blocks[1]!.bounds;
+    expect(x + width).toBeCloseTo(1);
+  });
+
   it("extends a long formula down to its number wrapped onto the next line", () => {
     const { blocks } = readingRegions(
       [
@@ -596,4 +817,173 @@ it("marks scripts in content blocks, which are split per line", () => {
     "the time interval is t) Δ Δ and k^{2} is the order",
   );
   expect(blocks[1].mathText).toBeUndefined();
+});
+describe("reference lists", () => {
+  const line = (text: string, x: number, y: number) => ({
+    text,
+    bounds: { x, y, width: 0.3, height: 0.02 },
+  });
+  const references = (spans: ReturnType<typeof line>[]) =>
+    readingRegions(
+      [
+        {
+          label: "reference_content",
+          confidence: 1,
+          order: 0,
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
+        },
+      ],
+      spans,
+    ).blocks;
+
+  it("splits a numbered bibliography into one block per entry", () => {
+    const blocks = references([
+      line("pp. 11181–11195.", 0.13, 0.05),
+      line("[22] Y. Zhang, Making large", 0.1, 0.1),
+      line("models, 2024.", 0.13, 0.13),
+      line("[23] R. Yang, GS-KGC:", 0.1, 0.16),
+      line("117. Information Fusion.", 0.13, 0.19),
+      line("[24] W. Guo, ReaLM.", 0.1, 0.22),
+    ]);
+    expect(blocks.map((b) => b.text)).toEqual([
+      "pp. 11181–11195.",
+      "[22] Y. Zhang, Making large models, 2024.",
+      "[23] R. Yang, GS-KGC: 117. Information Fusion.",
+      "[24] W. Guo, ReaLM.",
+    ]);
+    const { x, y, width, height } = blocks[1].bounds;
+    expect([x, y, width, height].map((n) => +n.toFixed(6))).toEqual([
+      0.1, 0.1, 0.33, 0.05,
+    ]);
+  });
+
+  it("splits an author–year list at its hanging indents", () => {
+    const blocks = references([
+      line("Chen, L. FrugalGPT: How to", 0.1, 0.1),
+      line("reduce cost. 2024.", 0.12, 0.13),
+      line("Ding, D. Hybrid LLM: routing.", 0.1, 0.16),
+      line("ICLR, 2024.", 0.12, 0.19),
+    ]);
+    expect(blocks.map((b) => b.text)).toEqual([
+      "Chen, L. FrugalGPT: How to reduce cost. 2024.",
+      "Ding, D. Hybrid LLM: routing. ICLR, 2024.",
+    ]);
+  });
+
+  it("keeps a region without entry structure whole", () => {
+    const blocks = references([
+      line("Chen, L. FrugalGPT: How to", 0.1, 0.1),
+      line("reduce cost. 2024. Ding, D.", 0.1, 0.13),
+      line("Hybrid LLM: routing. ICLR,", 0.1, 0.16),
+      line("2024.", 0.12, 0.19),
+    ]);
+    expect(blocks.map((b) => b.text)).toEqual([
+      "Chen, L. FrugalGPT: How to reduce cost. 2024. Ding, D. Hybrid LLM: routing. ICLR, 2024.",
+    ]);
+  });
+
+  it("keeps right-aligned labels such as [9] above [10] as entries", () => {
+    const blocks = references([
+      line("[9] A. First, wrapped", 0.105, 0.1),
+      line("onto a second line.", 0.14, 0.13),
+      line("[10] B. Second, wrapped", 0.1, 0.16),
+      line("onto a second line.", 0.14, 0.19),
+      line("[11] C. Third.", 0.1, 0.22),
+    ]);
+    expect(blocks.map((b) => b.text)).toEqual([
+      "[9] A. First, wrapped onto a second line.",
+      "[10] B. Second, wrapped onto a second line.",
+      "[11] C. Third.",
+    ]);
+  });
+
+  it("reads the model's entry boxes in place, with the lines they missed", () => {
+    const box = (
+      label: string,
+      order: number,
+      y: number,
+      height: number,
+      width = 0.35,
+    ) => ({
+      label,
+      confidence: 1,
+      order,
+      bounds: { x: 0.1, y, width, height },
+    });
+    const { blocks } = readingRegions(
+      [
+        box("reference", 0, 0.1, 0.2, 0.4),
+        // Reading order swaps the first two entries; [3] has no box.
+        box("reference_content", 2, 0.1, 0.05),
+        box("reference_content", 1, 0.15, 0.05),
+        box("reference_content", 3, 0.25, 0.05),
+      ],
+      [
+        line("[1] Alpha.", 0.1, 0.11),
+        // A period inside the outer box, past its entry box's right edge.
+        {
+          text: ".",
+          bounds: { x: 0.46, y: 0.11, width: 0.01, height: 0.02 },
+        },
+        line("[2] Beta.", 0.1, 0.16),
+        line("[3] Gamma.", 0.1, 0.21),
+        line("[4] Delta.", 0.1, 0.26),
+      ],
+    );
+    // The outer box is not a block; its leftover line is an entry.
+    expect(blocks.map((b) => [b.label, b.text])).toEqual([
+      ["reference_content", "[1] Alpha. ."],
+      ["reference_content", "[2] Beta."],
+      ["reference_content", "[3] Gamma."],
+      ["reference_content", "[4] Delta."],
+    ]);
+  });
+});
+it("keeps inline scripts in a line where scripts outnumber prose spans", () => {
+  // Span geometry from a TeX-typeset PDF line: every script glyph is its own
+  // PDF.js item, so script spans outnumber the prose runs.
+  const spans = (
+    [
+      ["becomes ˆ", 0.14706, 0.06361, 0.08667, 0.01509],
+      ["x", 0.22314, 0.06361, 0.0116, 0.01509],
+      ["(", 0.23474, 0.05938, 0.00538, 0.01006],
+      ["−", 0.24012, 0.05882, 0.01076, 0.01006],
+      [")", 0.25089, 0.05938, 0.00538, 0.01006],
+      ["k", 0.23474, 0.0709, 0.0072, 0.01006],
+      ["and", 0.26346, 0.06361, 0.03083, 0.01509],
+      ["C", 0.30065, 0.06361, 0.01588, 0.01509],
+      ["(", 0.31652, 0.06361, 0.00744, 0.01509],
+      ["x", 0.32396, 0.06361, 0.0116, 0.01509],
+      ["(+)", 0.33556, 0.05938, 0.02153, 0.01006],
+      ["k", 0.33556, 0.0709, 0.0072, 0.01006],
+      ["−", 0.34311, 0.07034, 0.01076, 0.01006],
+      ["1", 0.35387, 0.0709, 0.00692, 0.01006],
+      [") becomes", 0.3616, 0.06361, 0.08351, 0.01509],
+      ["C", 0.4515, 0.06361, 0.01588, 0.01509],
+      ["(", 0.46737, 0.06361, 0.00744, 0.01509],
+      ["x", 0.47481, 0.06361, 0.0116, 0.01509],
+      ["(", 0.48641, 0.05938, 0.00538, 0.01006],
+      ["−", 0.49179, 0.05882, 0.01076, 0.01006],
+      [")", 0.50256, 0.05938, 0.00538, 0.01006],
+      ["k", 0.48641, 0.0709, 0.0072, 0.01006],
+      ["), as shown below:", 0.50875, 0.06361, 0.15375, 0.01509],
+    ] as const
+  ).map(([text, x, y, width, height]) => ({
+    text,
+    bounds: { x, y, width, height },
+  }));
+  const { blocks } = readingRegions(
+    [
+      {
+        label: "text",
+        confidence: 1,
+        order: 0,
+        bounds: { x: 0.14, y: 0.055, width: 0.53, height: 0.03 },
+      },
+    ],
+    spans,
+  );
+  expect(blocks[0]?.mathText).toBe(
+    "becomes ˆ x^{(−)}_{k} and C ( x^{(+)}_{k−1} ) becomes C ( x^{(−)}_{k} ), as shown below:",
+  );
 });

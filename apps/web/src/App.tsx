@@ -1,27 +1,24 @@
 import { useShortcut, loadBindings, isMac } from "./shortcuts/shortcuts";
-import { useSaveReaderSettings } from "./neoread-settings";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  choosePrimaryLanguage,
+  useSaveReaderSettings,
+} from "./neoread-settings";
+import { Activity, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Library,
-  Star,
   Search,
   Settings2,
   ArrowUpRight,
   FileText,
   Loader2,
-  PanelLeft,
-  Pin,
   Command,
   X,
-  Tags,
   CirclePlus,
   BookOpenCheck,
-  Info,
-  Trash2,
   BookOpenText,
   Globe,
   Sigma,
+  Hammer,
 } from "lucide-react";
 import { version } from "../../desktop/package.json";
 import { api, RequestError } from "@neoread/api";
@@ -59,16 +56,30 @@ import {
   documentTabsShown,
 } from "./store";
 import { TrashView } from "./TrashView";
+import { SidebarQuickFindButton } from "./SidebarQuickFindButton";
+import { SidebarToggleButton } from "./SidebarToggleButton";
 import { useCardZoom } from "./useCardZoom";
 import { PaperLibrary } from "./papers/PaperLibrary";
-import { PaperSidebar } from "./papers/PaperSidebar";
+import { LibrarySidebar } from "./LibrarySidebar";
+import { SidebarAppActions } from "./SidebarAppActions";
 import { LibrarySidebarResizer } from "./LibrarySidebarResizer";
 import { LibraryBatchButton } from "./LibraryBatchButton";
-import { usePaperUI } from "./papers/state";
+import { LibraryWorkbenchButton } from "./LibraryWorkbenchButton";
+import { useBookUI, usePaperUI } from "./papers/state";
+import { CategoryDialog } from "./papers/CategoryDialog";
+import { createCategory } from "./papers/actions";
+import {
+  categoryLeaf,
+  matchesView,
+  relocateDocumentPins,
+  viewLabel,
+  type BuiltinView,
+} from "./papers/model";
 import { ImportPaperDialog } from "./papers/ImportPaperDialog";
 import { PublicationReviewDialog } from "./papers/PublicationReviewDialog";
 import { LibraryModeSwitcher, libraryModes } from "./LibraryModeSwitcher";
 import { Settings } from "./Settings";
+import { PrimaryLanguageDialog } from "./PrimaryLanguageDialog";
 import {
   sectionTarget,
   searchSettingsDestinations,
@@ -76,7 +87,12 @@ import {
   type SettingsTarget,
 } from "./settings-destinations";
 import { DocumentTabs, ReadingWorkspaces } from "./DocumentTabs";
+import { WorkbenchActivityProvider } from "./workbench/WorkbenchActivity";
+import { WorkbenchSessionResults } from "./workbench/WorkbenchQuickFind";
+import { WorkbenchQuickChat } from "./workbench/WorkbenchQuickChat";
+import { createWorkbenchComposerStore } from "./workbench/composer-store";
 import { flushProgress } from "./progress";
+import { refreshGPU, useGPUStore } from "./gpu";
 import { useProcessing } from "./ProcessingStatus";
 import { observeReparsedLayouts } from "./reparse-document";
 import { OCRHost } from "./OCRHost";
@@ -86,22 +102,28 @@ import { applyDocumentTheme, useResolvedTheme } from "./appearance";
 import { LibraryFilterBar, LibraryTagFilters } from "./DocumentManagement";
 import { TagBoards } from "./TagBoards";
 import { LibraryDocuments } from "./LibraryDocuments";
+import { useScrollMemoryOn } from "./panel-memory";
 import { BookDetail, saveBookDetailWidth } from "./BookDetail";
 import { DetailSheet } from "./DetailSheet";
 import type { BookMenuActions } from "./BookMenu";
 import { DocumentOverviewDialog } from "./DocumentOverview";
 import { ProcessingUsageDialog } from "./ProcessingUsage";
 import { trashWithUndo } from "./library-actions";
-import { filterDocuments, initialFilters } from "./library";
+import { filterDocuments, initialFilters, tagKey } from "./library";
 import { GuideHost } from "./guide/GuideHost";
 import { SearchInput } from "./SearchInput";
 import { openExternalLink } from "./reading-links";
 import { StudyPage } from "./research/StudyPage";
 import { studyKinds, studyLabels, type StudyKind } from "../../../packages/neoread-core/src/research-daily";
 import { ScholarPage } from "./research/ScholarPage";
-// Scan detection may finish without changing processing rows, so every poll
-// re-reads OCR notices; refreshOCR coalesces the requests.
-const pollOCR = () => void refreshOCR();
+import { t } from "./i18n";
+import { isExternalFileDrag } from "./external-file-drop";
+// Scan detection and GPU fallback may finish without changing processing
+// rows, so every poll re-reads their notices; both refreshes coalesce.
+const pollNotices = () => {
+  void refreshOCR();
+  void refreshGPU();
+};
 const currentMode = () =>
   libraryMode(useReaderStore.getState().libraryPreferences);
 /** Whether a press landed on library space rather than a book or control. */
@@ -115,23 +137,20 @@ export function App() {
     active,
     tabIds,
     closedTabGroups,
+    workbench,
     theme,
     setTheme,
     open,
+    openWorkbench,
     libraryPreferences,
     trash,
   } = useReaderStore();
+  const libraryActive = !active && !workbench?.active;
   const mode = libraryMode(libraryPreferences);
   const papers = mode === "papers";
   const documents = allDocuments.filter((d) => d.library === mode);
-  const pinnedBooks = (libraryPreferences.papers?.pinned || []).flatMap(
-    (key) => {
-      const doc = documents.find((d) => `doc:${d.id}` === key);
-      return doc ? [doc] : [];
-    },
-  );
   const resolvedTheme = useResolvedTheme(theme);
-  const { jobs, error: processingError } = useProcessing(pollOCR);
+  const { jobs, error: processingError } = useProcessing(pollNotices);
   useEffect(() => observeReparsedLayouts(jobs), [jobs]);
   useUpdateProgress();
   const jobsById = useMemo(
@@ -152,20 +171,43 @@ export function App() {
   useEffect(() => {
     if (ocrSettingsRequest) openSettings(sectionTarget("ocr"));
   }, [ocrSettingsRequest]);
+  // A subscription, not an effect on the counter: opening settings sets state.
+  useEffect(
+    () =>
+      useGPUStore.subscribe((state, previous) => {
+        if (state.settingsRequest !== previous.settingsRequest)
+          openSettings(sectionTarget("gpu"));
+      }),
+    [],
+  );
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [about, setAbout] = useState(false);
   const [guide, setGuide] = useState(false);
-  const [filter, setFilter] = useState("all");
+  const {
+    view: bookView,
+    setView: setBookView,
+    selectedId: detailId,
+    select: setDetailId,
+    naming: bookNaming,
+    namingParent: bookNamingParent,
+    setNaming: setBookNaming,
+  } = useBookUI();
   const [filters, setFilters] = useState(initialFilters);
   const [libraryView, setLibraryView] = useState<"grid" | "list">("grid");
   const [editingLibrary, setEditingLibrary] = useState(false);
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const bookPrefs = libraryPreferences.books;
   const [libraryBody, setLibraryBody] = useState<HTMLDivElement | null>(null);
   const [bookPane, setBookPane] = useState<HTMLDivElement | null>(null);
-  const bookScale = libraryPreferences.books?.cardScale || 1;
+  const bookScale = bookPrefs?.cardScale || 1;
+  // The hook sits outside the library's <Activity>: restore when it reappears.
+  useScrollMemoryOn(
+    bookPane,
+    `library:books:${bookView}:${libraryView}`,
+    libraryActive,
+  );
   useCardZoom(
     bookPane,
-    !active && !papers && libraryView === "grid" && filter !== "trash",
+    libraryActive && !papers && libraryView === "grid" && bookView !== "trash",
     bookScale,
     (cardScale) =>
       void updateLibraryPreferences({
@@ -175,6 +217,8 @@ export function App() {
         },
       }).catch((e) => toast.error(e.message)),
   );
+  // Batch selection belongs to one view.
+  useEffect(() => setEditingLibrary(false), [bookView]);
   const pressedEmpty = useRef(false);
   const [overviewDocument, setOverviewDocument] = useState<Document | null>(
     null,
@@ -191,11 +235,13 @@ export function App() {
   const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [error, setError] = useState("");
   const [command, setCommand] = useState(false);
+  // Closing the workbench unmounts its panel, not its unsent drafts.
+  const [composerStore] = useState(createWorkbenchComposerStore);
   const [importingPaper, setImportingPaper] = useState(false);
   const [reviewingPublications, setReviewingPublications] = useState(false);
   const [nav, setNav] = useState(true);
-  useShortcut("libraryLeft", () => setNav((value) => !value), !active);
-  useShortcut("search", () => setCommand(true), !active);
+  useShortcut("libraryLeft", () => setNav((value) => !value), libraryActive);
+  useShortcut("search", () => setCommand(true), libraryActive);
   useShortcut("settings", () => setSettings(true), !settings);
   const fileRef = useRef<HTMLInputElement>(null);
   const fileFolderRef = useRef("");
@@ -204,7 +250,7 @@ export function App() {
       refreshLibrary(),
       loadLibraryPreferences(),
       loadBindings().catch(() =>
-        toast.error("快捷键设置读取失败，暂时使用默认快捷键。"),
+        toast.error(t("快捷键设置读取失败，暂时使用默认快捷键。")),
       ),
       api.settings().then((value) => {
         setTheme({ ...value, appearance: preferredAppearance(value) });
@@ -221,6 +267,12 @@ export function App() {
     if (loading) return;
     void refreshTrash().catch((e) => toast.error(e.message));
   }, [mode, loading]);
+  // Pins follow their documents into the library that holds them.
+  useEffect(() => {
+    if (loading || error) return;
+    const next = relocateDocumentPins(libraryPreferences, allDocuments);
+    if (next) void updateLibraryPreferences(next).catch(() => {});
+  }, [loading, error, libraryPreferences, allDocuments]);
   useSaveReaderSettings(theme, settingsHydrated);
   const {
     mode: themeMode,
@@ -266,14 +318,13 @@ export function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const currentPaperFolder = () => {
-    const view = usePaperUI.getState().view;
-    return currentMode() === "papers" &&
-      (view.startsWith("folder:") || view.startsWith("smart:"))
-      ? view
-      : "";
+  const currentFolder = () => {
+    const view = (
+      currentMode() === "papers" ? usePaperUI : useBookUI
+    ).getState().view;
+    return view.startsWith("folder:") || view.startsWith("smart:") ? view : "";
   };
-  const chooseFiles = (folder = currentPaperFolder()) => {
+  const chooseFiles = (folder = currentFolder()) => {
     if (window.neoreadDesktop) {
       setBusy(true);
       void window.neoreadDesktop
@@ -315,7 +366,10 @@ export function App() {
           );
       await refreshLibrary();
       toast.success(
-        `已导入 ${papers.length} 个文件到${libraryModes[library].label}`,
+        t("已导入 {{count}} 个文件到{{library}}", {
+          count: papers.length,
+          library: libraryModes[library].label,
+        }),
       );
     } catch (e) {
       toast.error((e as Error).message);
@@ -327,9 +381,9 @@ export function App() {
     }
   };
   const openOpened = (id: string) =>
-    openWhenParsed(id, () => toast.info("论文解析中，完成后自动打开"))
+    openWhenParsed(id, () => toast.info(t("论文正在处理，好了会自动打开")))
       .then((found) => {
-        if (!found) toast.error("找不到这份文档，它可能已被删除或在回收站中");
+        if (!found) toast.error(t("找不到这份文档，可能已经被删除了"));
       })
       .catch((e) => toast.error((e as Error).message));
   useEffect(() => {
@@ -349,7 +403,7 @@ export function App() {
     return window.neoreadDesktop?.onOpenLink?.((target) => {
       void openLinkTarget(target)
         .then((found) => {
-          if (!found) toast.error("找不到这份文档，它可能已被删除或在回收站中");
+          if (!found) toast.error(t("找不到这份文档，可能已经被删除了"));
         })
         .catch((e) => toast.error((e as Error).message));
     });
@@ -381,7 +435,7 @@ export function App() {
       window.clearInterval(timer);
     };
   }, []);
-  const importFiles = async (files: File[], folder = currentPaperFolder()) => {
+  const importFiles = async (files: File[], folder = currentFolder()) => {
     const target = currentMode();
     const accepted = files.filter((file) =>
       target === "papers"
@@ -391,8 +445,8 @@ export function App() {
     if (accepted.length < files.length)
       toast.info(
         target === "papers"
-          ? "论文库只支持 PDF，已跳过其他文件"
-          : "仅支持 EPUB 和 PDF，已跳过其他文件",
+          ? t("论文库只支持 PDF，已跳过其他文件")
+          : t("仅支持 EPUB 和 PDF，已跳过其他文件"),
       );
     if (!accepted.length) return;
     setBusy(true);
@@ -418,10 +472,14 @@ export function App() {
       setLargePaperFolder(folder);
       if (elsewhere.length)
         toast.info(
-          `${elsewhere.length} 个文件已在${libraryModes[elsewhere[0].library].label}中，可在那里移动`,
+          t("这 {{count}} 个文件已在{{library}}里了", {
+            count: elsewhere.length,
+            library: libraryModes[elsewhere[0].library].label,
+          }),
         );
       const imported = accepted.length - elsewhere.length - large.length;
-      if (imported > 0) toast.success(`已导入 ${imported} 个文件`);
+      if (imported > 0)
+        toast.success(t("已导入 {{count}} 个文件", { count: imported }));
       setError("");
     } catch (e) {
       toast.error((e as Error).message);
@@ -434,11 +492,11 @@ export function App() {
     try {
       for (const name of ["the-art-of-reading.epub", "reading-notes.pdf"]) {
         const response = await fetch(`/samples/${name}`);
-        if (!response.ok) throw new Error("示例文件不可用");
+        if (!response.ok) throw new Error(t("示例文件不可用"));
         await api.import(new File([await response.blob()], name));
       }
       await refreshLibrary();
-      toast.success("已添加两份示例，可随时开始阅读");
+      toast.success(t("已添加两份示例"));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -448,7 +506,7 @@ export function App() {
   const switchMode = (next: LibraryMode) => {
     setResearchView("");
     if (next === mode) return;
-    setFilter("all");
+    setBookView("all");
     setFilters(initialFilters);
     setQuery("");
     setEditingLibrary(false);
@@ -471,7 +529,9 @@ export function App() {
     try {
       await api.update(doc.id, { library });
       await refreshLibrary();
-      toast.success(`已移到${libraryModes[library].label}`);
+      toast.success(
+        t("已移到{{library}}", { library: libraryModes[library].label }),
+      );
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -491,33 +551,41 @@ export function App() {
       .then(refreshLibrary)
       .catch((e) => toast.error(e.message));
   };
-  const tabsShown = documentTabsShown({ theme, tabIds, closedTabGroups });
+  const tabsShown = documentTabsShown({ tabIds, closedTabGroups, workbench });
   const openDocuments = (docs: Document[]) => {
     if (!docs.length) return;
     useReaderStore.getState().openMany(docs);
     setEditingLibrary(false);
     void api.update(docs[0].id, {}).catch((e) => toast.error(e.message));
   };
-  const filtered = filterDocuments(
-    documents,
-    filter,
-    filter === "all" ? "" : query,
-    filters,
-  );
-  const searchResults = command
-    ? filterDocuments(
-        active && active.library !== mode
-          ? allDocuments.filter((doc) => doc.library === active.library)
-          : documents,
-        "all",
-        commandQuery,
-        initialFilters,
-      )
-    : [];
+  const bookContext = { subcategories: bookPrefs?.subcategoryItems !== false };
+  const filtered =
+    bookView === "tags" || bookView === "trash"
+      ? []
+      : filterDocuments(
+          documents.filter((d) =>
+            matchesView(d, bookView, jobsById, bookContext),
+          ),
+          bookView === "all" ? "" : query,
+          filters,
+        );
+  const searchResults = command ? filterDocuments(
+    active && active.library !== mode ? allDocuments.filter((doc) => doc.library === active.library) : documents,
+    commandQuery,
+    initialFilters,
+  ) : [];
   const settingsResults = useMemo(
     () => searchSettingsDestinations(commandQuery),
     [commandQuery],
   );
+  const bookTitle =
+    bookView === "tags"
+      ? t("标签看板")
+      : bookView === "trash"
+        ? t("回收站")
+        : bookView.startsWith("folder:")
+          ? categoryLeaf(bookView.slice(7))
+          : viewLabel("books", bookView as BuiltinView);
   const awaitingClassification = documents.some(
     (d) =>
       d.classificationStatus === "pending" ||
@@ -551,7 +619,7 @@ export function App() {
   };
   // A book that left the library (trash, move) cannot stay in the panel.
   const detail =
-    filter === "trash" || editingLibrary
+    bookView === "trash" || editingLibrary
       ? undefined
       : documents.find((d) => d.id === detailId);
   const bookActions: Omit<BookMenuActions, "export"> = {
@@ -571,6 +639,7 @@ export function App() {
         }}
         onDrop={(e) => {
           e.preventDefault();
+          if (!isExternalFileDrag(e)) return;
           void importFiles(Array.from(e.dataTransfer.files));
         }}
       >
@@ -596,13 +665,104 @@ export function App() {
             setCommand(true);
           }}
         />
-        <ReadingWorkspaces
-          theme={resolvedTheme}
-          jobs={jobs}
-          onLibrary={showLibrary}
-          onSettings={() => setSettings(true)}
-        />
-        {!active && (
+        <WorkbenchActivityProvider enabled={false}>
+          <ReadingWorkspaces
+            theme={resolvedTheme}
+            jobs={jobs}
+            onLibrary={showLibrary}
+            onSettings={() => setSettings(true)}
+            onAbout={() => setAbout(true)}
+            onQuickFind={() => setCommand(true)}
+            composerStore={composerStore}
+          />
+          <Dialog open={command} onOpenChange={setCommand}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <Command size={18} />
+                  {t("快速查找")}
+                  <kbd className="rounded border border-border bg-muted px-1.5 font-sans text-xs font-normal text-muted-foreground">
+                    {isMac() ? "⌘ K" : "Ctrl K"}
+                  </kbd>
+                </DialogTitle>
+                <DialogDescription>
+                  {t("搜索书库、会话与设置，或打开常用操作。")}
+                </DialogDescription>
+              </DialogHeader>
+              <SearchInput
+                autoFocus
+                aria-label={t("快速查找")}
+                placeholder={t("搜索标题、作者、标签、设置…")}
+                value={commandQuery}
+                onChange={(e) => setCommandQuery(e.target.value)}
+                onClear={() => setCommandQuery("")}
+              />
+              <div className="min-w-0 max-h-72 space-y-1 overflow-auto">
+                {searchResults.map((d) => (
+                  <Button
+                    key={d.id}
+                    variant="ghost"
+                    className="min-w-0 w-full justify-start"
+                    title={d.title}
+                    onClick={() => {
+                      openDocument(d);
+                      setCommand(false);
+                    }}
+                  >
+                    <BookOpen />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {d.title}
+                    </span>
+                  </Button>
+                ))}
+                {settingsResults.length > 0 && (
+                  <p className="pt-2 text-xs text-muted-foreground">
+                    {t("设置")}
+                  </p>
+                )}
+                {settingsResults.map((destination) => (
+                  <Button
+                    key={destination.id}
+                    variant="ghost"
+                    className="min-w-0 w-full justify-start"
+                    title={`${settingsTabLabels[destination.tab]} › ${destination.title}`}
+                    onClick={() => {
+                      setCommand(false);
+                      openSettings({
+                        tab: destination.tab,
+                        anchor: destination.id,
+                      });
+                    }}
+                  >
+                    <Settings2 />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {destination.title}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {settingsTabLabels[destination.tab]}
+                    </span>
+                  </Button>
+                ))}
+                {!settingsResults.length && (
+                  <Button
+                    variant="ghost"
+                    className="w-full justify-start"
+                    onClick={() => {
+                      setCommand(false);
+                      openSettings();
+                    }}
+                  >
+                    <Settings2 />
+                    {t("打开设置")}
+                  </Button>
+                )}
+              </div>
+            </DialogContent>
+          </Dialog>
+        </WorkbenchActivityProvider>
+        {/* Keep the library mounted like a background tab, with its effects
+            paused while the reader or workbench is visible. */}
+        <Activity mode={libraryActive ? "visible" : "hidden"}>
           <div
             id="reader-library-panel"
             className="library-tab-panel"
@@ -613,8 +773,8 @@ export function App() {
             {/* Outside the sidebar, which is transformed while collapsed. */}
             <div className="window-top-drag" aria-hidden="true" />
             <aside
-              className={`library-sidebar ${nav ? "" : "collapsed"}`}
-              inert={!nav}
+              className="library-sidebar"
+              data-collapsed={nav ? undefined : true}
               onClickCapture={({ target }) => {
                 if (researchView && target instanceof Element &&
                     target.closest("nav, .library-sidebar-header, [role=menuitem]") &&
@@ -624,111 +784,48 @@ export function App() {
               <div className="window-drag-handle" aria-hidden="true" />
               <div className="library-sidebar-header">
                 <LibraryModeSwitcher mode={mode} onChange={switchMode} />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="快速查找"
-                  title={`快速查找（${isMac() ? "⌘ K" : "Ctrl + K"}）`}
-                  onClick={() => setCommand(true)}
-                >
-                  <Search className="size-4.5" />
-                </Button>
+                <div className="library-sidebar-actions">
+                  <SidebarQuickFindButton onClick={() => setCommand(true)} />
+                  <SidebarToggleButton
+                    open={nav}
+                    onToggle={() => setNav(!nav)}
+                    tour
+                  />
+                </div>
               </div>
               {(study || scholarInbox) && (
                 <nav className="space-y-1" aria-label="研究工作台" data-research-navigation>
                   {study && studyKinds.map(kind => {
                     const Icon = kind === "math" ? Sigma : BookOpenText;
-                    return <Button key={kind} variant="ghost" className={`nav-item ${researchView === kind ? "active" : ""}`}
+                    return <Button key={kind} variant="ghost" className={`sidebar-rail-button nav-item ${researchView === kind ? "active" : ""}`}
                       aria-current={researchView === kind ? "page" : undefined} onClick={() => setResearchView(kind)}>
-                      <Icon className="size-4" />{studyLabels[kind]}
+                      <Icon className="size-4" /><span className="nav-label">{studyLabels[kind]}</span>
                     </Button>;
                   })}
                   {scholarInbox && <Button variant="ghost" className={`nav-item ${researchView === "scholar" ? "active" : ""}`}
                     aria-current={researchView === "scholar" ? "page" : undefined} onClick={() => setResearchView("scholar")}>
-                    <Globe className="size-4" />Scholar Inbox
+                    <Globe className="size-4" /><span className="nav-label">Scholar Inbox</span>
                   </Button>}
                 </nav>
               )}
-              {papers ? (
-                <PaperSidebar
-                  documents={documents}
-                  jobs={jobsById}
-                  trashCount={trash.length}
-                  openDocument={openDocument}
-                  onNewCategory={() => usePaperUI.getState().setNaming([])}
-                />
-              ) : (
-                <nav className="space-y-1">
-                  {pinnedBooks.length > 0 && (
-                    <section className="paper-nav-section">
-                      <h3 className="paper-nav-heading">置顶</h3>
-                      {pinnedBooks.map((doc) => (
-                        <Button
-                          key={doc.id}
-                          variant="ghost"
-                          className="nav-item"
-                          title={doc.title}
-                          onClick={() => void openDocument(doc)}
-                        >
-                          <BookOpen className="size-4 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate text-left">
-                            {doc.title}
-                          </span>
-                          <Pin className="size-3 shrink-0 text-muted-foreground" />
-                        </Button>
-                      ))}
-                    </section>
-                  )}
-                  {[
-                    {
-                      id: "all",
-                      label: papers ? "全部论文" : "全部图书",
-                      icon: Library,
-                      count: documents.length,
-                    },
-                    {
-                      id: "tags",
-                      label: "标签看板",
-                      icon: Tags,
-                      count: undefined,
-                    },
-                    {
-                      id: "favorites",
-                      label: "收藏",
-                      icon: Star,
-                      count: documents.filter((d) => d.favorite).length,
-                    },
-                    ...(trash.length || filter === "trash"
-                      ? [
-                          {
-                            id: "trash",
-                            label: "回收站",
-                            icon: Trash2,
-                            count: trash.length,
-                          },
-                        ]
-                      : []),
-                  ].map((item) => (
-                    <Button
-                      key={item.id}
-                      variant="ghost"
-                      className={`nav-item ${filter === item.id ? "active" : ""}`}
-                      onClick={() => {
-                        setFilter(item.id);
-                        setEditingLibrary(false);
-                      }}
-                    >
-                      <item.icon className="size-4" />
-                      <span>{item.label}</span>
-                      <span className="nav-count">{item.count}</span>
-                    </Button>
-                  ))}
-                </nav>
-              )}
+              <LibrarySidebar
+                key={mode}
+                library={mode}
+                documents={documents}
+                jobs={jobsById}
+                trashCount={trash.length}
+                openDocument={openDocument}
+                onNewCategory={() =>
+                  (papers ? usePaperUI : useBookUI).getState().setNaming([])
+                }
+              />
               <div className="sidebar-bottom">
                 <Button
                   data-tour="import"
-                  className="mb-2 h-10 w-full gap-2 rounded-full"
+                  className="sidebar-rail-button mb-2 h-10 w-full gap-2 rounded-full"
+                  title={
+                    nav ? undefined : papers ? t("导入论文") : t("导入文档")
+                  }
                   onClick={
                     papers ? () => setImportingPaper(true) : () => chooseFiles()
                   }
@@ -739,51 +836,26 @@ export function App() {
                   ) : (
                     <CirclePlus className="size-4" />
                   )}
-                  <span>
-                    {busy ? "导入中…" : papers ? "导入论文" : "导入文档"}
+                  <span className="nav-label">
+                    {busy
+                      ? t("导入中…")
+                      : papers
+                        ? t("导入论文")
+                        : t("导入文档")}
                   </span>
                 </Button>
                 {papers && (
-                  <Button
-                    variant="ghost"
-                    className="nav-item"
-                    onClick={() => setReviewingPublications(true)}
-                  >
+                  <Button variant="ghost" className="nav-item" title={nav ? undefined : "检查正式发表来源"}
+                    onClick={() => setReviewingPublications(true)}>
                     <BookOpenCheck className="size-4" />
-                    检查正式发表来源
+                    <span className="nav-label">检查正式发表来源</span>
                   </Button>
                 )}
-                <Button
-                  data-tour="open-settings"
-                  variant="ghost"
-                  className="nav-item"
-                  onClick={() => setSettings(true)}
-                >
-                  <Settings2 />
-                  设置
-                </Button>
-                <Button
-                  data-tour="guide"
-                  variant="ghost"
-                  className="nav-item"
-                  onClick={() => setGuide(true)}
-                >
-                  <BookOpenText className="size-4" />
-                  指南
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="nav-item"
-                  onClick={() => setAbout(true)}
-                >
-                  <Info className="size-4" />
-                  <span>
-                    关于{" "}
-                    <span className="text-muted-foreground/70">
-                      ({version})
-                    </span>
-                  </span>
-                </Button>
+                <SidebarAppActions
+                  onSettings={() => setSettings(true)}
+                  onAbout={() => setAbout(true)}
+                  onGuide={() => setGuide(true)}
+                />
               </div>
             </aside>
             {nav && <LibrarySidebarResizer />}
@@ -796,15 +868,13 @@ export function App() {
                 suspended={settings || command || about || guide || importingPaper || reviewingPublications || !!overviewDocument || !!usageDocument} />
             ) : papers ? (
               <PaperLibrary
-                openDocuments={theme.documentTabs ? openDocuments : undefined}
+                openDocuments={openDocuments}
                 documents={documents}
                 trash={trash}
                 jobs={jobsById}
                 loading={loading}
                 openDocument={openDocument}
                 moveToBooks={(doc) => void moveDocument(doc, "books")}
-                navOpen={nav}
-                onToggleNav={() => setNav(!nav)}
                 onSettings={() => setSettings(true)}
               />
             ) : (
@@ -828,40 +898,19 @@ export function App() {
                 }}
               >
                 <header className="library-topbar">
-                  <div className="flex items-center gap-3">
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="切换侧栏"
-                      aria-expanded={nav}
-                      onClick={() => setNav(!nav)}
-                    >
-                      <PanelLeft />
-                    </Button>
-                    <h1 className="library-title">
-                      {filter === "tags"
-                        ? "标签看板"
-                        : filter === "trash"
-                          ? "回收站"
-                          : filter === "favorites"
-                            ? "收藏"
-                            : papers
-                              ? "全部论文"
-                              : "全部图书"}
-                    </h1>
-                  </div>
-                  {filter === "tags" ? (
+                  <h1 className="library-title">{bookTitle}</h1>
+                  {bookView === "tags" ? (
                     <div className="search-field">
                       <Search className="size-4" />
                       <SearchInput
-                        aria-label="搜索书库"
-                        placeholder="搜索标题、作者、标签…"
+                        aria-label={t("搜索书库")}
+                        placeholder={t("搜索标题、作者、标签…")}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         onClear={() => setQuery("")}
                       />
                     </div>
-                  ) : filter === "trash" ? null : (
+                  ) : bookView === "trash" ? null : (
                     <div className="library-topbar-actions">
                       <LibraryFilterBar
                         documents={documents}
@@ -870,6 +919,11 @@ export function App() {
                         view={libraryView}
                         onViewChange={setLibraryView}
                         count={filtered.length}
+                      />
+                      <LibraryBatchButton
+                        active={editingLibrary}
+                        disabled={!filtered.length && !editingLibrary}
+                        onToggle={() => setEditingLibrary(!editingLibrary)}
                       />
                     </div>
                   )}
@@ -881,21 +935,23 @@ export function App() {
                     style={{ "--card-scale": bookScale } as React.CSSProperties}
                   >
                     <div className="library-content">
-                      {filter === "favorites" && (
-                        <div className="library-controls">
-                          <div className="search-field">
-                            <Search className="size-4" />
-                            <SearchInput
-                              aria-label="搜索书库"
-                              placeholder="搜索标题、作者、标签…"
-                              value={query}
-                              onChange={(e) => setQuery(e.target.value)}
-                              onClear={() => setQuery("")}
-                            />
+                      {bookView !== "all" &&
+                        bookView !== "tags" &&
+                        bookView !== "trash" && (
+                          <div className="library-controls">
+                            <div className="search-field">
+                              <Search className="size-4" />
+                              <SearchInput
+                                aria-label={t("搜索书库")}
+                                placeholder={t("搜索标题、作者、标签…")}
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                onClear={() => setQuery("")}
+                              />
+                            </div>
                           </div>
-                        </div>
-                      )}
-                      {filter !== "tags" && filter !== "trash" && (
+                        )}
+                      {bookView !== "tags" && bookView !== "trash" && (
                         <LibraryTagFilters
                           documents={documents}
                           filters={filters}
@@ -904,28 +960,30 @@ export function App() {
                       )}
                       {processingError && (
                         <p className="processing-warning" role="status">
-                          解析进度暂时不可用：{processingError}
+                          {t("处理进度暂时不可用：{{error}}", {
+                            error: processingError,
+                          })}
                         </p>
                       )}
                       {error ? (
                         <div className="empty-state">
-                          <h2>暂时无法连接本地书库</h2>
+                          <h2>{t("书库加载失败")}</h2>
                           <p>{error}</p>
                           <Button
                             variant="outline"
                             onClick={() => location.reload()}
                           >
-                            重新连接
+                            {t("重新加载")}
                           </Button>
                         </div>
                       ) : loading ? (
                         <div className="empty-state">
                           <Loader2 className="animate-spin text-muted-foreground" />
-                          <p>正在打开本地书库</p>
+                          <p>{t("正在打开书库…")}</p>
                         </div>
-                      ) : filter === "trash" ? (
+                      ) : bookView === "trash" ? (
                         <TrashView documents={trash} />
-                      ) : filter === "tags" ? (
+                      ) : bookView === "tags" ? (
                         <TagBoards
                           documents={documents}
                           query={query}
@@ -941,10 +999,8 @@ export function App() {
                         />
                       ) : filtered.length ? (
                         <LibraryDocuments
-                          openDocuments={
-                            theme.documentTabs ? openDocuments : undefined
-                          }
-                          key={JSON.stringify([filter, query, filters])}
+                          openDocuments={openDocuments}
+                          key={JSON.stringify([bookView, query, filters])}
                           documents={filtered}
                           libraryView={libraryView}
                           editing={editingLibrary}
@@ -959,6 +1015,7 @@ export function App() {
                           onUsage={setUsageDocument}
                           activeId={detail?.id}
                           onActivate={setDetailId}
+                          batchContainer={libraryBody}
                         />
                       ) : (
                         <div className="empty-state">
@@ -972,12 +1029,8 @@ export function App() {
                           </div>
                           <h2>
                             {documents.length
-                              ? "没有符合筛选条件的文档"
-                              : filter === "favorites"
-                                ? "暂无收藏"
-                                : papers
-                                  ? "暂无论文"
-                                  : "暂无文档"}
+                              ? t("没有符合筛选条件的文档")
+                              : t("暂无文档")}
                           </h2>
                           {!!documents.length && (
                             <Button
@@ -985,10 +1038,10 @@ export function App() {
                               onClick={() => {
                                 setFilters(initialFilters);
                                 setQuery("");
-                                setFilter("all");
+                                setBookView("all");
                               }}
                             >
-                              显示全部图书
+                              {t("显示全部图书")}
                             </Button>
                           )}
                           {!documents.length && !papers && (
@@ -997,26 +1050,20 @@ export function App() {
                               onClick={() => void sample()}
                               disabled={busy}
                             >
-                              先体验示例文档 <ArrowUpRight className="size-3" />
+                              {t("看看示例文档")}{" "}
+                              <ArrowUpRight className="size-3" />
                             </Button>
                           )}
                         </div>
                       )}
                     </div>
                   </div>
-                  {filter !== "tags" && filter !== "trash" && (
-                    <LibraryBatchButton
-                      active={editingLibrary}
-                      disabled={!filtered.length && !editingLibrary}
-                      onToggle={() => setEditingLibrary(!editingLibrary)}
-                    />
-                  )}
                   <DetailSheet
                     open={!!detail}
                     onClose={() => setDetailId(null)}
                     container={libraryBody}
-                    label="图书详情"
-                    width={libraryPreferences.books?.detailWidth}
+                    label={t("图书详情")}
+                    width={bookPrefs?.detailWidth}
                     saveWidth={saveBookDetailWidth}
                   >
                     {detail && (
@@ -1025,10 +1072,10 @@ export function App() {
                         doc={detail}
                         actions={bookActions}
                         onSelectTag={(tag) => {
-                          setFilter("all");
+                          setBookView("all");
                           setFilters({
                             ...initialFilters,
-                            tags: [tag.toLowerCase()],
+                            tags: [tagKey(tag)],
                           });
                         }}
                         pages={
@@ -1041,10 +1088,26 @@ export function App() {
                     )}
                   </DetailSheet>
                 </div>
+                {bookNaming && (
+                  <CategoryDialog
+                    count={bookNaming.length}
+                    itemLabel={t("本图书")}
+                    parent={bookNamingParent}
+                    onClose={() => setBookNaming(null)}
+                    onSave={([name]) =>
+                      createCategory(
+                        "books",
+                        name,
+                        documents.filter((d) => bookNaming.includes(d.id)),
+                        bookNamingParent,
+                      )
+                    }
+                  />
+                )}
               </main>
             )}
           </div>
-        )}
+        </Activity>
         <DocumentOverviewDialog
           key={overviewDocument?.id}
           document={overviewDocument}
@@ -1076,7 +1139,9 @@ export function App() {
           />
         )}
         <GuideHost
-          ready={!loading && !error}
+          ready={
+            !loading && !error && settingsHydrated && !!theme.primaryLanguage
+          }
           version={version}
           hasDocuments={allDocuments.length > 0}
           open={guide}
@@ -1090,16 +1155,18 @@ export function App() {
         <Dialog open={about} onOpenChange={setAbout}>
           <DialogContent className="sm:max-w-sm">
             <DialogHeader>
-              <DialogTitle>关于 NeoRead</DialogTitle>
-              <DialogDescription>一千万以内最好的阅读器</DialogDescription>
+              <DialogTitle>{t("关于 NeoRead")}</DialogTitle>
+              <DialogDescription>
+                {t("本地优先的论文与电子书阅读器")}
+              </DialogDescription>
             </DialogHeader>
             <dl className="space-y-2 text-sm">
               <div className="flex items-center justify-between">
-                <dt className="text-muted-foreground">版本</dt>
+                <dt className="text-muted-foreground">{t("版本")}</dt>
                 <dd>{version}</dd>
               </div>
               <div className="flex items-center justify-between">
-                <dt className="text-muted-foreground">官网</dt>
+                <dt className="text-muted-foreground">{t("官网")}</dt>
                 <dd>
                   <a
                     href="https://neoread.app"
@@ -1126,91 +1193,9 @@ export function App() {
                     .finally(() => setCheckingUpdates(false));
                 }}
               >
-                {checkingUpdates ? "正在检查或下载…" : "检查更新"}
+                {checkingUpdates ? t("正在检查更新…") : t("检查更新")}
               </Button>
             )}
-          </DialogContent>
-        </Dialog>
-        <Dialog open={command} onOpenChange={setCommand}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Command size={18} />
-                快速查找
-                <kbd className="rounded border border-border bg-muted px-1.5 font-sans text-xs font-normal text-muted-foreground">
-                  {isMac() ? "⌘ K" : "Ctrl K"}
-                </kbd>
-              </DialogTitle>
-              <DialogDescription>
-                搜索书库与设置，或打开常用操作。
-              </DialogDescription>
-            </DialogHeader>
-            <SearchInput
-              autoFocus
-              aria-label="快速查找"
-              placeholder="搜索标题、作者、标签、设置…"
-              value={commandQuery}
-              onChange={(e) => setCommandQuery(e.target.value)}
-              onClear={() => setCommandQuery("")}
-            />
-            <div className="min-w-0 max-h-72 space-y-1 overflow-auto">
-              {searchResults.map((d) => (
-                <Button
-                  key={d.id}
-                  variant="ghost"
-                  className="min-w-0 w-full justify-start"
-                  title={d.title}
-                  onClick={() => {
-                    openDocument(d);
-                    setCommand(false);
-                  }}
-                >
-                  <BookOpen />
-                  <span className="min-w-0 flex-1 truncate text-left">
-                    {d.title}
-                  </span>
-                </Button>
-              ))}
-              {settingsResults.length > 0 && (
-                <p className="pt-2 text-xs text-muted-foreground">设置</p>
-              )}
-              {settingsResults.map((destination) => (
-                <Button
-                  key={destination.id}
-                  variant="ghost"
-                  className="min-w-0 w-full justify-start"
-                  title={`${settingsTabLabels[destination.tab]} › ${destination.title}`}
-                  onClick={() => {
-                    setCommand(false);
-                    openSettings({
-                      tab: destination.tab,
-                      anchor: destination.id,
-                    });
-                  }}
-                >
-                  <Settings2 />
-                  <span className="min-w-0 flex-1 truncate text-left">
-                    {destination.title}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {settingsTabLabels[destination.tab]}
-                  </span>
-                </Button>
-              ))}
-              {!settingsResults.length && (
-                <Button
-                  variant="ghost"
-                  className="w-full justify-start"
-                  onClick={() => {
-                    setCommand(false);
-                    openSettings();
-                  }}
-                >
-                  <Settings2 />
-                  打开设置
-                </Button>
-              )}
-            </div>
           </DialogContent>
         </Dialog>
         <LargePaperConfirmation />
@@ -1222,6 +1207,10 @@ export function App() {
             openLargeAfterImport.current = false;
             setLargePapers([]);
           }}
+        />
+        <PrimaryLanguageDialog
+          open={settingsHydrated && !theme.primaryLanguage}
+          onChoose={choosePrimaryLanguage}
         />
         {!window.neoreadDesktop?.setCitationVisible && <CiteHost />}
         <NoteImagePreviewHost />

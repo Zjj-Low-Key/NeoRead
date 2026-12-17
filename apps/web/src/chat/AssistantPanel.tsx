@@ -1,8 +1,23 @@
+import {
+  LibraryResourceScope,
+  withEarlierResources,
+} from "./LibraryResourceLinks";
 import { ToolActivities } from "./ToolActivities";
-import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, BookOpen, LoaderCircle } from "lucide-react";
+import {
+  Fragment,
+  lazy,
+  Suspense,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { ArrowDown, BookOpen, CircleAlert, LoaderCircle } from "lucide-react";
 import { ProviderGlyph } from "../ProviderIdentity";
-import type { Message } from "@neoread/core";
+import type {
+  ChatRun,
+  ChatRunInstruction,
+  Message,
+  ToolActivity,
+} from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
 import { Badge } from "@neoread/ui/components/badge";
 import { ScrollArea } from "@neoread/ui/components/scroll-area";
@@ -19,7 +34,10 @@ import {
   type PendingAnswer,
 } from "./chat-session";
 import { AnswerActions } from "./AnswerActions";
-import { Thinking } from "./Thinking";
+import { StatusAction } from "../StatusAction";
+import { splitSteeredOutput } from "./instruction-positions";
+import { t } from "../i18n";
+import { useReaderStore } from "../store";
 const MessageMarkdown = lazy(() =>
   import("./MessageMarkdown").then((module) => ({
     default: module.MessageMarkdown,
@@ -30,7 +48,71 @@ export type ChatRow = {
   key: string;
   message?: Message;
   pending?: PendingAnswer;
+  run?: ChatRun;
+  stoppedOutput?: ChatRun["stoppedOutput"];
 };
+function hasAnswerRow(answer: PendingAnswer) {
+  return (
+    answer.phase !== "cancelled" ||
+    !!(
+      answer.content ||
+      answer.draft ||
+      answer.reasoning?.trim() ||
+      answer.tools?.length ||
+      answer.workTimeline?.length ||
+      answer.fallback
+    )
+  );
+}
+
+function isSettled(
+  run: ChatRun | undefined,
+): run is ChatRun & { finishedAt: string } {
+  return (
+    !!run?.finishedAt &&
+    (run.status === "completed" || run.status === "cancelled")
+  );
+}
+
+function UserMessageBubble({
+  content,
+  createdAt,
+  children,
+}: {
+  content: string;
+  createdAt?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <>
+      <div className="chat-user-bubble">
+        {children}
+        <div className="chat-question">{content}</div>
+      </div>
+      <AnswerActions
+        userMessage
+        content={content}
+        timestamp={createdAt ? new Date(createdAt) : undefined}
+      />
+    </>
+  );
+}
+
+function InstructionBubble({
+  instruction,
+}: {
+  instruction: ChatRunInstruction;
+}) {
+  return (
+    <div className="chat-message user">
+      <UserMessageBubble
+        content={instruction.text}
+        createdAt={instruction.createdAt}
+      />
+    </div>
+  );
+}
+
 export function chatRows(state: ChatSnapshot): ChatRow[] {
   const { pending } = state;
   const rows: ChatRow[] = state.messages.map((message) => ({
@@ -38,13 +120,17 @@ export function chatRows(state: ChatSnapshot): ChatRow[] {
     message,
     pending: pending?.savedId === message.id ? pending : undefined,
   }));
+  const attempts = new Map<string, PendingAnswer>();
   for (const answer of state.archived) {
+    attempts.set(`${answer.key}-user`, answer);
+    if (!hasAnswerRow(answer)) continue;
     const userIndex = rows.findIndex((row) => row.key === `${answer.key}-user`);
     rows.splice(userIndex < 0 ? rows.length : userIndex + 1, 0, {
       key: answer.key,
       pending: answer,
     });
   }
+  if (pending) attempts.set(`${pending.key}-user`, pending);
   if (pending && !pending.savedId) {
     if (!rows.some((row) => row.key === `${pending.key}-user`))
       rows.push({
@@ -59,10 +145,37 @@ export function chatRows(state: ChatSnapshot): ChatRow[] {
           readingLocation: pending.input.readingLocation,
           references: pending.input.references,
           attachments: pending.input.attachments,
-          createdAt: "",
+          createdAt: pending.sentAt ?? "",
         },
       });
-    rows.push({ key: pending.key, pending });
+    if (hasAnswerRow(pending)) rows.push({ key: pending.key, pending });
+  }
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (row?.message?.role !== "user") continue;
+    const attempt = attempts.get(row.key);
+    const recordedRun = row.message.chatRun;
+    const run =
+      attempt && attempt.phase !== "cancelled"
+        ? attempt.run
+        : (attempt?.run ?? recordedRun);
+    if (!run) continue;
+    row.run = run;
+    const next = rows[index + 1];
+    if (next && next.message?.role !== "user") next.run = run;
+    else {
+      const stoppedOutput =
+        run.status === "cancelled" && run.id === recordedRun?.id
+          ? recordedRun.stoppedOutput
+          : undefined;
+      // A settled run without output or instructions has nothing to show.
+      if (stoppedOutput || run.instructions?.length)
+        rows.splice(index + 1, 0, {
+          key: `${row.key}-settled`,
+          run,
+          stoppedOutput,
+        });
+    }
   }
   return rows;
 }
@@ -73,6 +186,8 @@ export function AssistantPanel({
   references,
   onRegenerate,
   regenerateDisabled = false,
+  libraryResourcesFromTurnOnly = false,
+  answerAnnotation,
   renderAnswer = (_message, content) => content,
   renderPendingAnswer = (_answer, content) => content,
 }: {
@@ -82,6 +197,12 @@ export function AssistantPanel({
   references: (message: Message) => ReactNode;
   onRegenerate: () => void;
   regenerateDisabled?: boolean;
+  libraryResourcesFromTurnOnly?: boolean;
+  /** Offers to save a saved answer and its question as a note, when the question allows it. */
+  answerAnnotation?: (
+    question: Message,
+    answer: { id: string; content: string },
+  ) => { saved: boolean; busy?: boolean; onClick: () => void } | undefined;
   renderAnswer?: (message: Message, content: ReactNode) => ReactNode;
   /**
    * Wraps the current unsaved answer from its first render until it is saved,
@@ -93,57 +214,186 @@ export function AssistantPanel({
   ) => ReactNode;
 }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const showUsage = useReaderStore((s) => s.theme.showAgentTokenUsage === true);
   const scroll = useChatScroll(state.pending?.key);
   const pending = state.pending;
   const retryAction = chatRetryAction(state);
   const regenerable = retryAction === "regenerate";
+  const retryLabel =
+    retryAction && retryAction !== "regenerate"
+      ? {
+          reload: t("重新加载"),
+          sync: t("恢复回答"),
+          continue: t("继续"),
+          reconnect: t("重新连接"),
+        }[retryAction]
+      : undefined;
+  const retry = () => {
+    if (!retryAction || retryAction === "regenerate") return;
+    if (retryAction === "continue") void session.continueRun();
+    else if (retryAction === "reconnect") void session.reconnect();
+    else void session.retrySync();
+  };
+  // The pending answer's notice carries the recovery action as an icon at its end.
+  const noticeRetry =
+    !!retryLabel &&
+    retryAction !== "reload" &&
+    !!pending?.notice &&
+    !pending.activity;
+  // Rows render in order, so each answer also sees earlier turns' resources.
+  let resourceTools: ToolActivity[] = [];
+  // The question an answer row replies to: the nearest earlier user row.
+  let question: Message | undefined;
   return (
     <div className="chat-thread">
       <ScrollArea className="chat-scroll" viewportRef={scroll.viewportRef}>
         <div className="chat-messages" ref={scroll.contentRef}>
           {!state.loaded && (
-            <p className="chat-status">{state.loadError || "正在加载对话…"}</p>
+            <p className="chat-status">
+              {state.loadError || t("正在加载对话…")}
+            </p>
           )}
           {!state.messages.length && !pending && state.loaded && empty}
-          {chatRows(state).map(({ key, message, pending: answer }) => {
-            const assistant = answer || message?.role === "assistant",
-              content = answer
-                ? answer.content + (answer.draft || "")
-                : (message?.content ?? "");
+          {chatRows(state).map((row) => {
+            const { key, message, pending: answer, run, stoppedOutput } = row;
+            const assistant =
+              !message || answer || message.role === "assistant";
+            if (message?.role === "user") question = message;
+            const saved = message?.content ?? stoppedOutput?.content ?? "";
+            const fullContent = answer
+              ? answer.content + (answer.draft ?? "")
+              : saved;
+            const canRegenerate = answer === pending && regenerable;
+            const notice = answer?.notice;
+            const status =
+              answer?.errorKind === "content_policy" &&
+              answer.error &&
+              notice?.includes(answer.error) ? (
+                <span className="inline-flex items-start gap-1.5 font-medium text-destructive">
+                  <CircleAlert
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{notice}</span>
+                </span>
+              ) : (
+                notice
+              );
+            const showAnswerActions =
+              assistant &&
+              !stoppedOutput &&
+              (!!fullContent || (answer && canRegenerate));
             // Reasoning of only line breaks has nothing to show.
-            const reasoning = (
+            const fullReasoning =
               answer?.reasoning ??
               message?.reasoning ??
-              ""
-            ).trim();
+              stoppedOutput?.reasoning ??
+              "";
+            const allTools =
+              answer?.tools ?? message?.tools ?? stoppedOutput?.tools;
+            if (!libraryResourcesFromTurnOnly)
+              resourceTools = withEarlierResources(resourceTools, allTools);
+            const scopedTools = libraryResourcesFromTurnOnly
+              ? allTools
+              : resourceTools;
+            let timeline =
+              answer?.workTimeline?.filter((part) => part.kind !== "draft") ??
+              message?.workTimeline ??
+              stoppedOutput?.workTimeline;
+            if (
+              stoppedOutput &&
+              timeline &&
+              fullReasoning.trim() &&
+              !timeline.some(
+                (part) => part.kind === "reasoning" && part.text.trim(),
+              )
+            )
+              timeline = [
+                { kind: "reasoning", text: fullReasoning },
+                ...timeline,
+              ];
+            const positions = run && state.instructionPositions?.[run.id];
+            const instructions =
+              assistant && run?.instructions?.length
+                ? run.instructions.filter(
+                    (item) =>
+                      answer?.phase !== "generating" || positions?.has(item.id),
+                  )
+                : undefined;
+            const sections = instructions?.length
+              ? splitSteeredOutput(
+                  {
+                    content: answer?.content ?? saved,
+                    draft: answer?.draft ?? "",
+                    reasoning: fullReasoning,
+                    tools: allTools,
+                    timeline,
+                  },
+                  instructions,
+                  positions,
+                )
+              : undefined;
+            const tail = sections?.tail;
+            const content = tail ? tail.content + tail.draft : fullContent;
+            const reasoning = (tail?.reasoning ?? fullReasoning).trim();
+            const tools = tail ? tail.tools : allTools;
+            if (tail) timeline = tail.timeline;
             const waiting =
               answer?.phase === "generating" &&
               !content &&
-              (!reasoning || !!answer.activity);
-            const timestamp = message?.createdAt
-              ? new Date(message.createdAt)
-              : undefined;
-            const markdown = (
+              !reasoning &&
+              !timeline?.some(
+                (part) => part.kind === "reasoning" && !!part.text.trim(),
+              ) &&
+              !tools?.some((tool) => tool.status === "running");
+            const showNotice =
+              !!answer?.notice &&
+              !waiting &&
+              !answer.activity &&
+              !canRegenerate;
+            // Every answer shows when it finished beside its copy button: a
+            // settled run's finish time, otherwise the saved answer's time.
+            const finishedAt = isSettled(run)
+              ? run.finishedAt
+              : message?.createdAt;
+            const timestamp = finishedAt ? new Date(finishedAt) : undefined;
+            const markdown = (text: string) => (
               <Suspense
-                fallback={
-                  <div style={{ whiteSpace: "pre-wrap" }}>{content}</div>
-                }
+                fallback={<div style={{ whiteSpace: "pre-wrap" }}>{text}</div>}
               >
-                <MessageMarkdown
-                  content={content}
-                  generating={answer?.phase === "generating"}
-                />
+                <LibraryResourceScope tools={scopedTools}>
+                  <MessageMarkdown
+                    content={text}
+                    generating={answer?.phase === "generating"}
+                  />
+                </LibraryResourceScope>
               </Suspense>
             );
-            return (
+            const messageRow = (
               <div
-                key={key}
                 data-message-id={message?.id}
                 className={`chat-message ${assistant ? "assistant" : "user"}`}
               >
                 <ToolActivities
-                  tools={answer?.tools ?? message?.tools}
+                  tools={tools}
                   sources={message?.webSources}
+                  timeline={timeline}
+                  thinking={
+                    assistant && !timeline && reasoning
+                      ? {
+                          text: reasoning,
+                          active: answer?.phase === "generating" && !content,
+                          incomplete:
+                            !!stoppedOutput ||
+                            (!!answer &&
+                              [
+                                "incomplete",
+                                "unconfirmed",
+                                "cancelled",
+                              ].includes(answer.phase)),
+                        }
+                      : undefined
+                  }
                 />
                 {(waiting || answer?.activity) && (
                   <Trace className="mb-2" role="status">
@@ -155,7 +405,10 @@ export function AssistantPanel({
                           !["codex", "claude", "kimi", "api"].includes(
                             answer.input.provider,
                           ) ? (
-                          <LoaderCircle size={16} />
+                          <LoaderCircle
+                            size={16}
+                            className="motion-safe:animate-spin"
+                          />
                         ) : (
                           <ProviderGlyph
                             provider={answer.input.provider}
@@ -164,35 +417,26 @@ export function AssistantPanel({
                         )}
                       </TraceIcon>
                       <TraceTitle title={answer.notice}>
-                        {answer.notice || "正在等待回答…"}
+                        {answer.notice || t("正在等待回答…")}
                       </TraceTitle>
                     </TraceLine>
                   </Trace>
                 )}
-                {assistant && reasoning && (
-                  <Thinking
-                    text={reasoning}
-                    active={answer?.phase === "generating" && !content}
-                    incomplete={
-                      !!answer &&
-                      ["incomplete", "unconfirmed", "cancelled"].includes(
-                        answer.phase,
-                      )
-                    }
-                  />
-                )}
                 {assistant ? (
                   message ? (
-                    renderAnswer(message, markdown)
+                    renderAnswer(message, markdown(content))
                   ) : answer && answer === pending ? (
-                    renderPendingAnswer(answer, markdown)
-                  ) : (
-                    markdown
-                  )
+                    renderPendingAnswer(answer, markdown(content))
+                  ) : answer || (stoppedOutput && content) ? (
+                    markdown(content)
+                  ) : null
                 ) : (
-                  <>
-                    {message && references(message)}
-                    {message?.skill && (
+                  <UserMessageBubble
+                    content={content}
+                    createdAt={message.createdAt}
+                  >
+                    {references(message)}
+                    {message.skill && (
                       <Badge
                         variant="secondary"
                         className="mb-1 max-w-full bg-background"
@@ -200,49 +444,102 @@ export function AssistantPanel({
                         <span className="truncate">/{message.skill}</span>
                       </Badge>
                     )}
-                    <div className="chat-question">{content}</div>
-                  </>
+                  </UserMessageBubble>
                 )}
                 {answer?.fallback && (
                   <p className="chat-status">{answer.fallback}</p>
                 )}
-                {answer?.notice && !waiting && !answer.activity && !regenerable && (
-                  <p role="status" className="chat-status">
-                    {answer.notice}
+                {showNotice && (
+                  <p className="chat-status">
+                    <span role="status">{status}</span>
+                    {noticeRetry && answer === pending && (
+                      <StatusAction
+                        label={retryLabel}
+                        disabled={state.busy}
+                        onClick={retry}
+                      />
+                    )}
                   </p>
                 )}
-                {assistant && (!!content || (answer && regenerable)) && (
+                {showAnswerActions && (
                   <AnswerActions
-                    content={content}
+                    content={fullContent}
                     timestamp={timestamp}
-                    onRegenerate={answer && regenerable ? onRegenerate : undefined}
+                    usage={showUsage ? message?.usage : undefined}
+                    onRegenerate={
+                      answer && canRegenerate ? onRegenerate : undefined
+                    }
                     regenerateDisabled={state.busy || regenerateDisabled}
-                    status={answer && regenerable ? answer.notice : undefined}
+                    status={canRegenerate ? status : undefined}
+                    annotation={
+                      question &&
+                      message?.role === "assistant" &&
+                      answer?.phase !== "generating" &&
+                      fullContent.trim()
+                        ? answerAnnotation?.(question, {
+                            id: message.id,
+                            content: fullContent,
+                          })
+                        : undefined
+                    }
                   />
                 )}
                 {message && extras(message)}
               </div>
             );
+            return (
+              <Fragment key={key}>
+                {sections?.pieces.map((piece) => {
+                  const { instruction } = piece;
+                  const text = piece.content + piece.draft;
+                  const reasoning = piece.reasoning.trim();
+                  return (
+                    <Fragment key={instruction.id}>
+                      {text.trim() ||
+                      reasoning ||
+                      piece.timeline?.length ||
+                      piece.tools?.length ? (
+                        <div className="chat-message assistant">
+                          <ToolActivities
+                            tools={piece.tools}
+                            timeline={piece.timeline}
+                            thinking={
+                              !piece.timeline && reasoning
+                                ? { text: reasoning, active: false }
+                                : undefined
+                            }
+                          />
+                          {text.trim() &&
+                            (message
+                              ? renderAnswer(message, markdown(text))
+                              : answer && answer === pending
+                                ? renderPendingAnswer(answer, markdown(text))
+                                : markdown(text))}
+                        </div>
+                      ) : null}
+                      <InstructionBubble instruction={instruction} />
+                    </Fragment>
+                  );
+                })}
+                {messageRow}
+                {message?.role === "user" &&
+                  message.appliedInstructions?.map((instruction) => (
+                    <InstructionBubble
+                      key={instruction.id}
+                      instruction={instruction}
+                    />
+                  ))}
+              </Fragment>
+            );
           })}
-          {retryAction && retryAction !== "regenerate" && (
+          {retryLabel && !noticeRetry && (
             <Button
               variant="ghost"
               size="sm"
               disabled={state.busy}
-              onClick={() => {
-                if (retryAction === "continue") void session.continueRun();
-                else if (retryAction === "reconnect") void session.reconnect();
-                else void session.retrySync();
-              }}
+              onClick={retry}
             >
-              {
-                {
-                  reload: "重新加载",
-                  sync: "恢复回答",
-                  continue: "继续",
-                  reconnect: "重新连接",
-                }[retryAction]
-              }
+              {retryLabel}
             </Button>
           )}
         </div>
@@ -252,8 +549,8 @@ export function AssistantPanel({
           className="chat-follow"
           variant="outline"
           size="icon"
-          aria-label="回到底部"
-          title="回到底部"
+          aria-label={t("回到底部")}
+          title={t("回到底部")}
           onClick={scroll.bottom}
         >
           <ArrowDown aria-hidden="true" />

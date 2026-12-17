@@ -1,5 +1,9 @@
 import { reducedMotion } from "../motion";
 import { DeferredBlockFocus } from "./deferred-block-focus";
+import {
+  clearDoubleClickSelection,
+  ImageDoubleClick,
+} from "./image-double-click";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { EPUBReadingBlock, PDFBlockAction } from "@neoread/core";
@@ -8,6 +12,7 @@ import {
   blockActionsHold,
   type BlockTool,
 } from "../BlockActions";
+import { ToolbarAim } from "../toolbar-aim";
 
 // EPUB paragraphs are already DOM blocks: hover, counterpart and focus boxes
 // follow the rendered element (or the text runs of a mixed container) instead
@@ -18,6 +23,8 @@ import {
 const blockSelector = "[data-epub-run], [data-epub-block], [data-reflow-block]";
 // Includes the toolbar's padding, which bridges the gap above the block.
 const blockActionTarget = "[data-block-action], .block-actions";
+const controlTarget =
+  "a, button, input, select, textarea, [role=button], [contenteditable=true]";
 // Breathing room around the text, like the margin of a parsed PDF block.
 const padX = 8,
   padY = 4;
@@ -74,9 +81,11 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
   private focusId: string | null = null;
   private pressed?: { id: string; x: number; y: number };
   private pendingFocus = new DeferredBlockFocus();
+  private imageClicks = new ImageDoubleClick();
   private operation = 0;
   private abort = new AbortController();
   private fade?: Animation;
+  private aim = new ToolbarAim();
 
   constructor(
     private container: HTMLElement,
@@ -169,6 +178,7 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
     if (target?.closest(blockActionTarget)) {
       clearTimeout(this.leaving);
       this.leaving = undefined;
+      this.aim.reset();
       return;
     }
     if (event.buttons || window.getSelection()?.toString().trim()) {
@@ -176,6 +186,17 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
       return;
     }
     const id = this.blockAt(event);
+    const toolbar =
+      this.hover.isConnected && !this.fade
+        ? this.hover.querySelector(".block-actions")
+        : null;
+    if (id && id === this.hovered) {
+      if (toolbar) this.aim.inside(event);
+    } else if (this.aim.heading(toolbar, event, () => this.move(event))) {
+      clearTimeout(this.leaving);
+      this.leaving = undefined;
+      return;
+    }
     if (!id) {
       this.leave();
       return;
@@ -240,6 +261,7 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
 
   // Keep the toolbar clickable while the pointer crosses a gap to it.
   private leave = () => {
+    this.aim.reset();
     this.leaving ??= setTimeout(() => this.dismiss(false), blockActionsHold);
   };
   private clear = () => {
@@ -249,6 +271,7 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
   private dismiss(immediate: boolean) {
     clearTimeout(this.leaving);
     this.leaving = undefined;
+    this.aim.reset();
     this.hideHover(immediate);
     if (this.hovered) {
       this.hovered = undefined;
@@ -269,11 +292,30 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
   click(event: MouseEvent) {
     const pressed = this.pressed;
     this.pressed = undefined;
+    const plain =
+      !!pressed &&
+      Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) <= 5 &&
+      this.blockAt(event) === pressed.id;
+    const control =
+      event.target instanceof Element && !!event.target.closest(controlTarget);
+    const opened = control
+      ? this.imageClicks.cancel()
+      : this.imageClicks.click(
+          event,
+          plain ? this.image(pressed.id) : undefined,
+        );
+    const image = opened && this.blocks().find((b) => b.id === opened);
+    if (image) {
+      this.pendingFocus.cancel();
+      clearDoubleClickSelection();
+      this.onAction(image, "preview");
+      return;
+    }
     if (
       !pressed ||
       Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5 ||
       window.getSelection()?.toString().trim() ||
-      (event.target as Element | null)?.closest("a,button,input,textarea") ||
+      control ||
       this.blockAt(event) !== pressed.id
     )
       return;
@@ -281,6 +323,10 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
       this.clear();
       this.onFocus(pressed.id);
     });
+  }
+
+  private image(id: string) {
+    return this.blocks().find((b) => b.id === id)?.image ? id : undefined;
   }
 
   setLinkedBlock(id: string | null) {
@@ -359,6 +405,11 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
     if (this.linkedId) this.setLinkedBlock(this.linkedId);
   }
 
+  /** A click the reader handled before the overlay ends a pending double-click. */
+  claim() {
+    this.imageClicks.cancel();
+  }
+
   cancel() {
     this.pendingFocus.cancel();
     if (!this.focusId) return;
@@ -369,6 +420,7 @@ export class EPUBBlockOverlay<Block extends OverlayBlock = EPUBReadingBlock> {
   destroy() {
     this.pendingFocus.cancel();
     clearTimeout(this.leaving);
+    this.aim.reset();
     this.operation++;
     this.abort.abort();
     this.actions.unmount();

@@ -9,33 +9,39 @@ import {
   TraceLine,
   TraceTitle,
 } from "@neoread/ui/components/trace";
+import { t } from "../i18n";
 
 export function Thinking({
   text,
   active,
   incomplete = false,
+  nested = false,
 }: {
   text: string;
   active: boolean;
   incomplete?: boolean;
+  nested?: boolean;
 }) {
   const [open, setOpen] = useState<boolean>();
   // Some providers stream thinking that is only line breaks.
   if (!text.trim()) return null;
   return (
-    <Trace className="mb-2">
-      <TraceCollapsible open={open ?? active} onOpenChange={setOpen}>
+    <Trace className={nested ? undefined : "mb-2"}>
+      <TraceCollapsible
+        open={open ?? (active && !nested)}
+        onOpenChange={setOpen}
+      >
         <TraceCollapsibleTrigger>
           <TraceLine status={active ? "running" : undefined}>
             <TraceIcon>
               <Brain />
             </TraceIcon>
             <TraceTitle>
-              {active
-                ? "正在思考…"
+              {active && !nested
+                ? t("正在思考…")
                 : incomplete
-                  ? "思考过程（未完成）"
-                  : "思考过程"}
+                  ? t("思考过程（未完成）")
+                  : t("思考过程")}
             </TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>

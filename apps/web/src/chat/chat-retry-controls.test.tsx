@@ -2,8 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import type { Message } from "@neoread/core";
+import type { ChatRun, ChatRunInstruction, Message } from "@neoread/core";
 import { AssistantPanel } from "./AssistantPanel";
+import { useReaderStore } from "../store";
 import {
   ChatSession,
   type ChatInput,
@@ -35,7 +36,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
-  session?.dispose();
+  session.dispose();
   host.remove();
   vi.unstubAllGlobals();
   Element.prototype.getAnimations = originalGetAnimations;
@@ -97,7 +98,7 @@ it("renders PDF activity as a running trace without duplicating it beside partia
     host.querySelector('[data-slot="trace-line"][data-status="running"]')
       ?.textContent,
   ).toContain("正在查询 PDF 第 3 页");
-  expect(host.textContent?.match(/正在查询 PDF 第 3 页/g)).toHaveLength(1);
+  expect(host.textContent.match(/正在查询 PDF 第 3 页/g)).toHaveLength(1);
   expect(host.textContent).toContain("已经收到的回答");
   await act(async () => {
     emit({ event: "error", data: { error: "读取失败" } });
@@ -106,6 +107,38 @@ it("renders PDF activity as a running trace without duplicating it beside partia
   });
   expect(host.querySelector('[data-status="running"]')).toBeNull();
   expect(host.textContent).toContain("读取失败");
+});
+
+it.each([
+  ["content_policy", true],
+  ["upstream", false],
+] as const)("emphasizes only a content-policy refusal (%s)", async (kind, emphasized) => {
+  const error = "由于安全问题模型拒绝回答";
+  session = new ChatSession("doc", {
+    messages: async () => [],
+    stream: async (_id, _input, _signal, emit) => {
+      emit({ event: "error", data: { error, kind } });
+    },
+  });
+  await session.load();
+  await session.send(question);
+  await act(async () =>
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    ),
+  );
+  const status = host.querySelector(".chat-action-status");
+  expect(status?.textContent).toContain(error);
+  const warning = status?.querySelector(".text-destructive");
+  expect(!!warning).toBe(emphasized);
+  expect(!!warning?.querySelector('svg[aria-hidden="true"]')).toBe(emphasized);
+  expect(button("重新生成")).toBeDefined();
 });
 
 it("shows regeneration for failures, disables it during model saving, and replaces the old row", async () => {
@@ -201,7 +234,7 @@ it("history load failure offers reload and never calls regeneration", async () =
   expect(regenerate).not.toHaveBeenCalled();
 });
 
-it.each(["error", "cancel", "eof"] as const)(
+it.each(["error", "eof"] as const)(
   "keeps the same regeneration button after %s and repeated save-check failures",
   async (mode) => {
     const messages = vi.fn<ChatTransport["messages"]>().mockResolvedValue([]);
@@ -210,7 +243,6 @@ it.each(["error", "cancel", "eof"] as const)(
         emit({ event: "delta", data: { text: "retained partial" } });
         if (mode === "error")
           emit({ event: "error", data: { error: "failed" } });
-        if (mode === "cancel") session.cancel();
       },
     );
     session = new ChatSession("doc", { messages, stream });
@@ -365,7 +397,13 @@ it("offers a real continue action for a saved checkpoint without regenerating th
   );
   expect(button("继续")).toBeDefined();
   expect(button("重新生成")).toBeUndefined();
-  expect(host.textContent).not.toContain("502");
+  expect(host.textContent).toContain("回答已暂停：上游模型服务暂不可用");
+  expect(host.textContent).not.toContain("upstream 502");
+  // The continue action is an icon at the end of the paused notice.
+  expect(button("继续")!.textContent).toBe("");
+  expect(button("继续")!.closest(".chat-status")?.textContent).toContain(
+    "回答已暂停",
+  );
   await act(async () => {
     button("继续")!.click();
     await vi.waitFor(() => expect(session.getSnapshot().busy).toBe(false));
@@ -436,4 +474,714 @@ it("replaces continue with regenerate and preserves a binding rejection message"
   expect(button("重新生成")).toBeDefined();
   expect(host.textContent).toContain("文档已更新，请重新生成。");
   expect(host.textContent).not.toContain("可从已保存的进度继续");
+});
+
+it.each(["doc", ""])(
+  "keeps partial output without retry or a run time line for a user-stopped chat (%j), including after reopening",
+  async (documentId) => {
+    const startedAt = new Date(2026, 11, 7, 15, 29, 58).toISOString();
+    const finishedAt = new Date(2026, 11, 7, 15, 37, 57).toISOString();
+    let acknowledge!: () => void;
+    const cancelled = new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    let history: Message[] = [];
+    let run: ChatRun | undefined;
+    let finish!: () => void;
+    const io = {
+      messages: async () => history,
+      latestRun: async () => run,
+      stream: async (_id, input, _signal, emit) => {
+        history = [{
+          id: input.userMessageId!,
+          documentId,
+          role: "user",
+          content: input.prompt,
+          createdAt: "now",
+        }];
+        run = {
+          id: "stopped-run",
+          documentId,
+          sessionId: "session",
+          userMessageId: input.userMessageId!,
+          provider: "api",
+          status: "running",
+          startedAt,
+        };
+        if (documentId)
+          emit({ event: "delta", data: { text: "保留已收到的内容" } });
+        emit({
+          event: "activity",
+          data: { phase: "reading", message: "正在查询材料" },
+        });
+        await new Promise<void>((resolve) => { finish = resolve; });
+      },
+      resume: vi.fn(),
+      continueRun: vi.fn(),
+      cancel: async () => {
+        // The SSE disconnect is visible before the server acknowledges the stop.
+        finish();
+        await cancelled;
+        const [storedQuestion] = history;
+        if (!storedQuestion || !run) throw new Error("Missing the running turn");
+        run = {
+          ...run,
+          status: "cancelled",
+          finishedAt,
+          resumable: true,
+          error: "已停止，可重新生成。",
+        };
+        history = [
+          {
+            ...storedQuestion,
+            chatRun: {
+              ...run,
+              stoppedOutput: {
+                content: "保留已收到的内容",
+                reasoning: "已核对原文",
+                tools: [
+                  {
+                    id: "read",
+                    kind: "tool",
+                    tool: "workspace_read",
+                    title: "读取文件",
+                    target: "notes.txt",
+                    status: "cancelled",
+                    startedAt,
+                  },
+                ],
+                workTimeline: [{ kind: "tool", toolId: "read" }],
+              },
+            },
+          },
+        ];
+      },
+    } satisfies ChatTransport;
+    const render = () =>
+      root.render(
+        <AssistantPanel
+          session={session}
+          empty={null}
+          extras={() => null}
+          references={() => null}
+          onRegenerate={() => {}}
+        />,
+      );
+    const assertNoRecovery = () => {
+      for (const label of ["继续", "重新生成", "恢复回答", "重新连接"])
+        expect(button(label)).toBeUndefined();
+      expect(host.textContent).not.toMatch(/已停止|回答已暂停|正在查询材料/);
+      // Settled turns show no completion time and duration line.
+      expect(host.textContent).not.toContain("2026-12-07 15:37:57");
+      expect(host.textContent).not.toContain("Δ");
+    };
+    session = new ChatSession(documentId, io);
+    await session.load();
+    let sending!: Promise<void>;
+    await act(async () => {
+      render();
+      sending = session.send(question);
+    });
+    expect(host.textContent).toContain("正在查询材料");
+    await act(async () => {
+      session.cancel();
+      await Promise.resolve();
+    });
+    expect(host.textContent).not.toContain("Δ");
+    expect(session.getSnapshot().busy).toBe(true);
+    await act(async () => {
+      acknowledge();
+      await sending;
+    });
+    assertNoRecovery();
+    const partial = () => {
+      const rows = Array.from(
+        host.querySelectorAll(".chat-message.assistant"),
+      ).filter((row) => row.textContent.includes("保留已收到的内容"));
+      expect(rows).toHaveLength(1);
+      const [row] = rows;
+      if (!row) throw new Error("Missing the stopped answer");
+      return row;
+    };
+    const stoppedAnswer = partial();
+    if (documentId) expect(stoppedAnswer.textContent).not.toContain("已核对原文");
+
+    session.dispose();
+    run = undefined; // Reopening gets this older run only from the original question.
+    session = new ChatSession(documentId, io);
+    await act(async () => {
+      await session.load();
+      render();
+    });
+    expect(host.textContent).toContain(question.prompt);
+    assertNoRecovery();
+    const reopenedAnswer = partial();
+    expect(reopenedAnswer.hasAttribute("data-message-id")).toBe(false);
+    expect(reopenedAnswer.textContent).toContain("已核对原文");
+    expect(reopenedAnswer.textContent).toContain("notes.txt");
+    expect(io.resume).not.toHaveBeenCalled();
+  },
+);
+
+it("inserts a plain user bubble between streamed answer segments at send time", async () => {
+  let emit!: Parameters<ChatTransport["stream"]>[3];
+  // The test target is ES2022; keep the stream open until the final event.
+  let finish!: () => void;
+  let history: Message[] = [];
+  let run!: ChatRun;
+  let instruction!: NonNullable<ChatRun["instructions"]>[number];
+  const startedAt = "2026-12-07T07:29:58Z";
+  session = new ChatSession("", {
+    messages: async () => history,
+    stream: async (_id, input, _signal, onEvent, accepted) => {
+      run = {
+        id: "active-run",
+        userMessageId: input.userMessageId!,
+        provider: "codex",
+        status: "running",
+        documentId: "",
+        sessionId: "session",
+        startedAt,
+      };
+      history = [
+        {
+          id: run.userMessageId,
+          sessionId: run.sessionId,
+          documentId: "",
+          role: "user",
+          content: input.prompt,
+          createdAt: startedAt,
+        },
+      ];
+      accepted(run);
+      emit = onEvent;
+      emit({ event: "delta", data: { text: "回答上半段。" } });
+      emit({
+        event: "activity",
+        data: { phase: "reading", message: "正在核对原文" },
+      });
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    },
+    steer: async (_run, input) => {
+      instruction = { ...input, status: "queued", createdAt: "2026-12-07T07:30:04Z" };
+      emit({ event: "run_instruction", data: instruction });
+      return instruction;
+    },
+  }, "session");
+  await session.load();
+  let sending!: Promise<void>;
+  await act(async () => {
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+    sending = session.send(question);
+  });
+  const assistant = host.querySelector(".chat-message.assistant");
+  expect(assistant?.textContent).toContain("回答上半段。");
+
+  await act(async () => session.sendInstruction("补上引用"));
+  const users = () => Array.from(host.querySelectorAll(".chat-message.user"));
+  expect(
+    users().map((row) => row.querySelector(".chat-question")?.textContent),
+  ).toEqual([question.prompt, "补上引用"]);
+  const [original, supplement] = users();
+  if (!original || !supplement)
+    throw new Error("Missing the question or supplement");
+  expect(supplement.querySelector(".chat-user-bubble")?.textContent).toBe("补上引用");
+  expect(supplement.querySelector("time")?.dateTime).toBe("2026-12-07T07:30:04.000Z");
+  expect(original.querySelector("time")?.textContent).toMatch(/^\d{1,2}:\d{2} [AP]M$/);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await act(async () => {
+    original.querySelector<HTMLButtonElement>('[aria-label="复制消息"]')?.click();
+    supplement.querySelector<HTMLButtonElement>('[aria-label="复制消息"]')?.click();
+  });
+  expect(writeText.mock.calls).toEqual([[question.prompt], ["补上引用"]]);
+  expect(supplement.previousElementSibling?.textContent).toContain("回答上半段。");
+  expect(supplement.nextElementSibling).toBe(assistant);
+
+  await act(async () => {
+    emit({ event: "delta", data: { text: "回答下半段。" } });
+    instruction = { ...instruction, status: "applied" };
+    emit({ event: "run_instruction", data: instruction });
+  });
+  expect(users()[1]).toBe(supplement);
+  expect(supplement.querySelector(".chat-user-bubble")?.textContent).toBe("补上引用");
+  expect(assistant?.textContent).toContain("回答下半段。");
+  expect(assistant?.textContent).not.toContain("回答上半段。");
+
+  await act(async () => {
+    const finishedAt = "2026-12-07T07:30:12Z";
+    const [storedQuestion] = history;
+    if (!storedQuestion) throw new Error("Missing the original question");
+    history = [
+      {
+        ...storedQuestion,
+        chatRun: {
+          ...run,
+          status: "completed",
+          finishedAt,
+          instructions: [instruction],
+        },
+      },
+      {
+        id: "saved-answer",
+        sessionId: run.sessionId,
+        documentId: "",
+        role: "assistant",
+        content: "回答上半段。回答下半段。",
+        createdAt: finishedAt,
+      },
+    ];
+    emit({ event: "done", data: { ok: true } });
+    finish();
+    await sending;
+  });
+  expect(users()[1]).toBe(supplement);
+  expect(supplement.previousElementSibling?.textContent).toContain("回答上半段。");
+  expect(supplement.nextElementSibling?.textContent).toContain("回答下半段。");
+  expect(supplement.querySelector("time")?.dateTime).toBe("2026-12-07T07:30:04.000Z");
+});
+
+it("replays old Workbench output around multiple plain user supplements", async () => {
+  const startedAt = new Date(2026, 11, 7, 15, 29, 58).toISOString();
+  const finishedAt = new Date(2026, 11, 7, 15, 37, 57).toISOString();
+  const first: ChatRunInstruction = {
+    id: "applied",
+    text: "加入引用",
+    status: "applied",
+  };
+  const second: ChatRunInstruction = {
+    id: "missed",
+    text: "按主题分组",
+    status: "not-applied",
+  };
+  const run: ChatRun = {
+    id: "previous-run",
+    sessionId: "session",
+    documentId: "",
+    userMessageId: "first",
+    provider: "api",
+    status: "completed",
+    startedAt,
+    finishedAt,
+    instructions: [first, second],
+  };
+  const message = (
+    id: string,
+    role: Message["role"],
+    content: string,
+  ): Message => ({
+    id,
+    sessionId: run.sessionId,
+    documentId: "",
+    role,
+    content,
+    createdAt: finishedAt,
+  });
+  session = new ChatSession("", {
+    messages: async () => [
+      { ...message("first", "user", "第一个问题"), chatRun: run },
+      {
+        ...message("first-answer", "assistant", "第一轮回答"),
+        workTimeline: [
+          { kind: "reasoning", text: "补充前的思考" },
+          { kind: "commentary", text: "追加前的工作草稿" },
+          { kind: "reasoning", text: "补充后的思考继续推进" },
+        ],
+      },
+      message("second", "user", "第二个问题"),
+      message("second-answer", "assistant", "第二轮回答"),
+    ],
+    stream: vi.fn(),
+    replay: async (_run, _signal, emit) => {
+      emit({ event: "status", data: { status: "reading", workTimeline: [] } });
+      emit({ event: "reasoning", data: { text: "补充前的思考" } });
+      emit({ event: "draft", data: { text: "追加前的工作草稿", reset: false } });
+      emit({ event: "run_instruction", data: { ...first, status: "queued" } });
+      emit({ event: "draft", data: { text: "", reset: true, keep: true } });
+      emit({ event: "run_instruction", data: first });
+      emit({ event: "reasoning", data: { text: "补充后的思考" } });
+      emit({ event: "run_instruction", data: { ...second, status: "queued" } });
+      emit({ event: "reasoning", data: { text: "继续推进" } });
+      emit({ event: "run_instruction", data: second });
+      emit({ event: "delta", data: { text: "第一轮回答" } });
+      emit({ event: "done", data: { ok: true } });
+    },
+  }, run.sessionId);
+  await act(async () => {
+    await session.load();
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+  });
+  const original = host.querySelector('[data-message-id="first"]');
+  expect(original?.textContent).not.toMatch(/加入引用|按主题分组/);
+  const firstAnswer = host.querySelector('[data-message-id="first-answer"]');
+  const rows = Array.from(host.querySelectorAll(".chat-message"));
+  expect(rows.slice(0, 6).map((row) => row.classList.contains("user")))
+    .toEqual([true, false, true, false, true, false]);
+  expect(rows[1]?.textContent).toContain("补充前的思考");
+  expect(rows[1]?.textContent).toContain("追加前的工作草稿");
+  expect(rows[2]?.textContent).toBe("加入引用");
+  expect(rows[2]?.querySelector("time")).toBeNull();
+  expect(rows[3]?.textContent).toBe("补充后的思考");
+  expect(rows[4]?.textContent).toBe("按主题分组");
+  expect(rows[5]).toBe(firstAnswer);
+  expect(firstAnswer?.textContent).toContain("继续推进");
+  expect(firstAnswer?.textContent).not.toContain("补充后的思考");
+  // The answer shows its finish time as "3:37 PM", without date or duration.
+  const time = firstAnswer?.querySelector("time");
+  expect(time?.dateTime).toBe(finishedAt);
+  expect(time?.textContent).toBe("3:37 PM");
+  expect(host.textContent).not.toContain("Δ");
+});
+
+it("shows inherited instructions before the saved fork answer without resuming the source run", async () => {
+  const createdAt = "2026-12-07T15:29:58.000Z";
+  const sessionId = "fork";
+  session = new ChatSession("", {
+    messages: async () => [
+      {
+        id: "copied-question",
+        sessionId,
+        documentId: "",
+        role: "user",
+        content: "原始问题",
+        createdAt,
+        appliedInstructions: [
+          { id: "first", text: "加入引用", status: "applied", createdAt },
+          { id: "second", text: "按主题分组", status: "applied" },
+        ],
+      },
+      {
+        id: "copied-answer",
+        sessionId,
+        documentId: "",
+        role: "assistant",
+        content: "保存的完整回答",
+        createdAt,
+        workTimeline: [{ kind: "reasoning", text: "已核对原文" }],
+      },
+    ],
+    stream: vi.fn(),
+  }, sessionId);
+  await act(async () => {
+    await session.load();
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+  });
+
+  const rows = Array.from(host.querySelectorAll(".chat-message"));
+  expect(
+    rows.map((row) => row.querySelector(".chat-question")?.textContent),
+  ).toEqual(["原始问题", "加入引用", "按主题分组", undefined]);
+  expect(rows[1]?.querySelector("time")?.dateTime).toBe(createdAt);
+  expect(rows[3]?.getAttribute("data-message-id")).toBe("copied-answer");
+  expect(rows[3]?.textContent).toContain("保存的完整回答");
+  for (const label of ["继续", "重新生成", "恢复回答", "重新连接"])
+    expect(button(label)).toBeUndefined();
+});
+
+it("shows each older stopped turn's output without overriding a saved answer", async () => {
+  const startedAt = "2026-12-07T15:29:58Z";
+  const finishedAt = "2026-12-07T15:37:57Z";
+  const sessionId = "session";
+  const instruction = {
+    id: "stop-after-steering",
+    text: "停止这项检查",
+    status: "not-applied",
+  } as const;
+  const stopped = (id: string, content: string): Message => ({
+    id,
+    sessionId,
+    documentId: "",
+    role: "user",
+    content: `Question ${id}`,
+    createdAt: startedAt,
+    chatRun: {
+      id: `run-${id}`,
+      sessionId,
+      documentId: "",
+      userMessageId: id,
+      provider: "api",
+      status: "cancelled",
+      startedAt,
+      finishedAt,
+      instructions: id === "second" ? [instruction] : undefined,
+      stoppedOutput: { content },
+    },
+  });
+  session = new ChatSession("", {
+    messages: async () => [
+      stopped("first", "First partial answer"),
+      stopped("second", "Second partial answer, final fragment"),
+      stopped("third", "Superseded partial answer"),
+      {
+        id: "saved",
+        sessionId,
+        documentId: "",
+        role: "assistant",
+        content: "Actual saved answer",
+        createdAt: finishedAt,
+      },
+    ],
+    stream: vi.fn(),
+    replay: async (_run, _signal, emit) => {
+      emit({ event: "delta", data: { text: "Second partial answer" } });
+      emit({ event: "run_instruction", data: { ...instruction, status: "queued" } });
+      emit({ event: "delta", data: { text: ", final fragment" } });
+      emit({ event: "run_instruction", data: instruction });
+      emit({ event: "error", data: { error: "已停止" } });
+      throw new Error("已停止");
+    },
+  }, sessionId);
+
+  await act(async () => {
+    await session.load();
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+  });
+
+  const first = host.querySelector('[data-message-id="first"] + .assistant');
+  const second = host.querySelector('[data-message-id="second"] + .assistant');
+  const saved = host.querySelector(
+    '[data-message-id="third"] + [data-message-id="saved"]',
+  );
+  expect(first?.textContent).toContain("First partial answer");
+  expect(second?.textContent).toContain("Second partial answer");
+  expect(second?.nextElementSibling?.textContent).toBe("停止这项检查");
+  expect(second?.nextElementSibling?.nextElementSibling?.textContent)
+    .toContain(", final fragment");
+  expect(saved?.textContent).toContain("Actual saved answer");
+  expect(host.textContent).not.toContain("Superseded partial answer");
+});
+
+it("adds no empty answer row for a settled turn without output", async () => {
+  const startedAt = "2026-12-07T15:29:58Z";
+  const finishedAt = "2026-12-07T15:37:57Z";
+  session = new ChatSession("", {
+    messages: async () => [
+      {
+        id: "question",
+        sessionId: "session",
+        documentId: "",
+        role: "user",
+        content: "Question",
+        createdAt: startedAt,
+        chatRun: {
+          id: "run",
+          sessionId: "session",
+          documentId: "",
+          userMessageId: "question",
+          provider: "api",
+          status: "completed",
+          startedAt,
+          finishedAt,
+        },
+      },
+      {
+        id: "later",
+        sessionId: "session",
+        documentId: "",
+        role: "user",
+        content: "Later question",
+        createdAt: finishedAt,
+      },
+      {
+        id: "later-answer",
+        sessionId: "session",
+        documentId: "",
+        role: "assistant",
+        content: "Later answer",
+        createdAt: finishedAt,
+      },
+    ],
+    stream: vi.fn(),
+  }, "session");
+  await act(async () => {
+    await session.load();
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+  });
+  // The earlier settled turn left no answer; only the later answer renders.
+  const rows = Array.from(host.querySelectorAll(".chat-message"));
+  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
+    "question",
+    "later",
+    "later-answer",
+  ]);
+});
+
+it("toggles saved totals per answer without inventing missing usage", async () => {
+  const previous = useReaderStore.getState().theme;
+  const answer = (id: string, totalTokens?: number): Message => ({
+    id,
+    documentId: "doc",
+    role: "assistant",
+    content: id,
+    createdAt: "2026-12-01T10:00:00Z",
+    usage: totalTokens
+      ? {
+          inputTokens: totalTokens - 5,
+          outputTokens: 5,
+          totalTokens,
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: null,
+          reasoningOutputTokens: null,
+        }
+      : undefined,
+  });
+  session = new ChatSession("doc", {
+    messages: async () => [
+      answer("one", 123),
+      answer("old"),
+      answer("two", 456),
+    ],
+    stream: vi.fn(),
+  });
+  await session.load();
+  const footer = (id: string) =>
+    host.querySelector(`[data-message-id="${id}"] .chat-message-actions`)!;
+  try {
+    await act(async () =>
+      root.render(
+        <AssistantPanel
+          session={session}
+          empty={null}
+          extras={() => null}
+          references={() => null}
+          onRegenerate={() => {}}
+        />,
+      ),
+    );
+    expect(host.textContent).not.toContain("tokens");
+    const setUsage = (showAgentTokenUsage: boolean) =>
+      act(async () =>
+        useReaderStore.getState().setTheme({ showAgentTokenUsage }),
+      );
+    await setUsage(true);
+    expect(footer("one").textContent).toContain(" · 123 tokens");
+    expect(footer("two").textContent).toContain(" · 456 tokens");
+    expect(footer("old").textContent).toBe(
+      footer("old").querySelector("time")!.textContent,
+    );
+    await setUsage(false);
+    expect(host.textContent).not.toContain("tokens");
+    expect(footer("one").textContent).toBe(
+      footer("one").querySelector("time")!.textContent,
+    );
+  } finally {
+    await act(async () => useReaderStore.setState({ theme: previous }));
+  }
+});
+
+it("shows old and new questions' and answers' times in one format", async () => {
+  const startedAt = new Date(2026, 11, 7, 15, 29, 58).toISOString();
+  const finishedAt = new Date(2026, 11, 7, 15, 42, 7).toISOString();
+  const oldAnswerAt = new Date(2026, 11, 6, 9, 5, 0).toISOString();
+  const message = (
+    id: string,
+    role: Message["role"],
+    content: string,
+    createdAt: string,
+    extra: Partial<Message> = {},
+  ): Message => ({
+    id,
+    sessionId: "session",
+    documentId: "",
+    role,
+    content,
+    createdAt,
+    ...extra,
+  });
+  session = new ChatSession("", {
+    messages: async () => [
+      // Saved before answers recorded their run.
+      message("old", "user", "Old question", oldAnswerAt),
+      message("old-answer", "assistant", "Old answer", oldAnswerAt),
+      message("new", "user", "New question", startedAt, {
+        chatRun: {
+          id: "run",
+          sessionId: "session",
+          documentId: "",
+          userMessageId: "new",
+          provider: "api",
+          status: "completed",
+          startedAt,
+          finishedAt,
+        },
+      }),
+      message("new-answer", "assistant", "New answer", finishedAt),
+    ],
+    stream: vi.fn(),
+  }, "session");
+  await act(async () => {
+    await session.load();
+    root.render(
+      <AssistantPanel
+        session={session}
+        empty={null}
+        extras={() => null}
+        references={() => null}
+        onRegenerate={() => {}}
+      />,
+    );
+  });
+  const time = (id: string) => {
+    const actions = host.querySelector(
+      `[data-message-id="${id}"] .chat-message-actions`,
+    );
+    const copy = actions?.querySelector(".chat-copy-button");
+    const stamp = actions?.querySelector("time");
+    // The time sits after the copy button.
+    expect(
+      copy && stamp && copy.compareDocumentPosition(stamp) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    return stamp?.textContent;
+  };
+  expect(time("old-answer")).toBe("9:05 AM");
+  expect(time("new-answer")).toBe("3:42 PM");
+  // Questions use the same 12-hour time, shown before their copy button.
+  const questionTime = (id: string) =>
+    host.querySelector(`[data-message-id="${id}"] .chat-message-actions time`)
+      ?.textContent;
+  expect(questionTime("old")).toBe("9:05 AM");
+  expect(questionTime("new")).toBe("3:29 PM");
+  expect(host.textContent).not.toMatch(/Δ|2026-12-0/);
 });

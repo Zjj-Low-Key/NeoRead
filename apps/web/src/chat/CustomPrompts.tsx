@@ -5,6 +5,7 @@ import {
   promptBytes,
   useCustomPrompts,
 } from "./custom-prompts";
+import { t } from "../i18n";
 export function CustomPrompts({
   disabled,
   onSend,
@@ -28,7 +29,7 @@ export function CustomPrompts({
           }
           title={
             promptBytes(p.prompt) > maxPromptBytes
-              ? "提示词超过 16,000 UTF-8 字节，请在设置中缩短后使用。"
+              ? t("提示词太长了，请在设置中精简后再用。")
               : p.description
           }
           onClick={() => onSend(p.prompt)}

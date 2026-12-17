@@ -15,12 +15,17 @@ func mergeProcessing(current, update Processing) Processing {
 	}
 	if update.lane != "" {
 		current.Translating = &ProcessingStage{Status: update.Status, Detail: update.Detail, Warning: update.Warning}
+		// The lane runs the re-recognition layout and owns when it ends.
+		current.Reparsing = update.Reparsing
 		if update.WaitReason != "" || current.Converting == nil || current.Converting.Status != "waiting" {
 			current.WaitReason = update.WaitReason
 		}
 		current.TranslationsDone, current.TranslationsTotal = update.TranslationsDone, update.TranslationsTotal
 		if update.LayoutRevision != "" {
 			current.LayoutRevision = update.LayoutRevision
+		}
+		// Re-recognition reports its page progress before any revision exists.
+		if update.LayoutRevision != "" || update.Reparsing {
 			current.PagesDone, current.PagesTotal = update.PagesDone, update.PagesTotal
 		}
 		if update.Status == "complete" {
@@ -136,6 +141,11 @@ func (s *Server) processTranslation(ctx context.Context, p *Processing) error {
 	if runErr == nil && ctx.Err() == nil && work.Status != "waiting" {
 		items, readErr := s.translations(work.DocumentID, m)
 		if readErr == nil {
+			if len(work.TranslationBlocks) == 0 && work.TranslationsDone == 0 {
+				if detail := translationFailureDetail(items); detail != "" {
+					work.Status, work.Detail = "failed", detail
+				}
+			}
 			for _, item := range items {
 				// Image conversions run in their own queue and never hold a
 				// translation run open.
@@ -160,12 +170,15 @@ func (s *Server) processTranslation(ctx context.Context, p *Processing) error {
 				}
 				switch item.Status {
 				case "failed":
-					stage.Status, stage.Detail = "failed", "部分段落翻译失败"
+					stage.Status = "failed"
 				case "pending", "running":
 					if stage.Status != "failed" {
 						stage.Status, stage.Detail = "paused", "其余段落等待手动翻译"
 					}
 				}
+			}
+			if stage.Status == "failed" {
+				stage.Detail = translationFailureDetail(items)
 			}
 			work.Translating = stage
 		}

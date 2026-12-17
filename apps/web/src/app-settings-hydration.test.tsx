@@ -13,6 +13,7 @@ vi.mock("@neoread/api", () => ({
   api: {
     ocr: () => readEmptyOCRStatus(),
     documents: vi.fn().mockRejectedValue(new Error("library unavailable")),
+    gpu: async () => ({ supported: true, enabled: true, notice: false }),
     libraryPreferences: vi
       .fn()
       .mockResolvedValue({ mode: "books", primaryMode: "books" }),
@@ -25,6 +26,8 @@ vi.mock("./shortcuts/shortcuts", () => ({
   isMac: () => false,
   useShortcut: vi.fn(),
   loadBindings: vi.fn().mockResolvedValue(undefined),
+  useBindings: () => ({ libraryLeft: { key: "l" } }),
+  label: () => "Ctrl + L",
 }));
 vi.mock("./ProcessingStatus", () => ({ useProcessing: () => ({ jobs: [] }) }));
 vi.mock("./update-progress", () => ({ useUpdateProgress: vi.fn() }));
@@ -36,7 +39,7 @@ vi.mock("./Settings", () => ({ Settings: () => null }));
 vi.mock("./Workspace", () => ({ Workspace: () => null }));
 vi.mock("./guide/GuideHost", () => ({ GuideHost: () => null }));
 vi.mock("./papers/PaperLibrary", () => ({ PaperLibrary: () => null }));
-vi.mock("./papers/PaperSidebar", () => ({ PaperSidebar: () => null }));
+vi.mock("./LibrarySidebar", () => ({ LibrarySidebar: () => null }));
 vi.mock("./papers/ImportPaperDialog", () => ({
   ImportPaperDialog: () => null,
 }));
@@ -95,6 +98,7 @@ it.each([true, false])(
       if (success)
         expect(api.saveSettings).toHaveBeenLastCalledWith(
           expect.objectContaining({ zoom: 2 }),
+          { signal: expect.any(AbortSignal) },
         );
       else expect(api.saveSettings).not.toHaveBeenCalled();
     } finally {

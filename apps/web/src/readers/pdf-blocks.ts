@@ -1,8 +1,13 @@
 import { reducedMotion } from "../motion";
 import { DeferredBlockFocus } from "./deferred-block-focus";
+import {
+  clearDoubleClickSelection,
+  ImageDoubleClick,
+} from "./image-double-click";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BlockActions, blockActionsHold } from "../BlockActions";
+import { ToolbarAim } from "../toolbar-aim";
 import {
   isPDFPageDecoration,
   type PDFBlock,
@@ -65,6 +70,8 @@ export function referenceBlock(
   if (location.x !== undefined && location.y !== undefined)
     return hitBlock(blocks, location.page, location.x, location.y);
 }
+const controlTarget =
+  "a, button, input, select, textarea, [role=button], [contenteditable=true]";
 // Pointer observation leaves the PDF text and links as the event targets.
 export class PDFBlockOverlay {
   private blocks: PDFBlock[] = [];
@@ -74,6 +81,7 @@ export class PDFBlockOverlay {
   private active?: PDFBlock;
   private hovered?: string;
   private leaving?: ReturnType<typeof setTimeout>;
+  private aim = new ToolbarAim();
   private linkedId: string | null = null;
   private focusId: string | null = null;
   private tourTarget = document.createElement("div");
@@ -85,6 +93,7 @@ export class PDFBlockOverlay {
   private searchBlocks = new Map<string, HTMLDivElement>();
   private pressed?: { id: string; x: number; y: number };
   private pendingFocus = new DeferredBlockFocus();
+  private imageClicks = new ImageDoubleClick();
   constructor(
     private host: HTMLElement,
     private onAction: (
@@ -190,6 +199,7 @@ export class PDFBlockOverlay {
   private cancelPending = () => this.pendingFocus.cancel();
   // Keep the toolbar clickable while the pointer crosses a gap to it.
   private leave = () => {
+    this.aim.reset();
     this.leaving ??= setTimeout(() => this.dismiss(false), blockActionsHold);
   };
   clear = () => {
@@ -200,6 +210,7 @@ export class PDFBlockOverlay {
     clearTimeout(this.leaving);
     this.leaving = undefined;
     this.pressed = undefined;
+    this.aim.reset();
     this.hide(this.overlay, immediate);
     if (this.hovered) {
       this.hovered = undefined;
@@ -220,12 +231,32 @@ export class PDFBlockOverlay {
       this.pressed = { id: block.id, x: event.clientX, y: event.clientY };
   };
   private click = (event: MouseEvent) => {
-    if ((event.target as Element)?.closest(blockActionTarget)) return;
     const pressed = this.pressed;
     this.pressed = undefined;
-    // The annotation listener runs first on this host and claims marked text.
+    // The annotation listener runs first on this host and claims marked text;
+    // a claimed click, like a toolbar click, ends a pending double-click.
     if (
-      event.defaultPrevented ||
+      (event.target as Element)?.closest(blockActionTarget) ||
+      event.defaultPrevented
+    ) {
+      this.imageClicks.cancel();
+      return;
+    }
+    const control =
+      event.target instanceof Element && !!event.target.closest(controlTarget);
+    const opened = control
+      ? this.imageClicks.cancel()
+      : this.imageClicks.click(event, this.imageAt(event, pressed));
+    const image = opened && this.blocks.find((b) => b.id === opened);
+    if (image) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.pendingFocus.cancel();
+      clearDoubleClickSelection();
+      this.onAction(image, "preview");
+      return;
+    }
+    if (
       !pressed ||
       Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5 ||
       window.getSelection()?.toString().trim()
@@ -233,8 +264,7 @@ export class PDFBlockOverlay {
       return;
     const block = this.find(event);
     if (!block || block.id !== pressed.id) return;
-    if ((event.target as Element)?.closest("a, button, input, [role=button]"))
-      return;
+    if (control) return;
     if (!block.image) {
       this.pendingFocus.schedule(event.detail, () => {
         if (this.onFocus(block)) {
@@ -255,6 +285,19 @@ export class PDFBlockOverlay {
     event.stopPropagation();
     this.onAction(block, "attach");
   };
+  /** The image block a plain click (no drag) landed on, as pressed. */
+  private imageAt(
+    event: MouseEvent,
+    pressed?: { id: string; x: number; y: number },
+  ) {
+    if (
+      !pressed ||
+      Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5
+    )
+      return;
+    const block = this.find(event);
+    return block?.image && block.id === pressed.id ? block.id : undefined;
+  }
   private find(event: MouseEvent) {
     const page = (event.target as Element | null)?.closest<HTMLElement>(
       ".page[data-page-number]",
@@ -272,6 +315,7 @@ export class PDFBlockOverlay {
     if ((event.target as Element | null)?.closest(blockActionTarget)) {
       clearTimeout(this.leaving);
       this.leaving = undefined;
+      this.aim.reset();
       return;
     }
     if (event.buttons || window.getSelection()?.toString().trim()) {
@@ -281,18 +325,28 @@ export class PDFBlockOverlay {
     const page = (event.target as Element | null)?.closest<HTMLElement>(
       ".page[data-page-number]",
     );
-    if (!page || !this.host.contains(page)) {
-      this.leave();
+    const rect = page?.getBoundingClientRect();
+    const block =
+      page && rect && this.host.contains(page)
+        ? hitBlock(
+            this.blocks,
+            Number(page.dataset.pageNumber),
+            (event.clientX - rect.left) / rect.width,
+            (event.clientY - rect.top) / rect.height,
+          )
+        : undefined;
+    const toolbar =
+      this.overlay.isConnected && !this.fades.has(this.overlay)
+        ? this.overlay.querySelector(".block-actions")
+        : null;
+    if (block && block.id === this.hovered) {
+      if (toolbar) this.aim.inside(event);
+    } else if (this.aim.heading(toolbar, event, () => this.move(event))) {
+      clearTimeout(this.leaving);
+      this.leaving = undefined;
       return;
     }
-    const rect = page.getBoundingClientRect();
-    const block = hitBlock(
-      this.blocks,
-      Number(page.dataset.pageNumber),
-      (event.clientX - rect.left) / rect.width,
-      (event.clientY - rect.top) / rect.height,
-    );
-    if (!block) {
+    if (!page || !block) {
       this.leave();
       return;
     }

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { ShortcutPanel } from "../shortcuts/ShortcutPanel";
 import { useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
@@ -10,6 +11,7 @@ import {
   MousePointerClick,
 } from "lucide-react";
 import { Button } from "@neoread/ui/components/button";
+import { ScrollArea } from "@neoread/ui/components/scroll-area";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +27,7 @@ import {
   TabsTrigger,
 } from "@neoread/ui/components/tabs";
 import { SceneCanvas } from "./SceneCanvas";
-import { scenes } from "./scenes";
+import { sceneFor } from "./scenes";
 import {
   guideTopics,
   type GuideAction,
@@ -43,8 +45,8 @@ function GuideStepView({ page }: { page: GuidePage }) {
       <div className="guide-stage">
         <SceneCanvas
           key={step.id}
-          scene={scenes[step.scene]}
-          label={`演示：${step.title}`}
+          scene={sceneFor(step.scene)}
+          label={t("演示：{{title}}", { title: step.title })}
         />
       </div>
       <DialogHeader className="gap-1.5">
@@ -108,7 +110,7 @@ function TopicPanel({
         <Button
           variant="outline"
           size="icon"
-          aria-label="上一步"
+          aria-label={t("上一步")}
           disabled={step === 0 && !onPreviousTopic}
           onClick={back}
         >
@@ -117,7 +119,7 @@ function TopicPanel({
         <Button
           variant="outline"
           size="icon"
-          aria-label="下一步"
+          aria-label={t("下一步")}
           disabled={step === topic.steps.length - 1 && !onNextTopic}
           onClick={next}
         >
@@ -145,32 +147,41 @@ export function GuideDialog({
   /** Runs the first-run tour again. */
   onStartTour?: () => void;
 }) {
+  const topics = guideTopics();
   const index = Math.max(
     0,
-    guideTopics.findIndex((t) => t.id === topic),
+    topics.findIndex((entry) => entry.id === topic),
   );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="guide-dialog guide-browser sm:max-w-4xl">
-        <DialogTitle className="sr-only">指南</DialogTitle>
+        <DialogTitle className="sr-only">{t("指南")}</DialogTitle>
         <Tabs
           orientation="vertical"
-          value={topic === "shortcuts" ? "shortcuts" : guideTopics[index].id}
+          value={topic === "shortcuts" ? "shortcuts" : topics[index].id}
           onValueChange={(value) => onTopicChange(String(value))}
           className="guide-layout"
         >
           <div className="guide-nav">
-            <h2 className="mb-3 px-2 text-sm font-medium">指南</h2>
-            <TabsList variant="line" aria-label="指南主题" className="w-full">
+            <h2 className="mb-3 px-2 text-sm font-medium">{t("指南")}</h2>
+            <TabsList
+              variant="line"
+              aria-label={t("指南主题")}
+              className="w-full"
+            >
               <TabsTrigger value="shortcuts" className="h-9 px-2">
                 <Keyboard />
-                快捷键
+                {t("快捷键")}
               </TabsTrigger>
               <div className="my-2 w-full border-t" role="separator" />
-              {guideTopics.map((t) => (
-                <TabsTrigger key={t.id} value={t.id} className="h-9 px-2">
-                  <t.icon />
-                  {t.title}
+              {topics.map((entry) => (
+                <TabsTrigger
+                  key={entry.id}
+                  value={entry.id}
+                  className="h-9 px-2"
+                >
+                  <entry.icon />
+                  {entry.title}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -181,24 +192,24 @@ export function GuideDialog({
                 onClick={onStartTour}
               >
                 <MousePointerClick />
-                重新开始新手引导
+                {t("重新开始新手引导")}
               </Button>
             )}
           </div>
           <TabsContent value="shortcuts" className="min-w-0">
             <ShortcutPanel />
           </TabsContent>
-          {guideTopics.map((t, i) => (
-            <TabsContent key={t.id} value={t.id} className="min-w-0">
+          {topics.map((entry, i) => (
+            <TabsContent key={entry.id} value={entry.id} className="min-w-0">
               <TopicPanel
-                topic={t}
+                topic={entry}
                 onAction={onAction}
                 onPreviousTopic={
-                  i > 0 ? () => onTopicChange(guideTopics[i - 1].id) : undefined
+                  i > 0 ? () => onTopicChange(topics[i - 1].id) : undefined
                 }
                 onNextTopic={
-                  i < guideTopics.length - 1
-                    ? () => onTopicChange(guideTopics[i + 1].id)
+                  i < topics.length - 1
+                    ? () => onTopicChange(topics[i + 1].id)
                     : undefined
                 }
               />
@@ -233,13 +244,14 @@ export function ReleaseNotesDialog({
         await window.neoreadDesktop.openExternal(url);
       } else {
         const opened = window.open(url, "_blank");
-        if (!opened) throw new Error("无法打开浏览器，请允许弹出窗口后重试。");
+        if (!opened)
+          throw new Error(t("无法打开浏览器，请允许弹出窗口后重试。"));
         opened.opener = null;
       }
       onClose();
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "无法打开链接，请重试。",
+        error instanceof Error ? error.message : t("无法打开链接，请重试。"),
       );
     } finally {
       setOpening(false);
@@ -249,46 +261,55 @@ export function ReleaseNotesDialog({
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent
         showCloseButton={false}
-        className="guide-dialog sm:max-w-md"
+        className="release-dialog sm:max-w-md"
       >
         <DialogHeader>
-          <DialogTitle>NeoRead {version} 更新内容</DialogTitle>
+          <DialogTitle>
+            {t("NeoRead {{version}} 更新内容", { version })}
+          </DialogTitle>
           <DialogDescription>
-            {items.length ? "本次更新的主要变化" : "已更新到新版本。"}
+            {items.length ? t("本次更新的主要变化") : t("已更新到新版本。")}
           </DialogDescription>
         </DialogHeader>
-        {items.length > 0 && (
-          <ul className="space-y-4">
-            {items.map((item) => (
-              <li key={item.title} className="space-y-1">
-                <p className="font-medium">{item.title}</p>
-                {item.body && (
-                  <p className="leading-6 text-muted-foreground">{item.body}</p>
-                )}
-                {item.topic && guideTopics.some((t) => t.id === item.topic) && (
-                  <Button
-                    variant="link"
-                    className="h-auto p-0"
-                    onClick={() => onShowTopic(item.topic!)}
-                  >
-                    查看演示
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-sm leading-6 text-muted-foreground">
-          如果 NeoRead 对你有帮助，欢迎在 GitHub 点个
-          Star。遇到问题或有建议，也欢迎提交 Issue。
-        </p>
-        <DialogFooter className="flex-col sm:flex-col">
+        <ScrollArea className="release-body">
+          {items.length > 0 && (
+            <ul className="space-y-4">
+              {items.map((item) => (
+                <li key={item.title} className="space-y-1">
+                  <p className="font-medium">{item.title}</p>
+                  {item.body && (
+                    <p className="leading-6 text-muted-foreground">
+                      {item.body}
+                    </p>
+                  )}
+                  {item.topic &&
+                    guideTopics().some((entry) => entry.id === item.topic) && (
+                      <Button
+                        variant="link"
+                        className="h-auto p-0"
+                        onClick={() => onShowTopic(item.topic!)}
+                      >
+                        {t("查看演示")}
+                      </Button>
+                    )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-sm leading-6 text-muted-foreground">
+            {t(
+              "如果 NeoRead 对你有帮助，欢迎在 GitHub 点个 Star。遇到问题或有建议，也欢迎提交 Issue。",
+            )}
+          </p>
+        </ScrollArea>
+        <DialogFooter variant="action" className="release-actions">
           <Button
             autoFocus
             disabled={opening}
             onClick={() => void visitGitHub(false)}
           >
-            <Star />去 GitHub 点 Star
+            <Star />
+            {t("去 GitHub 点 Star")}
           </Button>
           <Button
             variant="outline"
@@ -296,7 +317,7 @@ export function ReleaseNotesDialog({
             onClick={() => void visitGitHub(true)}
           >
             <MessageSquare />
-            已点 Star，去提 Issue
+            {t("已点 Star，去提 Issue")}
           </Button>
         </DialogFooter>
       </DialogContent>
