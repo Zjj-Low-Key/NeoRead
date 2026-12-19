@@ -79,6 +79,12 @@ export function shortTitle(doc: Pick<Document, "title" | "metadata">) {
   return head.length >= 4 ? head : doc.title;
 }
 
+export function isPreprintVenue(venue: string) {
+  return /^(?:(?:https?:\/\/)?(?:www\.)?(?:arxiv|openreview|biorxiv|medrxiv|corr|ssrn|preprints?)\b|预印本)/i.test(
+    venue.trim(),
+  );
+}
+
 export function venueLabel(metadata: PaperMetadata) {
   if (metadata.venue) return metadata.venue;
   return metadata.arxiv ? `arXiv:${metadata.arxiv}` : "";

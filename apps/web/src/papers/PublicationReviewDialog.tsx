@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type PublicationCandidate } from "@neoread/api";
 import type { Document } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
@@ -13,8 +13,28 @@ import { Input } from "@neoread/ui/components/input";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { openExternalLink } from "../reading-links";
 import { refreshLibrary } from "../store";
+import { isPreprintVenue } from "./format";
 
-type Paper = Pick<Document, "id" | "title" | "type">;
+type Paper = Pick<Document, "id" | "title" | "type" | "metadata">;
+
+// An arXiv import can acquire a conference venue without losing its preprint type.
+function publicationQueue(papers: readonly Paper[]) {
+  const eligible: Paper[] = [];
+  let skipped = 0;
+  for (const paper of papers) {
+    if (paper.type !== "pdf") continue;
+    const { venue, venueShort } = paper.metadata;
+    const source = venue?.trim() || venueShort?.trim();
+    if (
+      !source ||
+      isPreprintVenue(source) ||
+      /^(?:unknown|n\/a|未发表|未知|[-—]+)$/i.test(source)
+    )
+      eligible.push(paper);
+    else skipped++;
+  }
+  return { eligible, skipped };
+}
 type Row = {
   id: string;
   title: string;
@@ -80,7 +100,10 @@ export function PublicationReviewDialog({
   const [applying, setApplying] = useState("");
   const operation = useRef<AbortController | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
-  const eligible = papers.filter((p) => p.type === "pdf");
+  const { eligible, skipped } = useMemo(
+    () => publicationQueue(papers),
+    [papers],
+  );
   const busy = phase === "checking" || phase === "applying";
   const query = search.trim().toLocaleLowerCase();
   const visible = scan.rows.filter(({ title, candidate: c, error }) => {
@@ -249,7 +272,8 @@ export function PublicationReviewDialog({
         <DialogHeader>
           <DialogTitle>检查正式发表来源</DialogTitle>
           <DialogDescription>
-            检查不会改动文库。仅更新勾选论文的书目差异，包括原先手填的出处和日期；保留笔记、批注，不自动解析或翻译。
+            只检查缺少出处或仅有预印本来源的
+            PDF。检查不会改动文库；确认后仅更新勾选的论文，保留笔记和批注，不自动解析或翻译。
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap items-center gap-3">
@@ -268,7 +292,7 @@ export function PublicationReviewDialog({
           )}
           <span className="text-sm text-muted-foreground" role="status">
             {phase === "idle"
-              ? `当前论文库有 ${eligible.length} 篇 PDF`
+              ? `${eligible.length ? `待检查 ${eligible.length} 篇` : "暂无需要检查的论文"} · 已跳过 ${skipped} 篇有正式出处的论文`
               : `已检查 ${scan.checked} / ${scan.total} 篇 · 候选 ${scan.rows.filter((r) => r.candidate).length} · 无需更新 ${scan.current} · 未找到 ${scan.missing} · 未完成 ${failures}`}
           </span>
         </div>

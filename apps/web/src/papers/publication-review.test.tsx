@@ -75,6 +75,68 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("queues only missing and preprint venues, regardless of the original import type", async () => {
+  const papers = [
+    paper({
+      id: "journal",
+      metadata: { itemType: "journal", venue: "Nature" },
+    }),
+    paper({
+      id: "conference",
+      metadata: { itemType: "preprint", venue: "NeurIPS", arxiv: "2401.01234" },
+    }),
+    paper({ id: "short", metadata: { venueShort: "ICLR" } }),
+    paper({
+      id: "empty",
+      metadata: { itemType: "journal", venue: "  ", doi: "10.1234/test" },
+    }),
+    paper({
+      id: "arxiv",
+      metadata: { itemType: "journal", venue: " arXiv.org " },
+    }),
+    paper({ id: "review", metadata: { venue: "OpenReview" } }),
+    paper({ id: "other", type: "epub" }),
+  ];
+  await act(async () => {
+    root.render(<PublicationReviewDialog papers={papers} onClose={() => {}} />);
+  });
+  expect(document.body.textContent).toContain("待检查 3 篇 · 已跳过 3 篇");
+  await click(button("开始检查"));
+  expect(
+    vi
+      .mocked(api.checkPublication)
+      .mock.calls.map(([id]) => id)
+      .sort(),
+  ).toEqual(["arxiv", "empty", "review"]);
+  expect(document.body.textContent).toContain("已检查 3 / 3 篇");
+});
+
+it("recomputes the queue after a metadata update and makes no requests when all venues are known", async () => {
+  const published = docs.map((doc) => ({
+    ...doc,
+    metadata: { venue: "CVPR" },
+  }));
+  await act(async () => {
+    root.render(
+      <PublicationReviewDialog papers={published} onClose={() => {}} />,
+    );
+  });
+  expect(document.body.textContent).toContain("暂无需要检查的论文");
+  expect(button("开始检查").disabled).toBe(true);
+  expect(api.checkPublication).not.toHaveBeenCalled();
+  await act(async () => {
+    root.render(<PublicationReviewDialog papers={docs} onClose={() => {}} />);
+  });
+  await click(button("开始检查"));
+  await act(async () => {
+    root.render(
+      <PublicationReviewDialog papers={published} onClose={() => {}} />,
+    );
+  });
+  expect(button("重新检查").disabled).toBe(true);
+  expect(api.checkPublication).toHaveBeenCalledTimes(3);
+});
+
 it("does not check on open or write on scan, and never applies a checked candidate hidden by a filter", async () => {
   available();
   const apply = vi

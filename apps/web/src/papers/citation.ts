@@ -1,6 +1,12 @@
 import type { Creator, Document } from "@neoread/core";
 import { t } from "../i18n";
-import { creatorName, paperCreators, paperLink, paperYear } from "./format";
+import {
+  creatorName,
+  isPreprintVenue,
+  paperCreators,
+  paperLink,
+  paperYear,
+} from "./format";
 
 /**
  * Citations come only from stored metadata; nothing is sent anywhere.
@@ -48,8 +54,7 @@ const conferenceVenue =
 export function citationType(doc: Document) {
   const m = doc.metadata;
   if (m.itemType) return m.itemType;
-  if (/^(arxiv|openreview|biorxiv|medrxiv|corr)\b/i.test(m.venue || ""))
-    return "preprint";
+  if (m.venue && isPreprintVenue(m.venue)) return "preprint";
   if (m.venue && conferenceVenue.test(m.venue)) return "conference";
   if (m.venue) return "journal";
   return m.arxiv ? "preprint" : "other";
