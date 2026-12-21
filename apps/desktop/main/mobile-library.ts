@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import dns from "node:dns/promises";
 import { closeSync, existsSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -39,6 +40,7 @@ export class MobileLibraryHost {
   private child?: BridgeProcess;
   private closed?: Promise<void>;
   private startupTimer?: NodeJS.Timeout;
+  private networkTimer?: NodeJS.Timeout;
   private closing = false;
   private stopping = false;
   private url?: string;
@@ -71,6 +73,7 @@ export class MobileLibraryHost {
       this.options.record(enabled ? "mobile.enabled" : "mobile.disabled");
     }
     if (enabled) {
+      if (this.state.networkIssue) await this.stop();
       if (this.stopping) await this.closed;
       if (!this.child && this.state.enabled && !this.closing) this.start();
     } else {
@@ -115,7 +118,12 @@ export class MobileLibraryHost {
     const { directory, executable, endpoint, record } = this.options;
     this.state = initialState(true);
     this.url = undefined;
-    const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      // macOS: a TUN's synthetic DNS addresses are unreachable on the default physical NIC.
+      TS_BIND_TO_INTERFACE_BY_ROUTE: "true",
+    };
     for (const key of Object.keys(env)) if (/^(?:NODE_|DYLD_)/.test(key)) delete env[key];
     record("mobile.starting");
     const child = spawn(executable, [join(directory, "bridge.cjs"), join(directory, "neoread-tailnet"), "--owner"], {
@@ -149,9 +157,37 @@ export class MobileLibraryHost {
     child.stdin.write(`${JSON.stringify({ ...endpoint, studyArchive: join(this.options.profile, "research-daily.sqlite") })}\n`);
   }
 
+  private clearNetworkWait() {
+    clearTimeout(this.networkTimer);
+    this.networkTimer = undefined;
+    this.state.networkIssue = undefined;
+  }
+
+  private watchNetwork() {
+    if (this.state.phase !== "starting" || this.networkTimer) return;
+    // tsnet already retries control-plane connections with backoff. Don't kill a
+    // pending handshake just to show a timeout, or start a second node.
+    const timer = setTimeout(async () => {
+      this.state.networkIssue = "timeout";
+      this.options.record("mobile.network_timeout");
+      try {
+        const addresses = await dns.lookup("controlplane.tailscale.com", { all: true });
+        if (this.networkTimer === timer && addresses.some(({ address }) => /^198\.1[89]\./.test(address))) {
+          this.state.networkIssue = "fake-ip";
+        }
+      } catch {
+        if (this.networkTimer === timer) this.state.networkIssue = "dns";
+      }
+    }, 20_000).unref();
+    this.networkTimer = timer;
+  }
+
   private receive(event: Record<string, unknown>) {
     switch (event.type) {
-      case "ready": clearTimeout(this.startupTimer); break;
+      case "ready":
+        clearTimeout(this.startupTimer);
+        this.watchNetwork();
+        break;
       case "network": {
         const previous = this.state.phase;
         this.state.phase = event.state === "Running" && typeof event.host === "string" && /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}$/.test(event.host)
@@ -159,6 +195,8 @@ export class MobileLibraryHost {
         this.url = this.state.phase === "login" ? loginURL(event.login) : undefined;
         this.state.loginAvailable = this.url !== undefined;
         if (this.state.phase !== "running") this.state.qr = undefined;
+        if (this.state.phase === "starting") this.watchNetwork();
+        else this.clearNetworkWait();
         if (previous !== this.state.phase) this.options.record(`mobile.${this.state.phase}`);
         break;
       }
@@ -182,6 +220,7 @@ export class MobileLibraryHost {
 
   private fail(notice: Notice) {
     clearTimeout(this.startupTimer);
+    this.clearNetworkWait();
     this.url = undefined;
     this.state = { ...initialState(this.state.enabled), phase: "failed", notice };
     this.options.record("mobile.failed", notice);
@@ -198,6 +237,7 @@ export class MobileLibraryHost {
     if (this.stopping) return this.closed;
     this.stopping = true;
     clearTimeout(this.startupTimer);
+    this.clearNetworkWait();
     this.url = undefined;
     this.state.qr = undefined;
     child.stdin.end("stop\n");

@@ -12,6 +12,7 @@ export type MobileLibraryState = {
   devices: MobileDevice[];
   qr?: { png: string; expires: number };
   notice?: "in-use" | "startup" | "qr" | "remove";
+  networkIssue?: "timeout" | "fake-ip" | "dns";
 };
 
 export type MobileLibraryDesktop = {

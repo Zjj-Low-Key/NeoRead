@@ -10,6 +10,11 @@ const phaseText = {
   running: "已连接 Tailscale",
   failed: "服务未能运行",
 } satisfies Record<MobileLibraryState["phase"], string>;
+const networkText = {
+  timeout: "连接 Tailscale 已超过 20 秒。请检查网络及代理能否访问 controlplane.tailscale.com。",
+  "fake-ip": "Tailscale 控制域名解析到了代理虚拟地址。请检查 TUN 路由，或将 *.tailscale.com 加入代理的 Fake-IP 排除列表。",
+  dns: "无法解析 controlplane.tailscale.com，请检查 DNS 和代理设置。",
+} satisfies Record<NonNullable<MobileLibraryState["networkIssue"]>, string>;
 const noticeText = {
   "in-use": "另一实例正在使用手机书库。请先退出独立版 NeoRead 伴侣或其他正在使用此功能的会话，再重试。",
   startup: "手机书库服务已停止，请重试。",
@@ -57,12 +62,14 @@ export function MobileLibrarySettings({ open }: { open: boolean }) {
         使用内置 Tailscale 连接 Android，不需要单独运行 Mac 伴侣。请在两端登录同一 Tailnet。NeoRead 打开时可同步；退出后手机仍可阅读已下载的内容。
       </p>
       <div className="flex flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
-        <span role="status" className="mr-2 text-sm">{phaseText[state.phase]}</span>
+        <span role="status" className="mr-2 text-sm">{state.networkIssue ? "连接超时，正在自动重连…" : phaseText[state.phase]}</span>
+        {state.networkIssue && <Button variant="outline" disabled={busy} onClick={() => void act(() => desktop.setEnabled(true))}>立即重连</Button>}
         {!state.enabled && <Button variant="outline" disabled={busy} onClick={() => void act(() => desktop.setEnabled(true))}>启动</Button>}
         {state.enabled && state.phase === "failed" && <Button variant="outline" disabled={busy} onClick={() => void act(() => desktop.setEnabled(true))}>重试</Button>}
         {state.enabled && <Button variant="outline" disabled={busy} onClick={() => void act(() => desktop.setEnabled(false))}>停止</Button>}
         {state.phase === "login" && <Button variant="outline" disabled={busy} onClick={() => void act(desktop.login)}>{state.loginAvailable ? "打开 Tailscale 登录页" : "发起 Tailscale 登录"}</Button>}
       </div>
+      {state.networkIssue && <p className="mt-2 text-xs leading-5 text-muted-foreground">{networkText[state.networkIssue]}</p>}
       {(error || state.notice) && <p role="status" className="mt-2 text-xs text-destructive">{error || (state.notice && noticeText[state.notice])}</p>}
       {state.phase === "running" && (
         <div className="mt-4 space-y-2">
