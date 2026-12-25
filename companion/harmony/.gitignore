@@ -1,0 +1,9 @@
+oh_modules/
+.hvigor/
+.idea/
+*.hap
+*.app
+*.cer
+*.p7b
+entry/libs/
+entry/src/main/resources/rawfile/

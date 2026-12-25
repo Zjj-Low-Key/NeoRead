@@ -1,0 +1,125 @@
+import { webview } from '@kit.ArkWeb';
+import { common } from '@kit.AbilityKit';
+import { picker } from '@kit.CoreFileKit';
+import { Companion } from '../Companion';
+
+// A stable, isolated secure origin for IndexedDB, Web Crypto and the PDF worker.
+const origin = 'https://reader.neoread.invalid/';
+const types: Record<string, string> = {
+  'html': 'text/html', 'css': 'text/css', 'js': 'text/javascript', 'mjs': 'text/javascript',
+  'woff2': 'font/woff2', 'woff': 'font/woff', 'ttf': 'font/ttf', 'wasm': 'application/wasm'
+};
+
+@Entry
+@Component
+struct Index {
+  @State private state: string = 'stopped';
+  @State private busy: boolean = false;
+  @State private library: boolean = true;
+  @State private paired: boolean = false;
+  private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+  private peer: Companion = new Companion(this.context, (status: string) => { this.state = status; });
+  private browser: webview.WebviewController = new webview.WebviewController();
+
+  aboutToAppear(): void {
+    this.paired = this.peer.paired();
+    if (this.paired) this.action('connect');
+  }
+
+  aboutToDisappear(): void { this.peer.close(); }
+
+  onBackPress(): boolean {
+    if (this.library) return false;
+    this.browser.runJavaScript('window.goBack()');
+    return true;
+  }
+
+  private async action(name: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      if (name === 'connect') {
+        await this.peer.connect();
+      } else {
+        if (name === 'pair') {
+          await this.peer.scan();
+          this.paired = true;
+        }
+        await this.browser.runJavaScript('window.syncLibrary()');
+      }
+    } catch (error) {
+      this.getUIContext().getPromptAction().showToast({ message: name === 'connect' ? '请检查网络并登录同一 Tailscale 网络' :
+        name === 'pair' ? '请在 Mac 设置中生成新的离线书库配对码并重新扫码' : '请稍后再试' });
+    } finally { this.busy = false; }
+  }
+
+  private async fetchAsset(response: WebResourceResponse, path: string, start: number, end: number): Promise<void> {
+    try {
+      const bytes = await this.peer.read(path, start, end);
+      response.setResponseData(bytes);
+    } catch (error) {
+      response.setResponseCode(502);
+      response.setReasonMessage('Offline');
+      response.setResponseData((error as Error).message || '无法连接 Mac');
+    } finally { response.setResponseIsReady(true); }
+  }
+
+  private intercept(url: string): WebResourceResponse {
+    const response = new WebResourceResponse();
+    const path = url.startsWith(origin) ? url.substring(origin.length) : '';
+    response.setResponseCode(200);
+    response.setReasonMessage('OK');
+    const match = /^offline(\/[a-z0-9\/-]+)\?(\d+)-(\d+)$/.exec(path);
+    if (match) {
+      response.setResponseMimeType('application/octet-stream');
+      response.setResponseHeader([{ headerKey: 'Cache-Control', headerValue: 'no-store' }]);
+      response.setResponseIsReady(false);
+      this.fetchAsset(response, match[1], Number(match[2]), Number(match[3]));
+      return response;
+    }
+    if (/^([\w-]+\/)*[\w-]+\.[\w]+$/.test(path)) {
+      try {
+        response.setResponseMimeType(types[path.substring(path.lastIndexOf('.') + 1)] || 'application/octet-stream');
+        response.setResponseData(this.context.resourceManager.getRawFileContentSync(path).buffer as ArrayBuffer);
+        return response;
+      } catch (_) { /* Missing packaged resource. Never fall through to the network. */ }
+    }
+    response.setResponseCode(404);
+    response.setReasonMessage('Not Found');
+    response.setResponseData('');
+    return response;
+  }
+
+  private async pick(result: FileSelectorResult): Promise<void> {
+    const view = new picker.DocumentViewPicker(this.context);
+    try {
+      result.handleFileList(await view.select({ maxSelectNumber: 1, fileSuffixFilters: ['.pdf'] }));
+    } catch (_) { result.handleFileList([]); }
+  }
+
+  build() {
+    Column() {
+      if (this.library) {
+        Row({ space: 10 }) {
+          Image($r('app.media.icon')).height(36).width(36).borderRadius(10)
+          Text('NeoRead').fontWeight(FontWeight.Bold).fontSize(21).fontColor($r('sys.color.ohos_id_color_text_primary'))
+          Blank()
+          if (this.busy) { LoadingProgress().width(22).height(22) }
+          if (this.state !== 'connected') {
+            Button(this.state === 'connecting' ? '登录 Tailscale' : '连接 Tailscale').onClick(() => this.action('connect')).enabled(!this.busy)
+          } else {
+            Button(this.paired ? '重新配对' : '扫码配对').backgroundColor($r('sys.color.ohos_id_color_button_normal'))
+              .fontColor($r('sys.color.ohos_id_color_text_primary')).onClick(() => this.action('pair')).enabled(!this.busy)
+            if (this.paired) { Button('同步书库').onClick(() => this.action('sync')).enabled(!this.busy) }
+          }
+        }.width('100%').height(64).padding({ left: 22, right: 22 })
+      }
+      Web({ src: origin + 'index.html', controller: this.browser })
+        .width('100%').layoutWeight(1).domStorageAccess(true).javaScriptAccess(true).fileAccess(false)
+        .onInterceptRequest(event => this.intercept(event.request.getRequestUrl()))
+        .onOverrideUrlLoading(request => request.getRequestUrl() !== origin + 'index.html')
+        .onTitleReceive(event => { this.library = event.title === 'NeoRead'; })
+        .onShowFileSelector(event => { this.pick(event.result); return true; })
+    }.height('100%').width('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+  }
+}
