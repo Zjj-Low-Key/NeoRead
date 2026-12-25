@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -22,6 +23,7 @@ interface Peer {
 interface PairResult { token: string }
 
 const port = 18429;
+const loginAddress = /^https:\/\/login\.tailscale\.com\//;
 const asset = /^\/papers\/[a-f0-9]{32}\/(pdf|reading|images\/p[1-9]\d{0,6}-b[1-9]\d{0,6})\/[a-f0-9]{64}$/;
 
 // Keep the tailnet state, invitation and access token out of the web runtime.
@@ -36,7 +38,8 @@ export class Companion {
     this.context = context;
     this.store = preferences.getPreferencesSync(context, { name: 'companion' });
     this.client.subscribe(status => {
-      const valid = status.state !== 'connected' && /^https:\/\/login\.tailscale\.com\//.test(status.authUrl);
+      // tsnet retains authUrl on timeout even though it has closed the node.
+      const valid = status.state === 'connecting' && loginAddress.test(status.authUrl);
       changed(status.state, valid ? status.authUrl : '');
     });
   }
@@ -51,18 +54,31 @@ export class Companion {
   }
 
   async connect(): Promise<void> {
-    const current = this.client.currentStatus();
-    if (!current.running || current.state === 'error') {
-      const key = await HarmonyHuksKeyStore.deriveStateKeyBase64();
-      await this.client.start({ stateDir: this.context.filesDir + '/tailnet', hostname: 'neoread-pad',
-        stateEncryptionKeyBase64: key, routeMode: 'tailnet_only' });
-    }
-    await this.client.refreshStatus();
+    // start() clones the previous snapshot, including any expired authUrl.
+    if (this.client.currentStatus().state === 'error') await this.client.stop();
+    const key = await HarmonyHuksKeyStore.deriveStateKeyBase64();
+    // start() resolves only after browser authorization. The live URL arrives
+    // earlier via subscribe(); refreshStatus() queues behind start().
+    await this.client.start({ stateDir: this.context.filesDir + '/tailnet', hostname: 'neoread-pad',
+      stateEncryptionKeyBase64: key, routeMode: 'tailnet_only', startTimeoutMs: 5 * 60 * 1000 });
   }
 
-  async login(): Promise<void> {
-    const url = this.client.currentStatus().authUrl;
-    if (!/^https:\/\/login\.tailscale\.com\//.test(url)) throw new Error('登录地址无效');
+  async cancelConnect(): Promise<void> {
+    await this.client.stop();
+  }
+
+  async login(copy: boolean): Promise<void> {
+    const status = this.client.currentStatus();
+    const url = status.authUrl;
+    if (status.state !== 'connecting' || !loginAddress.test(url)) throw new Error('登录地址无效');
+    if (copy) {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
+      const property = data.getProperty();
+      property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(property);
+      await pasteboard.getSystemPasteboard().setData(data);
+      return;
+    }
     await this.context.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url });
   }
 
@@ -169,6 +185,6 @@ export class Companion {
 
   async close(): Promise<void> {
     this.session.close();
-    await this.client.stop();
+    await this.client.dispose();
   }
 }

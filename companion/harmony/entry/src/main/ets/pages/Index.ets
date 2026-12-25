@@ -21,6 +21,9 @@ struct Index {
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
   @State private usb: boolean = false;
   @State private loginUrl: string = '';
+  @State private preparing: boolean = false;
+  @State private connectFailed: boolean = false;
+  private cancelling: boolean = false;
   @State private showCode: boolean = false;
   private peer: Companion = new Companion(this.context, (status: string, url: string) => {
     this.state = status;
@@ -32,10 +35,26 @@ struct Index {
   aboutToAppear(): void {
     this.paired = this.peer.paired();
     this.usb = this.peer.usb();
-    if (this.paired && !this.usb) this.action('connect');
+    if (this.paired && !this.usb) this.connect();
   }
 
-  aboutToDisappear(): void { this.peer.close(); }
+  aboutToDisappear(): void {
+    this.cancelling = true;
+    this.peer.close();
+  }
+
+  private async connect(): Promise<void> {
+    if (this.preparing || this.busy || this.state === 'connecting' || this.state === 'connected') return;
+    this.connectFailed = false;
+    this.preparing = true;
+    try {
+      await this.peer.connect();
+    } catch {
+      if (!this.cancelling) this.connectFailed = true;
+    } finally {
+      this.preparing = false;
+    }
+  }
 
   onBackPress(): boolean {
     if (this.showCode) { this.showCode = false; return true; }
@@ -48,14 +67,22 @@ struct Index {
     if (this.busy) return;
     this.busy = true;
     try {
-      if (name === 'switch') {
+      if (name === 'switch' || name === 'cancel') {
         this.showCode = false;
-        await this.peer.selectUsb(!this.usb);
-        this.usb = this.peer.usb();
-      } else if (name === 'connect') {
-        await this.peer.connect();
-      } else if (name === 'login') {
-        await this.peer.login();
+        if (this.state === 'connecting') {
+          this.cancelling = true;
+          await this.peer.cancelConnect();
+        }
+        this.connectFailed = false;
+        if (name === 'switch') {
+          await this.peer.selectUsb(!this.usb);
+          this.usb = this.peer.usb();
+        }
+      } else if (name === 'login' || name === 'copy') {
+        await this.peer.login(name === 'copy');
+        if (name === 'copy') {
+          this.getUIContext().getPromptAction().showToast({ message: '已复制到本机，请粘贴到 Chrome 地址栏打开。请勿分享此链接。' });
+        }
       } else {
         if (name === 'pair') {
           await this.peer.scan();
@@ -64,10 +91,14 @@ struct Index {
         await this.browser.runJavaScript('window.syncLibrary()');
       }
     } catch (error) {
-      this.getUIContext().getPromptAction().showToast({ message: name === 'connect' ? '请检查网络并登录同一 Tailscale 网络' :
+      this.getUIContext().getPromptAction().showToast({ message: name === 'copy' ? '复制失败，请重新获取链接或用其他设备扫码' :
+        name === 'login' ? '无法打开浏览器，请复制登录链接' :
         name === 'pair' && this.usb ? '请在 Mac 运行 USB 直连工具，再扫最新离线书库配对码' :
         name === 'pair' ? '请在 Mac 设置中生成新的离线书库配对码并重新扫码' : '请稍后再试' });
-    } finally { this.busy = false; }
+    } finally {
+      this.cancelling = false;
+      this.busy = false;
+    }
   }
 
   private async fetchAsset(response: WebResourceResponse, path: string, start: number, end: number): Promise<void> {
@@ -142,16 +173,18 @@ struct Index {
           Image($r('app.media.icon')).height(36).width(36).borderRadius(10)
           Text('NeoRead').fontWeight(FontWeight.Bold).fontSize(21).fontColor($r('sys.color.ohos_id_color_text_primary'))
           Blank()
-          if (this.busy) { LoadingProgress().width(22).height(22) }
-          Button(this.usb ? '切换到无线' : 'USB 直连').onClick(() => this.action('switch')).enabled(!this.busy)
+          if (this.busy || (this.preparing && !this.loginUrl)) { LoadingProgress().width(22).height(22) }
+          Button(this.usb ? '切换到无线' : 'USB 直连').onClick(() => this.action('switch'))
+            .enabled(!this.busy && (!this.preparing || this.state === 'connecting'))
             .backgroundColor($r('sys.color.ohos_id_color_button_normal')).fontColor($r('sys.color.ohos_id_color_text_primary'))
           if (!this.usb && this.state !== 'connected') {
             if (this.loginUrl) {
               Button('其他设备登录').onClick(() => { this.showCode = !this.showCode; })
               Button('本机登录').onClick(() => this.action('login')).enabled(!this.busy)
-            } else {
-              Button(this.state === 'connecting' ? '获取登录链接' : '连接 Tailscale')
-                .onClick(() => this.action('connect')).enabled(!this.busy)
+              Button('复制登录链接').onClick(() => this.action('copy')).enabled(!this.busy)
+            } else if (!this.preparing) {
+              Button(this.connectFailed ? '重新连接' : '连接 Tailscale')
+                .onClick(() => this.connect()).enabled(!this.busy)
             }
           } else {
             Button(this.paired ? '重新配对' : '扫码配对').backgroundColor($r('sys.color.ohos_id_color_button_normal'))
@@ -159,6 +192,18 @@ struct Index {
             if (this.paired) { Button('同步书库').onClick(() => this.action('sync')).enabled(!this.busy) }
           }
         }.width('100%').height(56).padding({ left: 22, right: 22 }).enabled(!this.syncing)
+        if (!this.usb && (this.state === 'connecting' || this.connectFailed || this.state === 'connected')) {
+          Row({ space: 8 }) {
+            Text(this.state === 'connected' ? (this.paired ? 'Tailscale 已连接，可以同步书库' : 'Tailscale 已连接，请扫描 Mac 上的离线书库配对码') :
+              this.connectFailed ? '连接超时或失败。请重新连接并使用新链接，旧链接已失效。' :
+              this.loginUrl ? '等待授权 · 请在浏览器中确认连接此平板，完成后返回 NeoRead。' : '正在连接 Tailscale…')
+              .fontSize(13).fontColor($r('sys.color.ohos_id_color_text_secondary')).layoutWeight(1)
+            if (this.state === 'connecting') {
+              Button('取消连接').fontSize(13).height(30).enabled(!this.busy).onClick(() => this.action('cancel'))
+                .backgroundColor($r('sys.color.ohos_id_color_button_normal')).fontColor($r('sys.color.ohos_id_color_text_primary'))
+            }
+          }.width('100%').padding({ left: 22, right: 22, bottom: 8 })
+        }
         if (this.usb && !this.paired) {
           Text('USB 直连 · 插线后在 Mac 运行 NeoRead USB 直连工具，首次使用请扫描 Mac 上的离线书库配对码。')
             .fontSize(14).padding(12).width('100%').fontColor($r('sys.color.ohos_id_color_text_secondary'))
