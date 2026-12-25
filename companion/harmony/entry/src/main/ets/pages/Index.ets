@@ -16,6 +16,7 @@ struct Index {
   @State private state: string = 'stopped';
   @State private busy: boolean = false;
   @State private library: boolean = true;
+  @State private syncing: boolean = false;
   @State private paired: boolean = false;
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
   @State private usb: boolean = false;
@@ -80,11 +81,32 @@ struct Index {
     } finally { response.setResponseIsReady(true); }
   }
 
-  private intercept(url: string): WebResourceResponse {
+  // WebResourceRequest does not expose a POST body. Pull only this outstanding
+  // slice from the isolated reader and acknowledge it via the intercepted fetch.
+  private async sendSlice(response: WebResourceResponse, path: string): Promise<void> {
+    try {
+      const raw = await this.browser.runJavaScript('window.tabletSlice');
+      const slice = JSON.parse(raw) as string[];
+      if (slice.length !== 3 || slice[0] !== path) throw new Error('分片已过期');
+      response.setResponseData(await this.peer.upload(path, slice[1], slice[2]));
+    } catch (_) {
+      response.setResponseCode(400);
+      response.setReasonMessage('Invalid slice');
+      response.setResponseData('无法从平板读取分片');
+    } finally { response.setResponseIsReady(true); }
+  }
+
+  private intercept(url: string, method: string): WebResourceResponse {
     const response = new WebResourceResponse();
     const path = url.startsWith(origin) ? url.substring(origin.length) : '';
     response.setResponseCode(200);
     response.setReasonMessage('OK');
+    if (method === 'POST' && path.startsWith('tablet/')) {
+      response.setResponseMimeType('text/plain');
+      response.setResponseIsReady(false);
+      this.sendSlice(response, path.substring(6));
+      return response;
+    }
     const match = /^offline(\/[a-z0-9\/-]+)\?(\d+)-(\d+)$/.exec(path);
     if (match) {
       response.setResponseMimeType('application/octet-stream');
@@ -136,8 +158,8 @@ struct Index {
               .fontColor($r('sys.color.ohos_id_color_text_primary')).onClick(() => this.action('pair')).enabled(!this.busy)
             if (this.paired) { Button('同步书库').onClick(() => this.action('sync')).enabled(!this.busy) }
           }
-        }.width('100%').height(64).padding({ left: 22, right: 22 })
-        if (this.usb) {
+        }.width('100%').height(56).padding({ left: 22, right: 22 }).enabled(!this.syncing)
+        if (this.usb && !this.paired) {
           Text('USB 直连 · 插线后在 Mac 运行 NeoRead USB 直连工具，首次使用请扫描 Mac 上的离线书库配对码。')
             .fontSize(14).padding(12).width('100%').fontColor($r('sys.color.ohos_id_color_text_secondary'))
         } else if (this.showCode && this.loginUrl) {
@@ -151,9 +173,12 @@ struct Index {
       }
       Web({ src: origin + 'index.html', controller: this.browser })
         .width('100%').layoutWeight(1).domStorageAccess(true).javaScriptAccess(true).fileAccess(false)
-        .onInterceptRequest(event => this.intercept(event.request.getRequestUrl()))
+        .onInterceptRequest(event => this.intercept(event.request.getRequestUrl(), event.request.getRequestMethod()))
         .onOverrideUrlLoading(request => request.getRequestUrl() !== origin + 'index.html')
-        .onTitleReceive(event => { this.library = event.title === 'NeoRead'; })
+        .onTitleReceive(event => {
+          this.syncing = event.title === 'NeoRead · 同步';
+          this.library = this.syncing || event.title === 'NeoRead';
+        })
         .onShowFileSelector(event => { this.pick(event.result); return true; })
     }.height('100%').width('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
   }

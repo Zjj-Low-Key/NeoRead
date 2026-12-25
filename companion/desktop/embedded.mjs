@@ -65,6 +65,16 @@ async function watchLegacyOwner() {
 // The owning desktop pins this process to its actual authenticated Go server,
 // not another desktop or a library selected during a previous run.
 let studies;
+async function approveImport(title, bytes, signal) {
+  const script = `on run argv
+    set choice to display dialog (item 1 of argv) with title "NeoRead · MatePad" buttons {"取消", "导入并翻译"} default button 1 giving up after 75
+    return button returned of choice
+  end run`;
+  const message = `已配对设备请求将以下 PDF 加入论文库，并使用 Mac 的翻译 Agent 处理。\\n\\n${title}.pdf（${(bytes / 1048576).toFixed(1)} MB）\\n\\n仅接受你刚刚在平板上发起的请求。`;
+  const { stdout } = await run('/usr/bin/osascript', ['-e', script, message], { signal, timeout:80000 });
+  return stdout.trim() === '导入并翻译';
+}
+
 async function ownerClient() {
   if (!owned) return neoRead();
   const [line] = await once(input, 'line');
@@ -109,6 +119,7 @@ async function start() {
     ({ id, name: d.name, pairedAt: d.pairedAt, offline: d.offline === true })) });
   const updates = updateService();
   const bridge = createBridge({ fingerprint, embeddedHost: () => host, state: loadState(join(dir, 'devices.json')), neo, updates, studies,
+    approveImport: owned ? approveImport : undefined,
     onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); } });
   server.setSecureContext({ key, cert, minVersion: 'TLSv1.2' });
   handle = bridge.handle;

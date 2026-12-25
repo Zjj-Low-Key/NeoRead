@@ -160,6 +160,13 @@
   overflow-x: auto;
   text-align: center;
 }
+.note-editor .cm-note-math.cm-note-draft {
+  margin-inline-start: 0.5em;
+  padding-inline: 0.45em;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  pointer-events: none;
+  user-select: none;
+}
 .note-editor .cm-note-math:hover,
 .note-editor .cm-note-table:hover {
   background: color-mix(in srgb, var(--primary) 5%, transparent);

@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { bytes, Failure, documentId, blockId, readPaperResults, limit } from './neoread.mjs';
 import { paperProcessing } from './processing.mjs';
+import { tabletImports } from './tablet-import.mjs';
 import { isQuickHost } from './quick-tunnel.mjs';
 import { isTailnet, tailnetPort } from './tailnet.mjs';
 
@@ -185,9 +186,10 @@ async function* eventBytes(stream) {
   }
 }
 
-export function createBridge({ host, port, fingerprint, state, neo, updates, studies, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
+export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
   let pending;
   const processing = paperProcessing(neo);
+  const imports = approveImport && embeddedHost && tabletImports(neo, processing, approveImport);
   const active = new Map(), sending = new Set();
   const pairAvailable = () => !!pending && pending.expires > clock();
   function invite(publicHost, offline = false) {
@@ -205,6 +207,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
     delete state.data.devices[key];
     try { state.save(); } catch (e) { state.data.devices[key] = old; throw e; }
     active.get(key)?.forEach(cancel => cancel());
+    void imports?.discard(key);
     onDevicesChanged();
   }
   const allowedHost = `${host}:${port}`;
@@ -263,6 +266,10 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
         if (signal.aborted) return;
         res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': download.expected.size });
         return await pipeline(createReadStream(download.path), res, { signal });
+      } else if (imports && req.method === 'POST' && req.url.startsWith('/v1/tablet/')) {
+        if (state.data.devices[key].offline !== true) throw new Failure(403, '请使用离线配对码');
+        res.setTimeout(120000);
+        result = await imports.receive(req, key, signal);
       } else if (req.url.startsWith('/v1/offline/')) {
         const asset = offlineAssetRoute.exec(req.url);
         const manifest = req.url === '/v1/offline/manifest';
@@ -274,7 +281,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
         try {
           if (manifest) {
             const value = await offlineManifest(neo, signal);
-            if (studies) value.studies = studies.manifest();
+            if (studies && req.headers['x-neoread-content'] !== 'papers') value.studies = studies.manifest();
             if (!signal.aborted) send(res, 200, value, offlineManifestLimit);
           } else if (study) {
             const body = studies.fetch(study[1]);
@@ -303,14 +310,20 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
         const { papers: p = {} } = prefs || {};
         result = { papers, categories: Array.isArray(p.categories) ? p.categories : [], includeChildren: p.subcategoryItems !== false };
       } else {
-        const match = /^\/v1\/papers\/([a-f0-9]{32})(?:\/(edition|images|assistant|processing)(?:\/([a-z0-9-]+)(?:\/(events|cancel))?)?)?$/.exec(req.url);
+        const match = /^\/v1\/papers\/([a-f0-9]{32})(?:\/(edition|images|assistant|processing|cover)(?:\/([a-z0-9-]+)(?:\/(events|cancel))?)?)?$/.exec(req.url);
         if (!match) throw new Failure(404, '不支持此操作');
         const [, id, action, item, operation] = match;
         const peer = action === 'edition' ? await neo.scoped() : neo;
         const paper = (await peer.papers()).find(d => d.id === id);
         if (!paper || signal.aborted) throw new Failure(404, '论文不在当前书库中');
         const base = `/api/documents/${id}`;
-        if ((!action || action === 'edition') && !item && req.method === 'GET') {
+        if (action === 'cover' && !item && req.method === 'GET' && embeddedHost && state.data.devices[key].offline) {
+          const source = await peer.request(token => `/pub/${token}/${id}/neoread-cover`, signal);
+          const cover = await bytes(source, 2 * 1024 ** 2);
+          if (cover[0] !== 255 || cover[1] !== 216) throw new Failure(404, '无封面');
+          res.writeHead(200, { 'Content-Type':'image/jpeg', 'Content-Length':cover.length });
+          return res.end(cover);
+        } else if ((!action || action === 'edition') && !item && req.method === 'GET') {
           const { blocks } = await readPaperResults(peer, base, signal);
           result = { paper, blocks };
           if (action === 'edition') {

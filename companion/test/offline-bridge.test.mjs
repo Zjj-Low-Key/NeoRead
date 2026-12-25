@@ -28,14 +28,15 @@ async function listen(t, handle) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   return server.address().port;
 }
-function phone(localPort, path, { bearer, body, range, method = body ? 'POST' : 'GET' } = {}) {
+function phone(localPort, path, { bearer, body, range, method = body ? 'POST' : 'GET', binary = false } = {}) {
   return new Promise((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: localPort, path, method, agent: false, headers: {
       Host: `${host}:${port}`, ...(bearer && { Authorization: `Bearer ${bearer}` }), ...(body && { 'Content-Type': 'application/json' }),
       ...(range && { Range: range }),
+      ...(binary && { 'Content-Type':'application/pdf', 'X-Paper-Title':encodeURIComponent('论文') }),
     } }, resolve);
     req.on('error', reject);
-    req.end(body && JSON.stringify(body));
+    req.end(binary ? body : body && JSON.stringify(body));
   });
 }
 async function full(res) {
@@ -46,7 +47,7 @@ async function full(res) {
     ...(res.headers['content-type']?.startsWith('application/json') && { json: JSON.parse(body) }) };
 }
 
-async function fixture(t, local, embedded = true, studies) {
+async function fixture(t, local, embedded = true, studies, approveImport) {
   const dir = await mkdtemp(join(tmpdir(), 'neoread-offline-bridge-'));
   t.after(() => rm(dir, { recursive: true }));
   const upstream = await listen(t, (req, res) => {
@@ -55,7 +56,7 @@ async function fixture(t, local, embedded = true, studies) {
   });
   let now = 1_700_000_000_000, discoveryCount = 0;
   const start = () => createBridge({ host, port, fingerprint: 'f'.repeat(64), state: loadState(join(dir, 'devices.json')),
-    studies,
+    studies, approveImport,
     neo: neoRead(() => { discoveryCount++; return { port: upstream, token }; }), clock: () => now,
     ...(embedded && { embeddedHost: () => host }) });
   let bridge = start();
@@ -67,6 +68,38 @@ async function fixture(t, local, embedded = true, studies) {
     pair: (offline) => JSON.parse(bridge.invite(undefined, offline)).code,
   };
 }
+
+test('tablet upload requires offline pairing, local approval and a matching complete PDF before invoking the Mac', async t => {
+  let approved=false, uploads=0, starts=0;
+  const hash=info(pdf).hash, paperId=hash.slice(0,32);
+  const base=`/v1/tablet/${libraryId}/${hash}/`;
+  const f=await fixture(t, async (path,res,req)=>{
+    if (path===`${prefix}/identity`) return reply(res,{libraryId});
+    if (path==='/api/documents' && req.method==='GET') return reply(res,[]);
+    if (path==='/api/documents' && req.method==='POST') {
+      const data=await new Response(req,{headers:req.headers}).formData();
+      assert.equal(data.get('library'),'papers');
+      assert.deepEqual(Buffer.from(await data.get('file').arrayBuffer()),pdf);
+      uploads++; return reply(res,{id:paperId,library:'papers'},201);
+    }
+    if (path===`/api/documents/${paperId}/assistance`) {
+      starts++; return reply(res,{status:'running',phase:'translating'});
+    }
+    assert.fail(path);
+  },true,undefined,async title=>approved && title==='论文');
+  const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
+  const post=(bearer,offset,body)=>f.hit(`${base}${offset}/${pdf.length}`,{bearer,body,binary:true});
+  assert.equal((await post(await pair(false),0,pdf)).status,403);
+  const bearer=await pair(true);
+  assert.equal((await post(bearer,0,pdf)).status,403);
+  approved=true;
+  assert.equal((await post(bearer,1,pdf.subarray(1))).status,409);
+  assert.equal((await post(bearer,0,Buffer.from(pdf.toString().replace('payload','corrupt')))).status,400);
+  assert.equal((await post(bearer,0,pdf.subarray(0,9))).json.received,9);
+  assert.equal(uploads,0);
+  assert.equal((await post(bearer,9,pdf.subarray(9))).json.id,paperId);
+  assert.equal(uploads,1); assert.equal(starts,1);
+});
 
 test('embedded offline scope is opt-in, expires, survives restart, and uses only read-only routes', { timeout: 5000 }, async t => {
   let papers = [{ id, type: 'pdf', library: 'papers', title: 'Paper', metadata: { translatedTitle: '论文', password: 'private' }, sourcePath: '/private' },

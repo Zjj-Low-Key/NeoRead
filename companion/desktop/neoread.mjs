@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { watch } from 'node:fs';
+import { openAsBlob, watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -123,7 +123,23 @@ export function neoRead(connect = discover, changes = watchProcessing, library) 
     catch { throw new Failure(503, '电脑上的 NeoRead 未运行，或无法读取书库连接'); }
     return neoRead(() => target, changes);
   }
-  return { json, request, changes: (changed, failed, signal) => changes(changed, failed, signal, library), papers, scoped };
+  async function importPaper(file, title, size, signal) {
+    const target = await connect();
+    const form = new FormData();
+    form.set('library', 'papers');
+    // The Mac confirmation already identified this as a paper and included the size.
+    if (size > 100 * 1024 ** 2) form.set('allowLarge', '1');
+    form.set('file', await openAsBlob(file, { type:'application/pdf' }), `${title}.pdf`);
+    const response = await fetch(`http://127.0.0.1:${target.port}/api/documents`, {
+      method:'POST', headers:{ Authorization:`Bearer ${target.token}` }, body:form, signal, redirect:'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Failure(422, 'Mac 未能导入 PDF');
+    }
+    return response.json();
+  }
+  return { json, request, changes: (changed, failed, signal) => changes(changed, failed, signal, library), papers, scoped, importPaper };
 }
 
 export async function readPaperResults(neo, base, signal) {

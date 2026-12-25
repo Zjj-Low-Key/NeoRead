@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { preferences } from '@kit.ArkData';
@@ -86,14 +87,29 @@ export class Companion {
 
   async read(path: string, start: number, end: number): Promise<ArrayBuffer> {
     if (!this.paired()) throw new Error('请先扫描 Mac 配对码');
-    if (!asset.test(path) && path !== '/manifest' && !/^\/study\/[a-f0-9]{64}$/.test(path)) throw new Error('未知资源');
+    const cover = /^\/papers\/[a-f0-9]{32}\/cover$/.test(path);
+    if (!asset.test(path) && path !== '/manifest' && !cover) throw new Error('未知资源');
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end - start >= 2097152) {
       throw new Error('请求范围无效');
     }
     const peer = JSON.parse(this.store.getSync('peer', '') as string) as Peer;
-    const response = await this.request(peer, '/v1/offline' + path, '', asset.test(path) ? `bytes=${start}-${end}` : '');
+    const response = await this.request(peer, (cover ? '/v1' : '/v1/offline') + path, '', asset.test(path) ? `bytes=${start}-${end}` : '');
     if (!response.body) throw new Error('资源为空');
     return response.body;
+  }
+
+  async upload(path: string, title: string, data: string): Promise<string> {
+    if (!this.paired()) return '请先扫描 Mac 配对码';
+    if (!/^\/[a-f0-9]{32}\/[a-f0-9]{64}\/\d{1,9}\/\d{1,9}$/.test(path) || title.length > 1024 ||
+      !/^[\x21-\x7e]*$/.test(title) || data.length > 1400000) return '无法发送文件';
+    try {
+      const peer = JSON.parse(this.store.getSync('peer', '') as string) as Peer;
+      const chunk = new util.Base64Helper().decodeSync(data);
+      const response = await this.request(peer, '/v1/tablet' + path, '', '', chunk.buffer as ArrayBuffer, title);
+      return response.toString() ?? '';
+    } catch (error) {
+      return (error as Error).message || '请检查 Mac 连接后重试';
+    }
   }
 
   private async forward(target: string): Promise<number> {
@@ -105,7 +121,7 @@ export class Companion {
     return this.tunnel.localPort;
   }
 
-  private async request(peer: Peer, path: string, code: string, range: string = ''): Promise<rcp.Response> {
+  private async request(peer: Peer, path: string, code: string, range: string = '', chunk?: ArrayBuffer, title: string = ''): Promise<rcp.Response> {
     // USB changes only the transport. Keep the QR's Host, TLS pin and bearer token.
     const target = `${peer.host}:${port}`;
     const wired = this.usb();
@@ -117,6 +133,13 @@ export class Companion {
       headers['Content-Type'] = 'application/json';
       request.content = JSON.stringify({ code: code, name: 'NeoRead · HarmonyOS' });
     } else headers['Authorization'] = 'Bearer ' + peer.token;
+    if (chunk) {
+      request.method = 'POST';
+      request.content = chunk;
+      headers['Content-Type'] = 'application/pdf';
+      headers['X-Paper-Title'] = title;
+    }
+    if (path === '/v1/offline/manifest') headers['X-NeoRead-Content'] = 'papers';
     if (range) headers['Range'] = range;
     request.headers = headers;
     request.configuration = {
@@ -135,6 +158,9 @@ export class Companion {
       throw error;
     });
     if (response.statusCode === 401) throw new Error('配对已失效，请重新扫码');
+    if (chunk && response.statusCode === 403) throw new Error('Mac 未批准，请在电脑上确认导入');
+    if (chunk && response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.5 或更高版本');
+    if (chunk && response.statusCode !== 200) throw new Error(`Mac 未完成接收或解析，请检查书库（${response.statusCode}）`);
     if (response.statusCode === 403) throw new Error('请使用 Mac 的离线书库配对码');
     if (response.statusCode === 409) throw new Error('书库已更新，请重新同步目录');
     if (response.statusCode !== (code ? 201 : range ? 206 : 200)) throw new Error(`书库响应异常 ${response.statusCode}`);

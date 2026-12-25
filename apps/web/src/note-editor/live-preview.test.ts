@@ -2,7 +2,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { Decoration } from "@codemirror/view";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { livePreviewDecorations } from "./live-preview";
 import { createNoteEditor, textChange } from "./note-editor";
 import { noteMarkdown } from "./note-markdown";
@@ -157,6 +157,24 @@ it("loads notes byte for byte and reports only user edits", () => {
     userEvent: "input.type",
   });
   expect(changes).toEqual([`新${sampleNote}外部修改`]);
+});
+
+it.each(["$x^2$", "$$x^2$$", "$$\nx^2\n$$"])("previews %s before blur without changing the saved Markdown", (body) => {
+  const { view } = mount("", () => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    view.focus();
+    // CodeMirror dispatches its focus-change effect on the next turn.
+    vi.runOnlyPendingTimers();
+  } finally {
+    vi.useRealTimers();
+  }
+  view.dispatch({ changes: { from: 0, insert: body }, selection: { anchor: body.length } });
+  expect(view.dom.querySelector(".cm-note-math:not(.cm-note-draft) .katex")).not.toBeNull();
+  view.dispatch({ selection: { anchor: body.indexOf("x") + 1 } });
+  expect(view.dom.querySelector(".cm-note-draft .katex")).not.toBeNull();
+  expect(view.contentDOM.textContent).toContain("x^2");
+  expect(view.state.sliceDoc()).toBe(body);
 });
 
 it("keeps CRLF notes in CRLF", () => {

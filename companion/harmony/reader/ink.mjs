@@ -1,4 +1,5 @@
-import { button, el } from '../../reader/ui.mjs';
+import { el } from '../../reader/ui.mjs';
+import { penTools } from './palette.mjs';
 import { save } from './vault.mjs';
 
 // Distances are measured in screen pixels, not fractions of a tall paragraph.
@@ -16,32 +17,31 @@ function draw(ctx, stroke, first = 0) {
   const { points, color, width, marker } = stroke;
   const { width:w, height:h } = ctx.canvas;
   ctx.strokeStyle = color; ctx.lineCap = 'round';
+  if (marker || stroke.tool === 'ball') {
+    ctx.lineWidth = width*w;
+    const [x,y] = points[Math.max(first-1,0)];
+    ctx.beginPath(); ctx.moveTo(x*w,y*h);
+    for (let i=first;i<points.length;i++) ctx.lineTo(points[i][0]*w,points[i][1]*h);
+    ctx.stroke(); return;
+  }
   for (let i = first; i < points.length; i++) {
     const [x,y,p] = points[i], [a,b,q] = points[i-1] ?? points[i];
-    ctx.lineWidth = width * w * (marker ? 1 : .4 + (p+q)*.6);
+    const pressure = (p+q)/2;
+    ctx.lineWidth = width*w*(stroke.tool==='brush' ? .12 + pressure*pressure*2.4 : .4 + pressure*1.2);
     ctx.beginPath(); ctx.moveTo(a*w,b*h); ctx.lineTo(x*w,y*h); ctx.stroke();
   }
 }
 
 export function createInk(host, key, strokes, say) {
   const bar = el('div','penbar'), undo = [], redo = [];
-  const tools = new Map(), colors = ['#1662dd','#222426','#cd384b','#17815d'];
   let tool = 'pen', active, palmUntil = 0, touch;
-  const previous = button('撤销', () => move(undo, redo));
-  const next = button('重做', () => move(redo, undo));
-  const color = el('select'), width = el('select');
-  color.setAttribute('aria-label','笔色'); width.setAttribute('aria-label','粗细');
-  ['蓝色','墨黑','朱红','松绿'].forEach((name,i)=>color.add(new Option(name,colors[i])));
-  [1.5, 2.5, 4].forEach((size,i)=>width.add(new Option(['细','中','粗'][i],size,i===1,i===1)));
+  const tools = penTools(bar,select,()=>move(undo,redo),()=>move(redo,undo));
+  const {previous,next}=tools;
   function select(value) {
     finish(); tool = value;
     host.classList.toggle('writing', value !== 'read');
-    for (const [name, b] of tools) b.setAttribute('aria-pressed',String(name === value));
+    tools.change(value);
   }
-  for (const [name, title] of Object.entries({read:'浏览', pen:'钢笔', marker:'荧光笔', erase:'橡皮'})) {
-    const b = button(title, () => select(name)); tools.set(name,b); bar.append(b);
-  }
-  bar.append(color,width,previous,next);
   function update() {
     previous.disabled = !undo.length;
     next.disabled = !redo.length;
@@ -61,9 +61,11 @@ export function createInk(host, key, strokes, say) {
   const resize = new ResizeObserver(entries => {
     for (const { target } of entries) if (target !== active?.node) paint(target);
   });
-  function refresh() {
-    finish(); resize.disconnect();
-    for (const n of host.querySelectorAll('[data-anchor]')) resize.observe(n);
+  function observe(page, visible) {
+    if (!visible && active && page.contains(active.node)) finish();
+    for (const n of page.querySelectorAll('[data-anchor]')) {
+      if (visible) resize.observe(n); else resize.unobserve(n);
+    }
   }
   function commit(anchor, list) {
     if (list.length) strokes[anchor] = list;
@@ -102,7 +104,8 @@ export function createInk(host, key, strokes, say) {
     } else {
       const id = node.dataset.anchor, list = strokes[id];
       if (!list?.length) return;
-      const keep = list.filter(s => !hits(s.points,x,y,w,h,10+s.width*w/2));
+      const radius = tool==='erase' ? tools.settings().width/2 : 10;
+      const keep = list.filter(s => !hits(s.points,x,y,w,h,radius+s.width*w/2));
       if (keep.length !== list.length) { strokes[id] = keep; paint(node); }
     }
   }
@@ -117,7 +120,7 @@ export function createInk(host, key, strokes, say) {
     touch = null; e.preventDefault(); host.setPointerCapture(e.pointerId);
     const rect = node.getBoundingClientRect(), marker = tool === 'marker';
     const stroke = tool === 'erase' || e.button === 5 || (e.buttons & 32) ? null : {
-      marker, color:marker ? '#ffcb1266' : color.value, width:Number(width.value)*(marker ? 6 : 1)/rect.width, points:[]
+      tool, marker, color:tools.settings().color+(marker?'66':''), width:tools.settings().width/rect.width, points:[]
     };
     active = { id:e.pointerId, node, stroke, rect, before:strokes[node.dataset.anchor] ?? [] };
     active.ctx = paint(node);
@@ -136,5 +139,5 @@ export function createInk(host, key, strokes, say) {
     if (e.pointerId === touch?.id) touch = null;
   };
   select(tool); update();
-  return { bar, refresh, finish, close() { finish(); resize.disconnect(); } };
+  return { bar, observe, finish, close() { finish(); resize.disconnect(); } };
 }

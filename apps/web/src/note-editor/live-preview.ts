@@ -165,16 +165,23 @@ class MathWidget extends WidgetType {
     readonly tex: string,
     readonly display: boolean,
     readonly offset: number,
+    readonly editing = false,
   ) {
     super();
   }
   eq(other: MathWidget) {
-    return other.tex === this.tex && other.display === this.display;
+    return other.tex === this.tex && other.display === this.display &&
+      other.editing === this.editing && other.offset === this.offset;
   }
   toDOM(view: EditorView) {
     const dom = document.createElement(this.display ? "div" : "span");
     dom.className = this.display ? "cm-note-math display" : "cm-note-math";
     renderNoteMath(dom, this.tex, this.display);
+    if (this.editing) {
+      dom.classList.add("cm-note-draft");
+      dom.setAttribute("aria-hidden", "true");
+      return dom;
+    }
     dom.title = t("点击编辑公式");
     dom.addEventListener("mousedown", (event) => {
       event.preventDefault();
@@ -302,6 +309,12 @@ const citationIcon = Decoration.widget({ widget: new CitationIcon(), side: 1 });
 /** Block nodes whose inline content may hold notes' HTML. */
 const inlineBlock = /^(Paragraph|ATXHeading[1-6]|SetextHeading[12]|TableCell)$/;
 
+// A caret immediately after the closing delimiter has finished the expression.
+// A selection intersecting its source must remain editable.
+function editingInside(ranges: readonly SelectionRange[], start: number, end: number) {
+  return ranges.some(range => range.from < end && range.to > start);
+}
+
 /**
  * Builds the inline live-preview decorations for `from`–`to`. Markup touched
  * by a selection range stays visible so it can be edited; elsewhere it is
@@ -386,7 +399,7 @@ export function livePreviewDecorations(
                     ? code
                     : colorMark("highlight");
           out.push(decoration.range(start, end));
-          if (!touches(start, end))
+          if (!editingInside(ranges, start, end))
             hideMarks(
               ref.node,
               name === "InlineCode"
@@ -467,21 +480,16 @@ export function livePreviewDecorations(
           return false;
         }
         case "InlineMath": {
-          if (touches(start, end)) {
-            out.push(code.range(start, end));
-            return false;
-          }
           const text = state.doc.sliceString(start, end);
           const size = text.startsWith("$$") ? 2 : 1;
-          out.push(
-            Decoration.replace({
-              widget: new MathWidget(
-                text.slice(size, text.length - size),
-                false,
-                size,
-              ),
-            }).range(start, end),
-          );
+          const editing = editingInside(ranges, start, end);
+          const widget = new MathWidget(text.slice(size, -size), size === 2, size, editing);
+          if (editing) {
+            out.push(code.range(start, end));
+            out.push(Decoration.widget({ widget, side: 1 }).range(end));
+          } else {
+            out.push(Decoration.replace({ widget }).range(start, end));
+          }
           return false;
         }
         case "Blockquote": {
@@ -634,14 +642,13 @@ function blockDecorations(state: EditorState, focused: boolean) {
       }
       if (name === "BlockMath") {
         const [open, close] = ref.node.getChildren("MathMark");
-        if (open && close && !touches(from, to)) {
-          const tex = state.sliceDoc(open.to, close.from);
-          out.push(
-            Decoration.replace({
-              widget: new MathWidget(tex.trim(), true, 3),
-              block: true,
-            }).range(from, to),
-          );
+        if (open && close) {
+          const editing = editingInside(ranges, from, to);
+          const tex = state.sliceDoc(open.to, close.from).trim();
+          const widget = new MathWidget(tex, true, 3, editing);
+          out.push(editing
+            ? Decoration.widget({ widget, block: true, side: 1 }).range(to)
+            : Decoration.replace({ widget, block: true }).range(from, to));
         }
         return false;
       }
