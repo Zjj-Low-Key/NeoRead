@@ -119,6 +119,17 @@ test('saved prose reads as one paragraph without adding spaces between Chinese s
   assert.equal(pairCount(blockHTML(block, doc, 'both')), 0);
 });
 
+test('linked reflow keeps original sentence indices across missing translations and restored math', () => {
+  const block = translatedBlock(['First.', 'Second.', 'Third.'], ['第一句。', '', '结果是 $x^2$。']);
+  const html = blockHTML(block, doc, 'both', undefined, true);
+  assert.match(html, /data-sentence="2">Third\.<\/span>/);
+  assert.match(html, /data-sentence="2">结果是 .*class="katex"/);
+  assert.equal((html.match(/data-sentence="1"/g) || []).length, 1);
+  const split = blockHTML(block, doc, 'split', undefined, true);
+  assert.doesNotMatch(split, /Second\.|data-sentence="1"/);
+  assert.match(split, /data-sentence="2">结果是 /);
+});
+
 test('paragraph merging keeps real tables, lists and paragraph breaks', () => {
   const block = translatedBlock(['First.', 'Second.', 'Third.', 'Fourth.'], [
     'Alpha.\n\nAnother paragraph.', '| 列 |\n| --- |\n| 值 |', '- 第一项\n- 第二项', 'A sentence after the list.',

@@ -1,12 +1,14 @@
 import { button, el } from '../../reader/ui.mjs';
 
+import { createElement, FileText, Columns2, Rows2, WrapText, Languages, Type, StickyNote, BookOpen,
+  ArrowLeft, ChevronLeft, ChevronRight, X, Bold, Heading2, List, Sigma, Table2 } from 'lucide';
+
+const icons = {
+  pdf:FileText, split:Columns2, both:Rows2, source:WrapText, translation:Languages,
+  appearance:Type, annotate:StickyNote, notes:BookOpen, back:ArrowLeft, previous:ChevronLeft, next:ChevronRight,
+  close:X, bold:Bold, heading:Heading2, list:List, math:Sigma, table:Table2,
+};
 const paths = {
-  pdf:'M5 3h10l4 4v14H5zM14 3v6h5M8 13h8m-8 4h6',
-  split:'M2 4h20v16H2zM12 4v16M5 9h4m-4 4h3m7-4h4m-4 4h3',
-  both:'M4 3h16v7H4zM4 14h16v7H4zM7 6.5h8M7 17.5h10',
-  source:'M3 5h18M3 10h14M3 15h18M3 20h9',
-  translation:'M2 6h12M8 3v3m3 0c0 5-4 9-8 11m1-8 6 6m1 6 5-12 5 12m-8-4h6',
-  annotate:'M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4M12 21h9',
   read:'M8 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7q0 7-7 7-4 0-6-3l-4-6q1-3 5 1z',
   pen:'m4 20 3-11 8-4 4 4-4 8-11 3 6-6m5-9 3-3 4 4-3 3M12 13a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
   ball:'m3 21 2-6L17 3q2-2 4 0t0 4L9 19zM5 15l4 4m5-13 4 4m-3 3 5-5 2 2-6 6',
@@ -18,7 +20,8 @@ const paths = {
 export function glyph(key,label,action) {
   const b=button('',action,{style:'tool'});
   b.title=label; b.setAttribute('aria-label',label);
-  b.innerHTML=`<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[key]}"/></svg>`;
+  if (icons[key]) b.append(createElement(icons[key], { width:21, height:21, 'aria-hidden':true }));
+  else b.innerHTML=`<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[key]}"/></svg>`;
   return b;
 }
 function popover(anchor,options,apply,title) {
@@ -47,16 +50,67 @@ function popover(anchor,options,apply,title) {
   return {panel,select};
 }
 export function stationery(flow,toolbar) {
-  const anchor = button('',()=>{},{style:'tool paper-color'});
-  anchor.setAttribute('aria-label','纸张颜色'); anchor.title='纸张颜色';
-  anchor.innerHTML='<svg width="25" height="25" viewBox="0 0 24 24" stroke-width="1.6"><rect x="4" y="3" width="16" height="18" rx="4"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>';
-  toolbar.append(anchor);
-  const colors = [['纯白','#ffffff'],['暖米','#f8f1de'],['护眼绿','#e5efdf'],['雾蓝','#e5eef8'],['浅灰','#e9e9eb'],['淡粉','#fae9e7']];
-  const palette = popover(anchor,colors,value=>{
-    flow.style.setProperty('--page',value); localStorage.setItem('page-color',value);
-  },'纸张颜色');
-  palette.select(localStorage.getItem('page-color') || '#ffffff');
-  toolbar.append(palette.panel);
+  const panel=el('section','appearance'), colors=el('div','paper-colors');
+  panel.hidden=true;
+  const anchor=glyph('appearance','阅读外观',()=>toggle(panel.hidden));
+  function toggle(open) {
+    panel.hidden=!open;
+    anchor.setAttribute('aria-expanded',String(open));
+  }
+  toggle(false);
+  const defaults={sourceFont:'serif',translationFont:'sans',sourceSize:17,translationSize:18,leading:1.8};
+  const prefs={...defaults,...JSON.parse(localStorage.getItem('reading-style') || '{}')};
+  const fonts={serif:'Georgia, "Noto Serif CJK SC", serif',sans:'system-ui, sans-serif',mono:'ui-monospace, monospace'};
+  const controls=[];
+  function apply() {
+    for (const language of ['source','translation']) {
+      flow.style.setProperty(`--${language}-font`,fonts[prefs[language+'Font']]);
+      flow.style.setProperty(`--${language}-size`,prefs[language+'Size']+'px');
+    }
+    flow.style.setProperty('--leading',prefs.leading);
+    for (const update of controls) update();
+  }
+  function change(key,value) {
+    prefs[key]=value;
+    localStorage.setItem('reading-style',JSON.stringify(prefs));
+    apply();
+  }
+  function paper(color) {
+    flow.style.setProperty('--page',color);
+    for (const b of colors.children) b.setAttribute('aria-pressed',String(b.dataset.color===color));
+  }
+  for (const [label,value] of [['纯白','#ffffff'],['暖米','#f8f1de'],['护眼绿','#e5efdf'],['雾蓝','#e5eef8'],['浅灰','#e9e9eb'],['淡粉','#fae9e7']]) {
+    const chip=button('',()=>{ paper(value); localStorage.setItem('page-color',value); });
+    chip.title=label; chip.setAttribute('aria-label',label);
+    chip.style.background=value; chip.dataset.color=value; colors.append(chip);
+  }
+  const head=el('div','appearance-head');
+  head.append(el('strong','','阅读外观'),button('恢复默认',()=>{
+    localStorage.removeItem('page-color'); paper('#ffffff');
+    localStorage.removeItem('reading-style'); Object.assign(prefs,defaults); apply();
+  }));
+  panel.append(head,el('span','','纸张颜色'),colors);
+  function slider(key,label,min,max,step) {
+    const row=el('label','setting-row'), input=el('input'), value=el('span');
+    input.type='range'; input.min=min; input.max=max; input.step=step;
+    input.setAttribute('aria-label',label);
+    input.oninput=()=>change(key,input.valueAsNumber);
+    controls.push(()=>{ input.value=prefs[key]; value.textContent=step===1 ? prefs[key]+' px' : prefs[key].toFixed(1); });
+    row.append(label,input,value); panel.append(row);
+  }
+  for (const [key,label] of [['source','原文'],['translation','译文']]) {
+    const row=el('label','setting-row'), select=el('select');
+    for (const [value,name] of [['serif','衬线体'],['sans','无衬线体'],['mono','等宽体']]) select.add(new Option(name,value));
+    select.onchange=()=>change(key+'Font',select.value);
+    controls.push(()=>{ select.value=prefs[key+'Font']; });
+    row.append(label+'字体',select); panel.append(row);
+    slider(key+'Size',label+'字号',12,30,1);
+  }
+  slider('leading','行距',1.2,2.4,.1);
+  panel.append(el('small','','字体、字号和行距仅影响重排文本，不改变 PDF 原页。'));
+  paper(localStorage.getItem('page-color') || '#ffffff'); apply();
+  toolbar.append(anchor,panel);
+  return {anchor,panel,close:()=>toggle(false)};
 }
 export function penTools(bar,select,undo,redo) {
   const colors=['#1a1c21','#4b5669','#8893a6','#884626','#b71c37','#e95050','#ea7416','#ffcb12','#96bf29','#158063','#1cbab6','#297dda','#1655da','#563ac4','#955bc9','#de579d','#f499ba','#ffffff'];

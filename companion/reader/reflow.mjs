@@ -96,7 +96,16 @@ const sourceDiv = html => `<div class="source">${html}</div>`;
 const translationDiv = html => `<div class="translation">${html}</div>`;
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
 
-function pairedParagraphs(source, aligned, targets) {
+const sentenceTag = (html,index) => `<span data-sentence="${index}">${html}</span>`;
+function sourceSentences(parts,start,full) {
+  const chunks=parts.map(({display})=>fragment(display,true));
+  if (!chunks.every(c=>c.prose)) return full;
+  const render=tagged=>chunks.map(({html},i)=>(i ? parts[i].gap : '')+(tagged ? sentenceTag(html,start+i) : html)).join('');
+  // Avoid breaking emphasis, math, or links spanning multiple sentences.
+  return render(false)===full ? render(true) : full;
+}
+
+function pairedParagraphs(source, aligned, targets, link) {
   if (!segmenter || source.trim().length < 520 || !aligned || aligned.length < 4 || aligned.length !== targets.length || !targets.every(t => t.prose)) return;
   const full = fragment(shownSource(aligned), true);
   if (!full.prose) return;
@@ -111,7 +120,8 @@ function pairedParagraphs(source, aligned, targets) {
     const chunk = fragment(shownSource(aligned.slice(start, end), true), true);
     if (!chunk.prose) return;
     combined += aligned[start].gap + chunk.html;
-    pairs.push(`<div class="bilingual-pair">${sourceDiv(`<p>${chunk.html}</p>`)}${translationDiv(translatedParagraph(targets.slice(start, end)))}</div>`);
+    const html=link ? sourceSentences(aligned.slice(start,end),start,chunk.html) : chunk.html;
+    pairs.push(`<div class="bilingual-pair">${sourceDiv(`<p>${html}</p>`)}${translationDiv(translatedParagraph(targets.slice(start, end)))}</div>`);
     start = end;
   }
   // Do not split across inline math, emphasis, or any other Markdown syntax.
@@ -119,7 +129,7 @@ function pairedParagraphs(source, aligned, targets) {
   if (fold(combined) === fold(full.html)) return pairs.join('');
 }
 
-export function blockHTML(b, doc, mode, revision) {
+export function blockHTML(b, doc, mode, revision, linkSentences=false) {
   const t = b.translation;
   const translated = t?.status === 'complete' || t?.status === 'failed';
   const src = b.caption || b.text || '';
@@ -142,13 +152,26 @@ export function blockHTML(b, doc, mode, revision) {
   const stripHeading = text => text.trim().replace(/^#{1,6}\s+/, '');
   // Keep saved sentence anchors against the extracted text; repair only the rendered copy.
   const pdfSource = !b.caption && (!b.label || ['text', 'abstract', 'content', 'vertical_text'].includes(b.label));
-  const renderSource = () => heading ? `<h2>${inline(stripHeading(restored))}</h2>` : markdown.render(restored, { pdfSource });
+  const renderSource = () => {
+    if (heading) return `<h2>${inline(stripHeading(restored))}</h2>`;
+    if (linkSentences && aligned && pdfSource) {
+      const full=fragment(restored,true);
+      if (full.prose) return `<p>${sourceSentences(aligned,0,full.html)}</p>`;
+      return full.html;
+    }
+    return markdown.render(restored, { pdfSource });
+  };
   if (mode === 'source') return asset + renderSource();
 
-  const targets = translated ? sentences.filter(s => typeof s.target === 'string' && s.target.trim()).map(({ target }) =>
-    heading ? { text: stripHeading(target), html: inline(stripHeading(target)) } : fragment(target)) : [];
+  const targets = [];
+  if (translated) sentences.forEach(({target},i)=>{
+    if (typeof target !== 'string' || !target.trim()) return;
+    const part=heading ? { text: stripHeading(target), html: inline(stripHeading(target)) } : fragment(target);
+    if (linkSentences && (part.prose || heading)) part.html=sentenceTag(part.html,i);
+    targets.push(part);
+  });
   if (mode === 'both' && !asset && !b.caption && (!b.label || b.label === 'text')) {
-    const paired = pairedParagraphs(src, aligned, targets);
+    const paired = pairedParagraphs(src, aligned, targets, linkSentences);
     if (paired) return paired;
   }
   const target = heading && targets.length ? `<h3>${joinSentences(targets)}</h3>` : translatedParagraph(targets);

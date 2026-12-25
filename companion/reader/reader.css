@@ -114,7 +114,10 @@ select { max-width:100%; border:1px solid var(--line); border-radius:12px; backg
 .processing-bar { display:flex; flex:none; justify-content:space-between; align-items:center; gap:9px; padding:8px clamp(14px,5vw,28px); border-bottom:1px solid var(--soft); background:var(--tint); color:var(--accent); font-size:.84rem; font-weight:560; }
 .processing-bar button { flex:none; }
 .paper-body { width:100%; max-width:45rem; margin:auto; padding:28px clamp(18px,6vw,38px) 40px; font:var(--reading-size)/1.8 var(--reading-font); overflow-wrap:anywhere; }
-.reflow-block .translation p:not(.katex-block):not(:has(.media-wide)) { text-align:justify; text-align-last:start; }
+/* Source-only mode emits paragraphs directly; bilingual mode wraps each language. */
+.reflow-block :is(p,li):not(.katex-block):not(:has(.media-wide,.katex-display,table,pre)) {
+  text-align:justify; text-align-last:start;
+}
 .paper-kicker { display:flex; align-items:center; gap:9px; color:var(--accent); font:700 .74rem/1.2 system-ui,sans-serif; letter-spacing:.14em; margin-bottom:12px; }
 .paper-kicker::before { content:""; width:22px; height:3px; border-radius:3px; background:var(--amber); }
 .reading-title { font-size:1.52em; font-weight:760; line-height:1.27; margin:0 0 10px; letter-spacing:-.028em; text-wrap:balance; }

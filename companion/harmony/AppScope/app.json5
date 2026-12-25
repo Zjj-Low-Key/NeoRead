@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "app.neoread.matepad", "vendor": "NeoRead", "versionCode": 4,
-    "versionName": "1.1.1", "icon": "$media:icon", "label": "$string:app_name"
+    "bundleName": "app.neoread.matepad", "vendor": "NeoRead", "versionCode": 5,
+    "versionName": "1.1.2", "icon": "$media:icon", "label": "$string:app_name"
   }
 }

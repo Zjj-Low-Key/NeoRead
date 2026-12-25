@@ -17,9 +17,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
-import { isNoteImagePath } from "@neoread/api";
-import { t } from "../i18n";
-import { acquireNoteImage, type NoteImageRequest } from "../note-images";
+import type { NoteImageRequest } from "../note-images";
 import {
   isNoteLineBreak,
   noteColorName,
@@ -34,6 +32,8 @@ type OpenTag = Extract<NoteTag, { closing: false }>;
 
 /** Host callbacks the live preview needs; the latest value wins. */
 export interface NoteEditorHost {
+  /** Only the desktop host can resolve authenticated library assets. */
+  acquireImage?: (path: string) => { url: Promise<string>; release(): void } | undefined;
   openImage?: (request: NoteImageRequest) => void;
   /** Resolves the annotation a citation link points to, for its color. */
   citation?: (target: NeoReadLinkTarget) => NoteCitationInfo | undefined;
@@ -114,7 +114,7 @@ class TaskWidget extends WidgetType {
     box.type = "checkbox";
     box.className = "cm-note-task";
     box.checked = this.checked;
-    box.setAttribute("aria-label", t("完成任务"));
+    box.setAttribute("aria-label", view.state.phrase("完成任务"));
     box.addEventListener("mousedown", (event) => event.preventDefault());
     box.addEventListener("click", (event) => {
       event.preventDefault();
@@ -182,7 +182,7 @@ class MathWidget extends WidgetType {
       dom.setAttribute("aria-hidden", "true");
       return dom;
     }
-    dom.title = t("点击编辑公式");
+    dom.title = view.state.phrase("点击编辑公式");
     dom.addEventListener("mousedown", (event) => {
       event.preventDefault();
       reveal(view, dom, this.offset);
@@ -211,11 +211,11 @@ class ImageWidget extends WidgetType {
   toDOM(view: EditorView) {
     const dom = document.createElement("span");
     dom.className = "note-image-node";
-    const label = t("[图片：{{alt}}]", { alt: this.alt || t("未加载") });
-    dom.textContent = label;
+    const alt = this.alt || view.state.phrase("未加载");
+    dom.textContent = view.state.phrase("[图片：$1]", alt);
     dom.addEventListener("mousedown", (event) => event.preventDefault());
-    if (!isNoteImagePath(this.src)) return dom;
-    const image = acquireNoteImage(this.src);
+    const image = view.state.facet(noteEditorHost).acquireImage?.(this.src);
+    if (!image) return dom;
     this.release = () => image.release();
     image.url.then(
       (url) => {
@@ -226,9 +226,7 @@ class ImageWidget extends WidgetType {
         dom.replaceChildren(img);
       },
       () => {
-        dom.textContent = t("[图片加载失败：{{alt}}]", {
-          alt: this.alt || t("未加载"),
-        });
+        dom.textContent = view.state.phrase("[图片加载失败：$1]", alt);
       },
     );
     dom.addEventListener("dblclick", (event) => {
@@ -238,7 +236,7 @@ class ImageWidget extends WidgetType {
       open({ path: this.src, alt: this.alt });
     });
     const openImage = view.state.facet(noteEditorHost).openImage;
-    if (openImage) dom.title = t("双击查看大图");
+    if (openImage) dom.title = view.state.phrase("双击查看大图");
     return dom;
   }
   destroy() {

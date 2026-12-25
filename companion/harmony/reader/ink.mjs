@@ -34,7 +34,7 @@ function draw(ctx, stroke, first = 0) {
 
 export function createInk(host, key, strokes, say) {
   const bar = el('div','penbar'), undo = [], redo = [];
-  let tool = 'pen', active, palmUntil = 0, touch;
+  let tool = 'pen', active, palmUntil = 0;
   const tools = penTools(bar,select,()=>move(undo,redo),()=>move(redo,undo));
   const {previous,next}=tools;
   function select(value) {
@@ -110,14 +110,9 @@ export function createInk(host, key, strokes, say) {
     }
   }
   host.onpointerdown = e => {
-    if (tool === 'read' || active) return;
-    if (e.pointerType === 'touch') {
-      if (performance.now() > palmUntil && e.isPrimary) touch = { id:e.pointerId, y:e.clientY };
-      return;
-    }
-    if (e.pointerType !== 'pen') return;
+    if (tool === 'read' || active || e.pointerType !== 'pen') return;
     const node = e.target.closest('[data-anchor]'); if (!node) return;
-    touch = null; e.preventDefault(); host.setPointerCapture(e.pointerId);
+    e.preventDefault(); host.setPointerCapture(e.pointerId);
     const rect = node.getBoundingClientRect(), marker = tool === 'marker';
     const stroke = tool === 'erase' || e.button === 5 || (e.buttons & 32) ? null : {
       tool, marker, color:tools.settings().color+(marker?'66':''), width:tools.settings().width/rect.width, points:[]
@@ -127,17 +122,14 @@ export function createInk(host, key, strokes, say) {
     sample(e);
   };
   host.onpointermove = e => {
-    if (touch?.id === e.pointerId && !active && tool !== 'read') {
-      host.scrollTop += touch.y - e.clientY; touch.y = e.clientY;
-    }
     if (active?.id !== e.pointerId) return;
     const points = e.getCoalescedEvents?.();
     if (points?.length) points.forEach(sample); else sample(e);
   };
   host.onpointerup = host.onpointercancel = host.onlostpointercapture = e => {
     if (e.pointerId === active?.id) finish();
-    if (e.pointerId === touch?.id) touch = null;
   };
   select(tool); update();
-  return { bar, observe, finish, close() { finish(); resize.disconnect(); } };
+  return { bar, observe, finish, acceptTouch:()=>!active && performance.now()>palmUntil,
+    close() { finish(); resize.disconnect(); } };
 }

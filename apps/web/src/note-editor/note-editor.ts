@@ -32,8 +32,10 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
+import { isNoteImagePath } from "@neoread/api";
 import { t } from "../i18n";
 import {
+  acquireNoteImage,
   pastedNoteImages,
   type NoteImageRequest,
   type NoteInsertionPoint,
@@ -270,6 +272,17 @@ export function createNoteEditor(
     }),
     placeholder ? placeholderText(placeholder) : [],
     noteMarkdown,
+    EditorState.phrases.of({
+      "完成任务": t("完成任务"),
+      "点击编辑公式": t("点击编辑公式"),
+      "未加载": t("未加载"),
+      "[图片：$1]": t("[图片：{{alt}}]", { alt: "$1" }),
+      "[图片加载失败：$1]": t("[图片加载失败：{{alt}}]", { alt: "$1" }),
+      "双击查看大图": t("双击查看大图"),
+    }),
+    noteEditorHost.of({
+      acquireImage: (path) => isNoteImagePath(path) ? acquireNoteImage(path) : undefined,
+    }),
     hostConfig.of(
       noteEditorHost.of({ openImage: options.onOpenImage }),
     ),
