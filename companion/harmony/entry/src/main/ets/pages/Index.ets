@@ -18,17 +18,26 @@ struct Index {
   @State private library: boolean = true;
   @State private paired: boolean = false;
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-  private peer: Companion = new Companion(this.context, (status: string) => { this.state = status; });
+  @State private usb: boolean = false;
+  @State private loginUrl: string = '';
+  @State private showCode: boolean = false;
+  private peer: Companion = new Companion(this.context, (status: string, url: string) => {
+    this.state = status;
+    this.loginUrl = url;
+    if (!url) this.showCode = false;
+  });
   private browser: webview.WebviewController = new webview.WebviewController();
 
   aboutToAppear(): void {
     this.paired = this.peer.paired();
-    if (this.paired) this.action('connect');
+    this.usb = this.peer.usb();
+    if (this.paired && !this.usb) this.action('connect');
   }
 
   aboutToDisappear(): void { this.peer.close(); }
 
   onBackPress(): boolean {
+    if (this.showCode) { this.showCode = false; return true; }
     if (this.library) return false;
     this.browser.runJavaScript('window.goBack()');
     return true;
@@ -38,8 +47,14 @@ struct Index {
     if (this.busy) return;
     this.busy = true;
     try {
-      if (name === 'connect') {
+      if (name === 'switch') {
+        this.showCode = false;
+        await this.peer.selectUsb(!this.usb);
+        this.usb = this.peer.usb();
+      } else if (name === 'connect') {
         await this.peer.connect();
+      } else if (name === 'login') {
+        await this.peer.login();
       } else {
         if (name === 'pair') {
           await this.peer.scan();
@@ -49,6 +64,7 @@ struct Index {
       }
     } catch (error) {
       this.getUIContext().getPromptAction().showToast({ message: name === 'connect' ? '请检查网络并登录同一 Tailscale 网络' :
+        name === 'pair' && this.usb ? '请在 Mac 运行 USB 直连工具，再扫最新离线书库配对码' :
         name === 'pair' ? '请在 Mac 设置中生成新的离线书库配对码并重新扫码' : '请稍后再试' });
     } finally { this.busy = false; }
   }
@@ -105,14 +121,33 @@ struct Index {
           Text('NeoRead').fontWeight(FontWeight.Bold).fontSize(21).fontColor($r('sys.color.ohos_id_color_text_primary'))
           Blank()
           if (this.busy) { LoadingProgress().width(22).height(22) }
-          if (this.state !== 'connected') {
-            Button(this.state === 'connecting' ? '登录 Tailscale' : '连接 Tailscale').onClick(() => this.action('connect')).enabled(!this.busy)
+          Button(this.usb ? '切换到无线' : 'USB 直连').onClick(() => this.action('switch')).enabled(!this.busy)
+            .backgroundColor($r('sys.color.ohos_id_color_button_normal')).fontColor($r('sys.color.ohos_id_color_text_primary'))
+          if (!this.usb && this.state !== 'connected') {
+            if (this.loginUrl) {
+              Button('其他设备登录').onClick(() => { this.showCode = !this.showCode; })
+              Button('本机登录').onClick(() => this.action('login')).enabled(!this.busy)
+            } else {
+              Button(this.state === 'connecting' ? '获取登录链接' : '连接 Tailscale')
+                .onClick(() => this.action('connect')).enabled(!this.busy)
+            }
           } else {
             Button(this.paired ? '重新配对' : '扫码配对').backgroundColor($r('sys.color.ohos_id_color_button_normal'))
               .fontColor($r('sys.color.ohos_id_color_text_primary')).onClick(() => this.action('pair')).enabled(!this.busy)
             if (this.paired) { Button('同步书库').onClick(() => this.action('sync')).enabled(!this.busy) }
           }
         }.width('100%').height(64).padding({ left: 22, right: 22 })
+        if (this.usb) {
+          Text('USB 直连 · 插线后在 Mac 运行 NeoRead USB 直连工具，首次使用请扫描 Mac 上的离线书库配对码。')
+            .fontSize(14).padding(12).width('100%').fontColor($r('sys.color.ohos_id_color_text_secondary'))
+        } else if (this.showCode && this.loginUrl) {
+          Column({ space: 10 }) {
+            QRCode(this.loginUrl).width(190).height(190).padding(10).backgroundColor(Color.White)
+            Text('用可联网的手机扫码，在浏览器登录 Mac 所在的 Tailscale 网络，授权本平板。请勿分享二维码。')
+              .fontSize(14).fontColor($r('sys.color.ohos_id_color_text_primary'))
+            Button('收起').onClick(() => { this.showCode = false; })
+          }.padding(14)
+        }
       }
       Web({ src: origin + 'index.html', controller: this.browser })
         .width('100%').layoutWeight(1).domStorageAccess(true).javaScriptAccess(true).fileAccess(false)

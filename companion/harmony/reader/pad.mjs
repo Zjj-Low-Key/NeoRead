@@ -65,7 +65,7 @@ async function home() {
       const empty = el('div', 'empty');
       empty.innerHTML = icon('book');
       empty.append(el('h2', '', !index.count('all') ? '把书库带到平板上' : '这里还没有论文'),
-        el('p', '', !index.count('all') ? '登录和 Mac 相同的 Tailscale 账号，在 NeoRead 设置 → 论文库中生成离线配对码，然后在平板上扫码。' : '试试其他关键词或分类。'));
+        el('p', '', !index.count('all') ? '通过 USB 直连或 Tailscale 连接电脑。在 Mac 上打开 NeoRead 设置 → 论文库，生成离线书库配对码，用平板扫码。' : '试试其他关键词或分类。'));
       if (!index.count('all')) empty.append(button('打开本机 PDF', () => picker.click(), {style:'primary'}));
       tiles.append(empty);
     }

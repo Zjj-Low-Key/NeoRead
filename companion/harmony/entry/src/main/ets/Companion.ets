@@ -31,30 +31,36 @@ export class Companion {
   private store: preferences.Preferences;
   private session = rcp.createSession();
 
-  constructor(context: common.UIAbilityContext, changed: (state: string) => void) {
+  constructor(context: common.UIAbilityContext, changed: (state: string, login: string) => void) {
     this.context = context;
     this.store = preferences.getPreferencesSync(context, { name: 'companion' });
-    this.client.subscribe(status => changed(status.state));
+    this.client.subscribe(status => {
+      const valid = status.state !== 'connected' && /^https:\/\/login\.tailscale\.com\//.test(status.authUrl);
+      changed(status.state, valid ? status.authUrl : '');
+    });
   }
 
   paired(): boolean { return this.store.hasSync('peer'); }
 
+  usb(): boolean { return this.store.getSync('usb', false) === true; }
+
+  async selectUsb(enabled: boolean): Promise<void> {
+    this.store.putSync('usb', enabled);
+    await this.store.flush();
+  }
+
   async connect(): Promise<void> {
     const current = this.client.currentStatus();
-    if (current.authUrl && current.state !== 'connected') {
-      await this.login(current.authUrl);
-      return;
-    }
     if (!current.running || current.state === 'error') {
       const key = await HarmonyHuksKeyStore.deriveStateKeyBase64();
       await this.client.start({ stateDir: this.context.filesDir + '/tailnet', hostname: 'neoread-pad',
         stateEncryptionKeyBase64: key, routeMode: 'tailnet_only' });
     }
-    const status = await this.client.refreshStatus();
-    if (status.state !== 'connected' && status.authUrl) await this.login(status.authUrl);
+    await this.client.refreshStatus();
   }
 
-  private async login(url: string): Promise<void> {
+  async login(): Promise<void> {
+    const url = this.client.currentStatus().authUrl;
     if (!/^https:\/\/login\.tailscale\.com\//.test(url)) throw new Error('登录地址无效');
     await this.context.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url });
   }
@@ -90,14 +96,21 @@ export class Companion {
     return response.body;
   }
 
-  private async request(peer: Peer, path: string, code: string, range: string = ''): Promise<rcp.Response> {
-    const target = `${peer.host}:${port}`;
+  private async forward(target: string): Promise<number> {
     if (this.tunnel && this.tunnel.targetAddr !== target) {
       await this.tunnel.close();
       this.tunnel = undefined;
     }
     if (!this.tunnel) this.tunnel = await this.client.openForward(target);
-    const request = new rcp.Request(`https://127.0.0.1:${this.tunnel.localPort}${path}`);
+    return this.tunnel.localPort;
+  }
+
+  private async request(peer: Peer, path: string, code: string, range: string = ''): Promise<rcp.Response> {
+    // USB changes only the transport. Keep the QR's Host, TLS pin and bearer token.
+    const target = `${peer.host}:${port}`;
+    const wired = this.usb();
+    const localPort = wired ? 28430 : await this.forward(target);
+    const request = new rcp.Request(`https://127.0.0.1:${localPort}${path}`);
     const headers: Record<string, string> = { 'Host': target, 'Accept-Encoding': 'identity' };
     if (code) {
       request.method = 'POST';
@@ -117,7 +130,10 @@ export class Companion {
         return Array.from(digest.data).map(n => n.toString(16).padStart(2, '0')).join('') === peer.pin;
       } }
     };
-    const response = await this.session.fetch(request);
+    const response = await this.session.fetch(request).catch((error: Error) => {
+      if (wired) throw new Error('USB 连接失败，请检查数据线、Mac 直连工具和配对码是否属于同一台电脑');
+      throw error;
+    });
     if (response.statusCode === 401) throw new Error('配对已失效，请重新扫码');
     if (response.statusCode === 403) throw new Error('请使用 Mac 的离线书库配对码');
     if (response.statusCode === 409) throw new Error('书库已更新，请重新同步目录');
