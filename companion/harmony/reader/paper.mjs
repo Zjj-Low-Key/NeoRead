@@ -8,6 +8,7 @@ import { translationCoverage } from '../../reader/translation-state.mjs';
 import { asset, load, json, resumePage, savePage } from './vault.mjs';
 import { createInk } from './ink.mjs';
 import { paperZoom } from './zoom.mjs';
+import { pdfDetail } from './pdf-detail.mjs';
 import { glyph, stationery } from './palette.mjs';
 
 GlobalWorkerOptions.workerSrc = '/worker.mjs';
@@ -62,7 +63,10 @@ export async function read(app, paper, entry, home, say, alive) {
     reset.append(zoom.reset); bars.push(reset);
     const side={port,stack,zoom,reset};
     port.onpointerdown=port.onwheel=()=>{ active=side; };
-    port.onscroll=()=>{ if (side===active && !frame) frame=requestAnimationFrame(align); };
+    port.onscroll=()=>{
+      if (side===active && !frame) frame=requestAnimationFrame(align);
+      if (side===left) scheduleDetail();
+    };
     panes.append(port);
     return side;
   }
@@ -176,12 +180,30 @@ export async function read(app, paper, entry, home, say, alive) {
       if (!port.hidden) port.scrollTop=(stack.children[value-1].offsetTop-12)*zoom.scale;
     }
   }
+  // Zoom commits dispatch scroll too. Wait for panning or a divider drag to
+  // settle before replacing the crop, independent of which pane has focus.
+  let detailTimer;
+  function scheduleDetail() {
+    clearTimeout(detailTimer);
+    if (left.zoom.pinching || !['pdf','split'].includes(mode())) return;
+    detailTimer=setTimeout(()=>{
+      if (left.zoom.pinching) return;
+      const port=left.port.getBoundingClientRect();
+      for (const state of live.values()) {
+        state.detail?.update(port).catch(()=>{
+          if (!state.closed) say('高清绘制失败，暂时保留原始预览。');
+        });
+      }
+    },70);
+  }
   function remove(spread) {
     const state=live.get(spread);
     if (!state) return;
     state.closed=true;
     state.render?.cancel();
+    state.detail?.clear();
     state.closeText?.();
+    state.pdfPage?.cleanup();
     ink.observe(spread,false);
     state.urls.forEach(url=>URL.revokeObjectURL(url));
     spread.style.height=spread.offsetHeight+'px';
@@ -209,20 +231,26 @@ export async function read(app, paper, entry, home, say, alive) {
     try {
       const pdfPage=await pdf.getPage(number);
       if (state.closed) return;
+      state.pdfPage=pdfPage;
       const natural=pdfPage.getViewport({scale:1});
       doc.style.aspectRatio=`${natural.width}/${natural.height}`;
       const scale=Math.min(doc.clientWidth*Math.max(2,devicePixelRatio)/natural.width,3072/Math.max(natural.width,natural.height));
       const viewport=pdfPage.getViewport({scale});
       const canvas=el('canvas','pdf'); canvas.width=Math.ceil(viewport.width); canvas.height=Math.ceil(viewport.height);
-      doc.prepend(canvas);
+      const surface=el('div','pdf-surface');
+      surface.append(canvas);
+      doc.prepend(surface);
       state.render=pdfPage.render({canvas,viewport});
       await state.render.promise;
       if (state.closed) return;
+      state.render=undefined;
+      state.detail=pdfDetail(surface,canvas,pdfPage,natural);
+      scheduleDetail();
       try {
         if (selected==='split') await selectablePage(doc,pdfPage,natural,state);
       } catch {
         say(`第 ${number} 页文字层不可用，仍可点按段落定位。`);
-      } finally { pdfPage.cleanup(); }
+      }
     } catch (e) { if (!state.closed) say(`第 ${number} 页渲染失败：${e.message}`); }
   }
   // Reserve the height of off-screen spreads, never a full-paper stack of canvases.
@@ -250,6 +278,7 @@ export async function read(app, paper, entry, home, say, alive) {
     setPage(lo+1);
   }
   function reset() {
+    clearTimeout(detailTimer);
     for (const side of [left,right]) { side.nearby.disconnect(); side.zoom.cancel(); }
     cancelAnimationFrame(frame); frame=0;
     for (const spread of live.keys()) remove(spread);
@@ -291,6 +320,7 @@ export async function read(app, paper, entry, home, say, alive) {
   const size = new ResizeObserver(() => {
     if (oldWidth!==panes.clientWidth) { oldWidth=panes.clientWidth; layout(true); return; }
     for (const {port,stack} of [left,right]) if (!port.hidden) stack.style.width=port.clientWidth+'px';
+    scheduleDetail();
   });
   const rotate = () => { oldWidth=panes.clientWidth; layout(true); };
   size.observe(panes); size.observe(flow); size.observe(right.port);
