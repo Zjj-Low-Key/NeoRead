@@ -9,14 +9,23 @@ const selected = (range,r) => range.compareBoundaryPoints(Range.END_TO_START,r)<
 // that distance inside one matched sentence, never between layout blocks.
 const boxes = pair => lineRects(pair.ranges.flatMap(r=>Array.from(r.getClientRects())),1.35);
 
-// Use one translucent layer per page so overlapping glyphs never darken twice.
+// Group overlapping glyphs once, but composite only the marked part of a page.
 function paint(doc,area,rects,style='focus-layer') {
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  for (const r of rects) {
+    left=Math.min(left,r.left); top=Math.min(top,r.top);
+    right=Math.max(right,r.right); bottom=Math.max(bottom,r.bottom);
+  }
+  if (right<=left || bottom<=top) return;
+  const width=right-left,height=bottom-top;
   const layer=el('div',style);
   layer.setAttribute('aria-hidden','true');
+  Object.assign(layer.style,{left:(left-area.left)/area.width*100+'%',top:(top-area.top)/area.height*100+'%',
+    width:width/area.width*100+'%',height:height/area.height*100+'%'});
   for (const r of rects) {
     const line=el('div');
-    Object.assign(line.style,{left:(r.left-area.left)/area.width*100+'%',top:(r.top-area.top)/area.height*100+'%',
-      width:(r.right-r.left)/area.width*100+'%',height:(r.bottom-r.top)/area.height*100+'%'});
+    Object.assign(line.style,{left:(r.left-left)/width*100+'%',top:(r.top-top)/height*100+'%',
+      width:(r.right-r.left)/width*100+'%',height:(r.bottom-r.top)/height*100+'%'});
     layer.append(line);
   }
   doc.append(layer);
@@ -126,8 +135,7 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
     const behavior=matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
     if (layer) {
       if (!layer.isConnected) return;
-      // Re-measure after selection handles settle. The full-page overlay is
-      // not the sentence; use its painted lines, or the lead line of a range.
+      // Re-measure the painted lines after selection handles settle.
       const first=layer.firstElementChild.getBoundingClientRect();
       const last=single ? layer.lastElementChild.getBoundingClientRect() : first;
       const doc=layer.parentElement;
@@ -204,8 +212,8 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
       for (const result of results) mark(result.target);
       if (doc) {
         const rects=lineRects(results.flatMap(r=>r.lines));
-        if (!rects.length) continue;
         const layer=paint(doc,doc.getBoundingClientRect(),rects);
+        if (!layer) continue;
         layers.push(layer);
         first ??= {target:results[0].target,layer,single:results.length===1};
       } else first ??= results.find(r=>r.other);

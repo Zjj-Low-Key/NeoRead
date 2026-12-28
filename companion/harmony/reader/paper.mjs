@@ -362,6 +362,7 @@ export async function read(app, paper, entry, home, say, alive) {
     for (const {port,stack,zoom,nearby} of [left,right]) {
       stack.replaceChildren();
       if (port.hidden) continue;
+      stack.classList.toggle('pdf-pages',port===flow && (split || selected==='pdf'));
       stack.style.width=port.clientWidth+'px';
       const height=Math.round(Math.min(1016,port.clientWidth-24)*1.414);
       const fragment=document.createDocumentFragment();

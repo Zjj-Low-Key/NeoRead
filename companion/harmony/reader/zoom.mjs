@@ -13,33 +13,37 @@ function duration(dx,dy,ratio) {
   return Math.round(190+190*Math.sqrt(Math.min(2.4,travel)));
 }
 
-function glide(dx,dy,ratio,height) {
-  const transform=(x,y,s)=>`translate3d(${x}px,${y}px,0) scale(${s})`;
-  const start=transform(dx,dy,ratio);
-  if (Math.abs(dy)>height*2.4) {
-    // Don't rush through unloaded pages. Leave the old page in place at
-    // frame zero, then change position only at the transparent midpoint.
-    const drift=Math.sign(dy)*height*.09;
-    return [
-      {transform:start,opacity:1},
-      {transform:transform(dx,dy-drift,ratio),opacity:0,offset:.4},
-      {transform:transform(0,drift,1),opacity:0,offset:.4},
-      {transform:'none',opacity:1},
-    ];
-  }
-  if (ratio===1) return [{transform:start},{transform:'none'}];
-  // Equal fractional changes in magnification feel even. Let the compositor
-  // interpolate the samples, keeping the target on a straight path.
-  return Array.from({length:13},(_,i)=>{
-    const t=1-i/12;
-    return {transform:transform(dx*t,dy*t,ratio**t)};
-  });
+// The layout stays put. Move the same point in the painted stack from the
+// old pane coordinates to the new ones, including when a pinch takes over.
+function transform(scale,next,point,dx,dy) {
+  const base=Math.min(1,scale);
+  const x=(dx+point.x*(scale-next))/base;
+  const y=(dy+point.y*(scale-next))/base;
+  return `translate3d(${x}px,${y}px,0) scale(${next/base})`;
 }
 
-// Keep layout, PDF page virtualization, and ink rasters stable during a pinch.
-// Preview with a single composited transform and commit CSS zoom on release.
+// ArkWeb pre-rasterizes scale keyframes at their largest size. Use the
+// shared animation timeline for easing, but sample zoom like a live pinch.
+function glide(stack,ms,scale,next,point,dx,dy,height) {
+  const far=Math.abs(dy)>height*2.4;
+  const frames=far ? [{opacity:1},{opacity:0,offset:.4},{opacity:1}] : [];
+  const animation=stack.animate(frames,{duration:ms,easing:'cubic-bezier(.33,0,.25,1)',fill:'forwards'});
+  function advance() {
+    const t=animation.effect.getComputedTiming().progress;
+    if (t==null) return;
+    let p=t, drift=0;
+    if (far) {
+      p=t<.4 ? 0 : 1;
+      drift=Math.sign(dy)*height*.09*(t-p)/(p ? .6 : .4);
+    }
+    stack.style.transform=transform(scale,scale*(next/scale)**p,point,dx*p,dy*p+drift);
+    if (t<1) requestAnimationFrame(advance);
+  }
+  requestAnimationFrame(advance);
+  return animation;
+}
 export function paperZoom(flow,stack,ink,detail) {
-  let scale=1, pinch, pan, frame, inset=0, motion, wheelTimer;
+  let scale=1, pinch, pan, frame, inset=0, centered=false, motion, wheelTimer;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const reset=button('100%',()=>{
     const x=flow.clientWidth/2, y=flow.clientHeight/2;
@@ -55,7 +59,6 @@ export function paperZoom(flow,stack,ink,detail) {
   }
   function settled() {
     motion=undefined;
-    stack.style.transformOrigin='';
     flow.classList.remove('gliding');
     flow.dispatchEvent(new Event('scroll'));
   }
@@ -64,10 +67,10 @@ export function paperZoom(flow,stack,ink,detail) {
     if (!motion) return;
     // Keep the point under the finger stable when a pan or pinch takes over.
     const box=stack.getBoundingClientRect(), view=flow.getBoundingClientRect();
-    const shown=scale*box.width/motion.width;
+    const shown=limit(box.width/stack.offsetWidth);
     const point={x:(view.left-box.left)/shown,y:(view.top-box.top)/shown};
-    motion.animation.cancel();
-    commit(shown,point,0,0,inset>0);
+    motion.cancel();
+    commit(shown,point,0,0,centered);
   }
   flow.addEventListener('pointerdown',interrupt,{capture:true});
   // Some keyboards send pinch as Ctrl+wheel rather than a native axis.
@@ -81,42 +84,59 @@ export function paperZoom(flow,stack,ink,detail) {
     wheelTimer=setTimeout(()=>finish(),120);
   },{passive:false});
   function commit(next,point,x,y,focus=false,ms=0) {
-    const animate=ms>0 && !reduced.matches;
-    const before=animate && stack.getBoundingClientRect();
-    const ratio=scale/next;
-    // Leave room to center even the first and last sentence. Offsets in the
-    // stack (including page navigation) include this temporary padding.
-    const padding=focus ? flow.clientHeight/(2*next) : 0;
+    const width=flow.clientWidth, height=flow.clientHeight;
+    if (ms>0 && !reduced.matches) {
+      const margin=Math.max(0,width*(1-scale)/2);
+      const left=Math.max(0,Math.min(width*(next-1),point.x*next-x));
+      const dx=point.x*next-left+Math.max(0,width*(1-next)/2)-margin+flow.scrollLeft-point.x*scale;
+      let dy=y+flow.scrollTop-point.y*scale;
+      if (!focus) {
+        // Reset can land at either edge of a document without focus padding.
+        const end=Math.max(0,(stack.offsetHeight-2*inset)*next-height);
+        const top=(point.y-inset)*next-y;
+        dy+=top-Math.max(0,Math.min(end,top));
+      }
+      if (next!==scale || Math.abs(dx)+Math.abs(dy)>1) {
+        detail?.pause();
+        flow.classList.add('gliding');
+        const animation=glide(stack,ms,scale,next,point,dx,dy,height);
+        motion=animation;
+        animation.onfinish=()=>{
+          if (motion!==animation) return;
+          animation.cancel();
+          commit(next,point,x,y,focus);
+        };
+        return;
+      }
+    }
+    // Adding padding moves every page. Only do that at the document edges.
+    centered=focus;
+    const contentHeight=stack.offsetHeight-2*inset;
+    const target=point.y-inset;
+    const half=height/(2*next);
+    const padding=focus && Math.min(target,contentHeight-target)<half ? half : 0;
     const shift=padding-inset;
     if (shift) {
       inset=padding;
       stack.style.paddingBlock=inset ? inset+'px' : '';
     }
+    // A transform extends native scroll bounds without resizing text and
+    // ink on every page. Only shrinking below fit needs smaller layout bounds.
     scale=next;
-    stack.style.zoom=scale;
-    reset.textContent=Math.round(scale*100)+'%';
+    stack.style.zoom=scale<1 ? scale : '';
+    stack.style.transform=scale>1 ? `scale(${scale})` : '';
+    const label=Math.round(scale*100)+'%';
+    if (reset.textContent!==label) reset.textContent=label;
     reset.hidden=scale===1;
-    flow.scrollTo({left:point.x*scale-x,top:(point.y+shift)*scale-y,behavior:'instant'});
-    if (animate) {
-      // Lay out the final zoom once. Invert the move in stack-local units
-      // (CSS zoom also scales translations), then glide to the sharp layout.
-      const after=stack.getBoundingClientRect();
-      const dx=(before.left-after.left)/scale+point.x*(ratio-1);
-      const dy=(before.top-after.top)/scale+point.y*(ratio-1)-shift;
-      if (ratio!==1 || Math.abs(dx)+Math.abs(dy)>1/scale) {
-        const frames=glide(dx,dy,ratio,flow.clientHeight/scale);
-        // The final layout is measurable now, before the inverse transform.
-        // Render that target once, never the transient sizes in between.
-        if (ratio<=1) detail?.update(false);
-        else detail?.pause();
-        flow.classList.add('gliding');
-        stack.style.transformOrigin=`${point.x}px ${point.y+shift}px`;
-        const animation=stack.animate(frames,{duration:ms,easing:'cubic-bezier(.33,0,.25,1)'});
-        motion={width:after.width,animation};
-        animation.onfinish=()=>{ if (motion?.animation===animation) settled(); };
-        return;
-      }
+    // With a composited transform, scrollTo can still see the smaller
+    // overflow of the last preview frame. Reserve the new bounds until
+    // native scrolling takes over, without resizing any page.
+    if (scale>1) {
+      stack.style.marginRight=width*(scale-1)+'px';
+      stack.style.marginBottom=(contentHeight+2*inset)*(scale-1)+'px';
     }
+    flow.scrollTo({left:point.x*scale-x,top:(point.y+shift)*scale-y,behavior:'instant'});
+    stack.style.marginRight=stack.style.marginBottom='';
     settled();
   }
   function planCenter(rect,maxWidth) {
@@ -138,8 +158,8 @@ export function paperZoom(flow,stack,ink,detail) {
   }
   function preview() {
     frame=0;
-    const {start,last,next}=pinch;
-    stack.style.transform=`translate3d(${(last.x-start.x)/scale}px,${(last.y-start.y)/scale}px,0) scale(${next/scale})`;
+    const {start,last,next,point}=pinch;
+    stack.style.transform=transform(scale,next,point,last.x-start.x,last.y-start.y);
   }
   function startPinch(x,y,input='trackpad') {
     if (!ink.acceptTouch() || pan || (pinch && pinch.input!=='wheel')) return false;
@@ -152,8 +172,6 @@ export function paperZoom(flow,stack,ink,detail) {
     detail?.pause();
     const point=anchor(start.x,start.y);
     pinch={rect,start,point,last:start,next:scale,input};
-    stack.style.transformOrigin=`${point.x}px ${point.y}px`;
-    stack.style.willChange='transform';
     flow.classList.add('pinching');
   }
   function scalePinch(ratio) {
@@ -172,9 +190,11 @@ export function paperZoom(flow,stack,ink,detail) {
     const {next,last,point}=pinch;
     pinch=undefined;
     flow.classList.remove('pinching');
-    stack.style.transform=stack.style.transformOrigin=stack.style.willChange='';
     if (!cancel) commit(snap(next),point,last.x,last.y);
-    else settled();
+    else {
+      stack.style.transform=scale>1 ? `scale(${scale})` : '';
+      settled();
+    }
   }
   function begin(event) {
     const touches=Array.from(event.touches).filter(t=>flow.contains(t.target));
@@ -211,14 +231,17 @@ export function paperZoom(flow,stack,ink,detail) {
     }
   },{passive:false});
   function cancel() {
-    motion?.animation.cancel();
-    motion=undefined;
+    if (motion) {
+      motion.cancel();
+      stack.style.transform=scale>1 ? `scale(${scale})` : '';
+      motion=undefined;
+    }
     flow.classList.remove('gliding');
-    stack.style.transformOrigin='';
     finish(true);
+    centered=false;
     inset=0;
     stack.style.paddingBlock='';
   }
   return {reset,planCenter,cancel,interrupt,startPinch,scalePinch,endPinch,
-    get scale(){return scale;},get moving(){return !!pinch || !!motion;},get centered(){return inset>0;}};
+    get scale(){return scale;},get moving(){return !!pinch || !!motion;},get centered(){return centered;}};
 }

@@ -18,7 +18,7 @@ function collect(view,port,density,margin,wanted) {
     for (let x=firstX;x<Math.min(width,r+margin);x+=side) {
       const visible=x<r && x+side>l && y<b && y+side>t;
       const distance=(x+side/2-(l+r)/2)**2+(y+side/2-(t+b)/2)**2;
-      wanted.push({view,width,height,x,y,visible,distance,key:`${view.page.pageNumber}:${width}:${x}:${y}`});
+      wanted.push({view,width,height,x,y,visible,distance,native:density===devicePixelRatio,key:`${view.page.pageNumber}:${width}:${x}:${y}`});
     }
   }
 }
@@ -28,6 +28,7 @@ function draw(tile) {
   const left=Math.max(0,x-1), top=Math.max(0,y-1);
   const right=Math.min(width,x+side+1), bottom=Math.min(Math.ceil(height),y+side+1);
   const canvas=tile.canvas=el('canvas','pdf-detail');
+  if (tile.native) canvas.classList.add('native-resolution');
   canvas.width=right-left; canvas.height=bottom-top;
   Object.assign(canvas.style,{left:100*left/width+'%',top:100*top/height+'%',
     width:100*canvas.width/width+'%',height:100*canvas.height/height+'%'});
@@ -43,7 +44,7 @@ function draw(tile) {
 
 export function pdfDetail(flow,report) {
   const pages=new Set(), cache=new Map();
-  let queue=[], active;
+  let queue=[], active, frame;
   function drop(tile) {
     cache.delete(tile.key);
     tile.canvas.remove();
@@ -56,6 +57,8 @@ export function pdfDetail(flow,report) {
     active=undefined;
   }
   function pause() {
+    cancelAnimationFrame(frame);
+    frame=0;
     queue.length=0;
     stop();
   }
@@ -67,19 +70,34 @@ export function pdfDetail(flow,report) {
       if (active?.view===view) stop();
       for (const tile of cache.values()) if (tile.view===view) drop(tile);
       queue=queue.filter(tile=>tile.view!==view);
-      pump();
+      schedule();
     };
   }
-  // Only one PDF.js detail task at a time, even at a page boundary. Keep
-  // the preceding resolution under the new one until visible tiles are ready.
-  async function pump() {
+  // Only start one tile per frame. Keep previous pixels until the viewport
+  // is sharp, then detach them for reuse on return to the same column.
+  function schedule() {
     if (active) return;
     if (!queue[0]?.visible) {
-      for (const tile of cache.values()) if (tile.view.width!==tile.width) drop(tile);
+      for (const tile of cache.values()) {
+        if (tile.view.width!==tile.width && tile.canvas.parentNode) tile.canvas.remove();
+      }
     }
+    if (!frame && queue.length) frame=requestAnimationFrame(pump);
+  }
+  async function pump() {
+    frame=0;
     if (!queue.length) return;
+    const tile=queue.shift();
+    // Attaching an existing canvas can still upload a full texture in
+    // ArkWeb. Give cache hits the same frame budget as a new render.
+    const cached=cache.get(tile.key);
+    if (cached) {
+      cached.view.surface.append(cached.canvas);
+      schedule();
+      return;
+    }
     if (cache.size>=capacity) drop(cache.values().next().value);
-    const tile=active=queue.shift();
+    active=tile;
     try {
       tile.task=draw(tile);
       await tile.task.promise;
@@ -94,16 +112,16 @@ export function pdfDetail(flow,report) {
       report(error);
     }
     active=undefined;
-    pump();
+    schedule();
   }
-  function update(ahead=true) {
+  function update() {
     if (!pages.size) return;
     const port=flow.getBoundingClientRect();
     if (!port.width || !port.height) return;
     // Keep the raster scale independent of page clipping as pages enter view.
     const density=Math.min(devicePixelRatio,3840/Math.max(port.width,port.height),Math.sqrt(6e6/(port.width*port.height)));
     const wanted=[];
-    for (const view of pages) collect(view,port,density,ahead ? side/3 : 0,wanted);
+    for (const view of pages) collect(view,port,density,side/3,wanted);
     wanted.sort((a,b)=>b.visible-a.visible || a.distance-b.distance);
     if (wanted.length>capacity) wanted.length=capacity;
     if (active && !wanted.some(tile=>tile.key===active.key)) stop();
@@ -111,11 +129,11 @@ export function pdfDetail(flow,report) {
     for (const tile of wanted) {
       const cached=cache.get(tile.key);
       if (cached) {
-        // Most recently needed tiles survive the next eviction.
+        if (!cached.canvas.parentNode) queue.push(tile);
         cache.delete(tile.key); cache.set(tile.key,cached);
       } else if (active?.key!==tile.key) queue.push(tile);
     }
-    pump();
+    schedule();
   }
   return {add,update,pause};
 }

@@ -148,7 +148,8 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
 .pagebar input { width:50px; padding:2px; text-align:center; font-variant-numeric:tabular-nums; }
 .reader-workspace { position:relative; display:flex; flex:1; min-height:0; }
 .reader-workspace .flow { min-width:0; overflow-x:auto; touch-action:pan-x pan-y; }
-.page-stack { position:relative; display:flow-root; margin-inline:auto; }
+.page-stack { position:relative; display:flow-root; margin-inline:auto; transform-origin:0 0; }
+.flow:is(.pinching,.gliding) .page-stack, .page-stack.pdf-pages { will-change:transform; }
 .reading-panes { position:relative; display:flex; flex:1; min-width:0; min-height:0; }
 .divided .flow:first-child { flex:0 0 var(--source-width); border-right:1px solid var(--line); }
 .pane-reset { position:absolute; right:12px; bottom:12px; z-index:2; }
@@ -232,7 +233,7 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
   border-radius:4px;
 }
 .reflow-block.paired-focus { outline-offset:4px; }
-.focus-layer,.hover-layer { position:absolute; inset:0; pointer-events:none; opacity:.28; }
+.focus-layer,.hover-layer { position:absolute; pointer-events:none; opacity:.28; transform:translateZ(0); }
 .hover-layer { opacity:.16; }
 :is(.focus-layer,.hover-layer)>div { position:absolute; background:var(--page-highlight); border-radius:1px; }
 [data-sentence].paired-focus {
@@ -246,11 +247,9 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
   @keyframes pop { from { opacity:0; scale:.96; translate:0 5px; } }
   @keyframes shade-in { from { opacity:0; } }
   .reader-workspace { animation:focus-in 180ms ease-out; }
-  .focus-layer { animation:shade-in 210ms ease-out; }
   @keyframes hover-in { from { background-color:transparent; } }
-  .paired-hover,.paired-focus { animation:hover-in 160ms ease-out; }
+  .paired-hover { animation:hover-in 160ms ease-out; }
   .hover-layer { animation:shade-in 160ms ease-out; }
-  .pdf-detail { animation:shade-in 100ms ease-out; }
   .collection,.sync,#notice,.edition-ready,.reader-progress,.penbar,.nested {
     animation:rise 200ms var(--ease);
   }
@@ -280,6 +279,8 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
 }
 .flow.pinching ~ .split-handle { visibility:hidden; }
 .flow:is(.pinching,.gliding) { overflow-anchor:none; }
+/* PDF.js appends its font metrics canvas to body, outside the scroll panes. */
+body > .hiddenCanvasElement { position:absolute; top:0; left:0; visibility:hidden; pointer-events:none; }
 .pdf-text {
   position:absolute; inset:0; line-height:1; text-align:initial; transform-origin:0 0;
   text-size-adjust:none; -webkit-text-size-adjust:none; overflow:clip; color:transparent;
@@ -305,8 +306,9 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
 .split .reflow-block[data-label=paragraph_title] { margin-top:1.2em; }
 .original { overflow:hidden; isolation:isolate; }
 .pdf-surface { position:absolute; inset:0; mix-blend-mode:var(--pdf-blend,normal); pointer-events:none; }
-canvas.pdf { display:block; width:100%; height:100%; }
-canvas.pdf-detail { position:absolute; }
+canvas.pdf { display:block; width:100%; height:100%; transform:translateZ(0); }
+canvas.pdf-detail { position:absolute; transform:translateZ(0); }
+canvas.pdf-detail.native-resolution { image-rendering:pixelated; }
 [data-anchor] { position:relative; display:flow-root; }
 .ink { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .reflow-block img { display:block; max-width:100%; height:auto; margin:auto; }
@@ -318,7 +320,7 @@ canvas.pdf-detail { position:absolute; }
 }
 @supports (backdrop-filter:blur(1px)) {
   @media not (prefers-reduced-transparency:reduce) {
-    :is(.paper-detail,.appearance,.swatches,.sync,.import-paper,.zoom-reset,.penbar) {
+    :is(.paper-detail,.appearance,.swatches,.sync,.import-paper,.penbar) {
       background:linear-gradient(145deg,var(--rim),transparent 42%),var(--glass);
       backdrop-filter:blur(22px) saturate(135%);
     }
