@@ -49,6 +49,17 @@ function popover(anchor,options,apply,title) {
   });
   return {panel,select};
 }
+// Keep the paper hex as the saved preference. The first three accents match
+// the desktop light, sepia and sage themes.
+const papers=[
+  ['纯白','#ffffff','#1e1e1e'],
+  ['暖米','#f8f1de','#c2643e'],
+  ['护眼绿','#e5efdf','#526653'],
+  ['雾蓝','#e5eef8','#315f99'],
+  ['浅灰','#e9e9eb','#505565'],
+  ['淡粉','#fae9e7','#a34160'],
+];
+
 export function stationery(flow,toolbar) {
   const panel=el('section','appearance'), colors=el('div','paper-colors');
   panel.hidden=true;
@@ -75,18 +86,20 @@ export function stationery(flow,toolbar) {
     localStorage.setItem('reading-style',JSON.stringify(prefs));
     apply();
   }
-  function paper(color) {
+  function paper(saved) {
+    const [,color,highlight]=papers.find(([,value])=>value===saved) ?? papers[0];
     flow.style.setProperty('--page',color);
+    flow.style.setProperty('--page-highlight',highlight);
     for (const b of colors.children) b.setAttribute('aria-pressed',String(b.dataset.color===color));
   }
-  for (const [label,value] of [['纯白','#ffffff'],['暖米','#f8f1de'],['护眼绿','#e5efdf'],['雾蓝','#e5eef8'],['浅灰','#e9e9eb'],['淡粉','#fae9e7']]) {
+  for (const [label,value] of papers) {
     const chip=button('',()=>{ paper(value); localStorage.setItem('page-color',value); });
     chip.title=label; chip.setAttribute('aria-label',label);
     chip.style.background=value; chip.dataset.color=value; colors.append(chip);
   }
   const head=el('div','appearance-head');
   head.append(el('strong','','阅读外观'),button('恢复默认',()=>{
-    localStorage.removeItem('page-color'); paper('#ffffff');
+    localStorage.removeItem('page-color'); paper();
     localStorage.removeItem('reading-style'); Object.assign(prefs,defaults); apply();
   }));
   panel.append(head,el('span','','纸张颜色'),colors);
@@ -108,7 +121,7 @@ export function stationery(flow,toolbar) {
   }
   slider('leading','行距',1.2,2.4,.1);
   panel.append(el('small','','字体、字号和行距仅影响重排文本，不改变 PDF 原页。'));
-  paper(localStorage.getItem('page-color') || '#ffffff'); apply();
+  paper(localStorage.getItem('page-color')); apply();
   toolbar.append(anchor,panel);
   return {anchor,panel,close:()=>toggle(false)};
 }
