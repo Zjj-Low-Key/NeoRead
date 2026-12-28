@@ -22,7 +22,7 @@ export async function read(app, paper, entry, home, say, alive) {
   const change = fraction => { if (alive()) app.querySelector('.wait').textContent = `正在下载 PDF · ${Math.round(fraction*100)}%`; };
   const data = paper.local ? await load(key) : await asset(base+'/pdf',entry.pdf,change);
   if (!alive()) return;
-  const job = getDocument({ data, isEvalSupported:false, cMapUrl:'/cmaps/', cMapPacked:true, standardFontDataUrl:'/standard_fonts/', wasmUrl:'/wasm/' });
+  const job = getDocument({ data, enableHWA:true, isEvalSupported:false, cMapUrl:'/cmaps/', cMapPacked:true, standardFontDataUrl:'/standard_fonts/', wasmUrl:'/wasm/' });
   const inkKey = 'ink:'+key;
   const [pdf, notes, last] = await Promise.all([job.promise, load(inkKey), resumePage(key,paper,entry.libraryId)]).catch(error => {
     void job.destroy(); throw error;
@@ -52,21 +52,24 @@ export async function read(app, paper, entry, home, say, alive) {
   pagebar.append(previous,num,el('span','',`/ ${pdf.numPages}`),next);
   const panes=el('div','reading-panes');
   const ink = createInk(panes, inkKey, notes ?? {},say);
+  const detail=pdfDetail(flow,()=>say('高清绘制失败，暂时保留原始预览。'));
   const bars=[];
   function pane(port,label) {
     const stack=el('div','page-stack');
     port.append(stack);
     port.setAttribute('aria-label',label);
-    const zoom=paperZoom(port,stack,ink);
+    const zoom=paperZoom(port,stack,ink,port===flow ? detail : undefined);
     zoom.reset.setAttribute('aria-label',label+'恢复适宽');
     const reset=el('div','pane-reset');
     reset.append(zoom.reset); bars.push(reset);
-    const side={port,stack,zoom,reset};
+    const side={port,stack,zoom,reset,changes:new Map()};
     port.onpointerdown=port.onwheel=()=>{
       active=side;
       (side===left ? right : left).zoom.interrupt();
     };
     port.onscroll=()=>{
+      if (zoom.moving) return;
+      if (side.changes.size) applyVisibility(side);
       if (side===active && !frame) frame=requestAnimationFrame(align);
       if (side===left) scheduleDetail();
     };
@@ -219,30 +222,28 @@ export async function read(app, paper, entry, home, say, alive) {
       if (!port.hidden) port.scrollTop=(stack.children[value-1].offsetTop-12)*zoom.scale;
     }
   }
-  // Zoom commits dispatch scroll too. Wait for panning or a divider drag to
-  // settle before replacing the crop, independent of which pane has focus.
-  let detailTimer;
+  // Coalesce scroll and size events without waiting for the user to stop.
+  let detailFrame;
   function scheduleDetail() {
-    clearTimeout(detailTimer);
-    if (left.zoom.moving || !['pdf','split'].includes(mode())) return;
-    detailTimer=setTimeout(()=>{
-      if (left.zoom.moving) return;
-      const port=left.port.getBoundingClientRect();
-      for (const state of live.values()) {
-        state.detail?.update(port).catch(()=>{
-          if (!state.closed) say('高清绘制失败，暂时保留原始预览。');
-        });
-      }
-    },70);
+    if (detailFrame || left.zoom.moving) return;
+    detailFrame=requestAnimationFrame(()=>{
+      detailFrame=0;
+      if (!left.zoom.moving) detail.update();
+    });
   }
   function remove(spread) {
     const state=live.get(spread);
     if (!state) return;
     state.closed=true;
     state.render?.cancel();
-    state.detail?.clear();
+    state.releaseDetail?.();
     state.closeText?.();
-    state.pdfPage?.cleanup();
+    if (state.preview) state.preview.width=0;
+    if (state.pdfPage) {
+      // The proxy survives cleanup, but the next operator list may differ.
+      state.pdfPage.recordedBBoxes=null;
+      state.pdfPage.cleanup();
+    }
     ink.observe(spread,false);
     state.urls.forEach(url=>URL.revokeObjectURL(url));
     spread.style.height=spread.offsetHeight+'px';
@@ -280,11 +281,12 @@ export async function read(app, paper, entry, home, say, alive) {
       const surface=el('div','pdf-surface');
       surface.append(canvas);
       doc.prepend(surface);
-      state.render=pdfPage.render({canvas,viewport});
+      state.preview=canvas;
+      state.render=pdfPage.render({canvas,viewport,recordOperations:true});
       await state.render.promise;
       if (state.closed) return;
       state.render=undefined;
-      state.detail=pdfDetail(surface,canvas,pdfPage,natural);
+      state.releaseDetail=detail.add(surface,canvas,pdfPage,natural);
       scheduleDetail();
       try {
         await selectablePage(doc,pdfPage,natural,state);
@@ -293,16 +295,23 @@ export async function read(app, paper, entry, home, say, alive) {
       }
     } catch (e) { if (!state.closed) say(`第 ${number} 页渲染失败：${e.message}`); }
   }
-  // Reserve the height of off-screen spreads, never a full-paper stack of canvases.
+  // Pinching and focus transforms can sweep over many pages. Don't build
+  // text layers and canvases for intermediate positions that never settle.
+  function applyVisibility(side) {
+    for (const [target,visible] of side.changes) {
+      if (visible) {
+        manual.delete(target);
+        void mount(target);
+      } else if (!manual.has(target)) remove(target);
+    }
+    side.changes.clear();
+  }
   for (const side of [left,right]) {
     side.nearby=new IntersectionObserver(changes=>{
       for (const {target,isIntersecting} of changes) {
-        if (target.parentNode!==side.stack) continue;
-        if (isIntersecting) {
-          manual.delete(target);
-          void mount(target);
-        } else if (!manual.has(target)) remove(target);
+        if (target.parentNode===side.stack) side.changes.set(target,isIntersecting);
       }
+      if (!side.zoom.moving) applyVisibility(side);
     },{root:side.port,rootMargin:'75% 0px'});
   }
   function align() {
@@ -319,8 +328,13 @@ export async function read(app, paper, entry, home, say, alive) {
   }
   function reset() {
     trackpad=undefined;
-    clearTimeout(detailTimer);
-    for (const side of [left,right]) { side.nearby.disconnect(); side.zoom.cancel(); }
+    cancelAnimationFrame(detailFrame); detailFrame=0;
+    detail.pause();
+    for (const side of [left,right]) {
+      side.nearby.disconnect();
+      side.changes.clear();
+      side.zoom.cancel();
+    }
     cancelAnimationFrame(frame); frame=0;
     for (const spread of live.keys()) remove(spread);
   }

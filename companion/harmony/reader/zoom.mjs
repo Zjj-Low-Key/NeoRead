@@ -38,7 +38,7 @@ function glide(dx,dy,ratio,height) {
 
 // Keep layout, PDF page virtualization, and ink rasters stable during a pinch.
 // Preview with a single composited transform and commit CSS zoom on release.
-export function paperZoom(flow,stack,ink) {
+export function paperZoom(flow,stack,ink,detail) {
   let scale=1, pinch, pan, frame, inset=0, motion, wheelTimer;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const reset=button('100%',()=>{
@@ -105,6 +105,10 @@ export function paperZoom(flow,stack,ink) {
       const dy=(before.top-after.top)/scale+point.y*(ratio-1)-shift;
       if (ratio!==1 || Math.abs(dx)+Math.abs(dy)>1/scale) {
         const frames=glide(dx,dy,ratio,flow.clientHeight/scale);
+        // The final layout is measurable now, before the inverse transform.
+        // Render that target once, never the transient sizes in between.
+        if (ratio<=1) detail?.update(false);
+        else detail?.pause();
         flow.classList.add('gliding');
         stack.style.transformOrigin=`${point.x}px ${point.y+shift}px`;
         const animation=stack.animate(frames,{duration:ms,easing:'cubic-bezier(.33,0,.25,1)'});
@@ -145,6 +149,7 @@ export function paperZoom(flow,stack,ink) {
     return true;
   }
   function setup(rect,start,input) {
+    detail?.pause();
     const point=anchor(start.x,start.y);
     pinch={rect,start,point,last:start,next:scale,input};
     stack.style.transformOrigin=`${point.x}px ${point.y}px`;
@@ -169,6 +174,7 @@ export function paperZoom(flow,stack,ink) {
     flow.classList.remove('pinching');
     stack.style.transform=stack.style.transformOrigin=stack.style.willChange='';
     if (!cancel) commit(snap(next),point,last.x,last.y);
+    else settled();
   }
   function begin(event) {
     const touches=Array.from(event.touches).filter(t=>flow.contains(t.target));

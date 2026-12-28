@@ -89,6 +89,7 @@ export function stationery(flow,toolbar) {
   function paper(saved) {
     const [,color,highlight]=papers.find(([,value])=>value===saved) ?? papers[0];
     flow.style.setProperty('--page',color);
+    flow.style.setProperty('--pdf-blend',color==='#ffffff' ? 'normal' : 'multiply');
     flow.style.setProperty('--page-highlight',highlight);
     for (const b of colors.children) b.setAttribute('aria-pressed',String(b.dataset.color===color));
   }

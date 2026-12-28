@@ -250,6 +250,7 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
   @keyframes hover-in { from { background-color:transparent; } }
   .paired-hover,.paired-focus { animation:hover-in 160ms ease-out; }
   .hover-layer { animation:shade-in 160ms ease-out; }
+  .pdf-detail { animation:shade-in 100ms ease-out; }
   .collection,.sync,#notice,.edition-ready,.reader-progress,.penbar,.nested {
     animation:rise 200ms var(--ease);
   }
@@ -303,7 +304,7 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
 .split .reflow-block[data-label=doc_title] { margin-bottom:1.3em; }
 .split .reflow-block[data-label=paragraph_title] { margin-top:1.2em; }
 .original { overflow:hidden; isolation:isolate; }
-.pdf-surface { position:absolute; inset:0; mix-blend-mode:multiply; pointer-events:none; }
+.pdf-surface { position:absolute; inset:0; mix-blend-mode:var(--pdf-blend,normal); pointer-events:none; }
 canvas.pdf { display:block; width:100%; height:100%; }
 canvas.pdf-detail { position:absolute; }
 [data-anchor] { position:relative; display:flow-root; }
