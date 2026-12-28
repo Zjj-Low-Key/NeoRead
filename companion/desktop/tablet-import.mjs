@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bytes, Failure } from './neoread.mjs';
 
-// A pairing grants read access, not permission to import arbitrary documents.
-// One bounded, sequential transfer per device; the Mac approves each new file.
-export function tabletImports(neo, processing, approve) {
+// The bridge enforces the grant on every chunk. Keep one sequential upload
+// per device and verify the complete file before importing into this library.
+export function tabletImports(neo, processing, ownerLibrary) {
   const sessions = new Map();
   async function accepted(id) {
     try {
@@ -20,7 +20,7 @@ export function tabletImports(neo, processing, approve) {
   }
   async function discard(key) {
     const session = sessions.get(key);
-    if (!session) return;
+    if (!session || session.busy) return;
     sessions.delete(key);
     clearTimeout(session.timer);
     if (session.path) await rm(session.path, { recursive:true, force:true });
@@ -29,6 +29,7 @@ export function tabletImports(neo, processing, approve) {
     const match = /^\/v1\/tablet\/([a-f0-9]{32})\/([a-f0-9]{64})\/(\d{1,9})\/(\d{1,9})$/.exec(req.url);
     if (!match || req.headers['content-type'] !== 'application/pdf') throw new Failure(400, '无效的 PDF 传输');
     const [, library, hash] = match, offset = +match[3], total = +match[4];
+    if (library !== ownerLibrary) throw new Failure(409, '书库已变更');
     if (!total || total > 256 * 1024 ** 2 || offset >= total) throw new Failure(413, '文件大小超出限制');
     let job = sessions.get(key);
     if (job?.busy) throw new Failure(429, '正在接收文件');
@@ -51,12 +52,12 @@ export function tabletImports(neo, processing, approve) {
         if (chunk.toString('ascii', 0, 5) !== '%PDF-') throw new Failure(400, '请选择 PDF');
         job.local = await neo.scoped();
         if ((await job.local.json('/api/companion/offline/identity', signal)).libraryId !== library) throw new Failure(409, '书库已变更');
-        if (!await approve(job.title, total, signal)) throw new Failure(403, 'Mac 未批准导入');
         signal.throwIfAborted();
         job.path = await mkdtemp(join(tmpdir(), 'neoread-matepad-'));
       }
       const file = join(job.path, 'paper.pdf');
       await appendFile(file, chunk, { mode:0o600, signal });
+      signal.throwIfAborted();
       job.digest.update(chunk);
       job.next += chunk.length;
       if (job.next < total) {
@@ -71,6 +72,7 @@ export function tabletImports(neo, processing, approve) {
         const result = await job.local.importPaper(file, job.title, total, signal);
         if (result.id !== id || result.library !== 'papers') throw new Failure(409, '导入结果与文件不匹配');
       }
+      signal.throwIfAborted();
       return { received:total, ...await accepted(id) };
     } finally {
       job.busy = false;
@@ -83,7 +85,6 @@ export function tabletImports(neo, processing, approve) {
       throw new Failure(400, '论文信息无效');
     }
     ref = ref.trim();
-    if (!await approve(ref, 0, signal, folder)) throw new Failure(403, 'Mac 未批准导入');
     signal.throwIfAborted();
     let doc;
     try {
@@ -97,6 +98,7 @@ export function tabletImports(neo, processing, approve) {
     if (doc.library !== 'papers' || doc.type !== 'pdf' || doc.deletedAt || !/^[a-f0-9]{32}$/.test(doc.id)) {
       throw new Failure(409, '请检查 Mac 上的重复文件');
     }
+    signal.throwIfAborted();
     return accepted(doc.id);
   }
   return { receive, discard, reference };

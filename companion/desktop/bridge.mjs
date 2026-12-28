@@ -192,10 +192,39 @@ async function* eventBytes(stream) {
   }
 }
 
-export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, approvePositions, approveStatus, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
+export function createBridge({ host, port, fingerprint, state, neo, updates, studies, ownerLibrary, approvePositions, approveStatus, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
   let pending;
   const processing = paperProcessing(neo);
-  const imports = approveImport && embeddedHost && tabletImports(neo, processing, approveImport);
+  const imports = embeddedHost && typeof ownerLibrary === 'string' && documentId.test(ownerLibrary) && tabletImports(neo, processing, ownerLibrary);
+  const transfers = new Map();
+  function canImport(key) {
+    const device = state.data.devices[key];
+    return !!imports && device?.offline === true && device.importLibrary === ownerLibrary;
+  }
+  function cancelImports(key) {
+    transfers.get(key)?.abort();
+    transfers.delete(key);
+    if (imports) void imports.discard(key);
+  }
+  // Only the owning desktop's private control pipe can change this grant.
+  // Names and other pairing metadata supplied by the client confer no trust.
+  function setDirectImport(key, enabled) {
+    const device = state.data.devices[key];
+    if (!imports || !Object.hasOwn(state.data.devices, key) || device.offline !== true || typeof enabled !== 'boolean') {
+      throw new Error('此设备未获得离线书库权限');
+    }
+    const previous = device.importLibrary;
+    if (enabled) device.importLibrary = ownerLibrary;
+    else delete device.importLibrary;
+    try { state.save(); } catch (error) { device.importLibrary = previous; throw error; }
+    if (!enabled) cancelImports(key);
+    onDevicesChanged();
+  }
+  function importSignal(key, signal) {
+    if (!canImport(key)) throw new Failure(403, '此设备未开启直接导入');
+    if (!transfers.has(key)) transfers.set(key, new AbortController());
+    return AbortSignal.any([signal, transfers.get(key).signal]);
+  }
   const active = new Map(), sending = new Set();
   const pairAvailable = () => !!pending && pending.expires > clock();
   function invite(publicHost, offline = false) {
@@ -213,7 +242,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
     delete state.data.devices[key];
     try { state.save(); } catch (e) { state.data.devices[key] = old; throw e; }
     active.get(key)?.forEach(cancel => cancel());
-    void imports?.discard(key);
+    cancelImports(key);
     onDevicesChanged();
   }
   const allowedHost = `${host}:${port}`;
@@ -296,7 +325,8 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
             if (typeof libraryId !== 'string' || !documentId.test(libraryId) ||
                 (await local.json(`${offlineRoot}/identity`, signal)).libraryId !== libraryId) throw offlineChanged();
             if (reference) {
-              result = await imports.reference(local, body, signal);
+              if (libraryId !== ownerLibrary) throw offlineChanged();
+              result = await imports.reference(local, body, importSignal(key, signal));
             } else if (req.url.endsWith('/status')) {
               const { id, favorite, readingStatus, expected } = body;
               const statuses = ['unread','reading','done'];
@@ -330,7 +360,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
               });
             }
           } finally { sending.delete(job); }
-        } else result = await imports.receive(req, key, signal);
+        } else result = await imports.receive(req, key, importSignal(key, signal));
       } else if (req.url.startsWith('/v1/offline/')) {
         const asset = offlineAssetRoute.exec(req.url);
         const tablet = tabletRead.exec(req.url);
@@ -486,5 +516,6 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
       send(res, e instanceof Failure ? e.status : 500, { error: e instanceof Failure ? e.message : '伴侣暂时无法处理请求' });
     }
   }
-  return { invite, pairAvailable, cancelInvite: () => { pending = undefined; }, revoke, handle, handleLocal, devices: () => Object.entries(state.data.devices) };
+  return { invite, pairAvailable, cancelInvite: () => { pending = undefined; }, revoke, canImport, setDirectImport,
+    handle, handleLocal, devices: () => Object.entries(state.data.devices) };
 }

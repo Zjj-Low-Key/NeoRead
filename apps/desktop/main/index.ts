@@ -1032,6 +1032,8 @@ app
     ipcMain.handle("neoread:mobile-login", event => mobileOwner(event).login());
     ipcMain.handle("neoread:mobile-pair-offline", event => mobileOwner(event).pairOffline());
     ipcMain.handle("neoread:mobile-cancel-pair", event => mobileOwner(event).cancelPair());
+    ipcMain.handle("neoread:mobile-direct-import", (event, id: unknown, enabled: unknown) =>
+      mobileOwner(event).setDirectImport(id, enabled));
     ipcMain.handle("neoread:mobile-remove", (event, id: unknown) => mobileOwner(event).remove(id));
     ipcMain.handle(
       "neoread:save-export-file",

@@ -100,6 +100,7 @@ contextBridge.exposeInMainWorld("neoreadDesktop", {
     login: () => proxyRequest("neoread:mobile-login"),
     pairOffline: () => proxyRequest("neoread:mobile-pair-offline"),
     cancelPair: () => proxyRequest("neoread:mobile-cancel-pair"),
+    setDirectImport: (id, enabled) => proxyRequest("neoread:mobile-direct-import", id, enabled),
     remove: (id: string) => proxyRequest("neoread:mobile-remove", id),
   } satisfies MobileLibraryDesktop) : undefined,
   writeClipboardText: (text: string) =>

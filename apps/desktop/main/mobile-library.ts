@@ -20,10 +20,10 @@ function loginURL(raw: unknown): string | undefined {
 
 function parseDevice(device: unknown): MobileDevice | undefined {
   if (!device || typeof device !== "object") return;
-  const { id, name, pairedAt, offline } = device as Record<string, unknown>;
+  const { id, name, pairedAt, offline, directImport } = device as Record<string, unknown>;
   if (typeof id !== "string" || !deviceID.test(id) || typeof name !== "string" || name.length > 64 ||
       typeof pairedAt !== "string" || pairedAt.length > 30 || !Number.isFinite(Date.parse(pairedAt))) return;
-  return { id, name, pairedAt, offline: offline === true };
+  return { id, name, pairedAt, offline: offline === true, directImport: offline === true && directImport === true };
 }
 
 type Options = {
@@ -100,6 +100,14 @@ export class MobileLibraryHost {
   cancelPair() {
     this.state.qr = undefined;
     this.send("cancel-pair");
+  }
+
+  setDirectImport(id: unknown, enabled: unknown) {
+    if (typeof id !== "string" || !deviceID.test(id) || typeof enabled !== "boolean" ||
+        !this.state.devices.some(device => device.id === id && device.offline))
+      throw new Error("请先为此设备配对离线书库");
+    this.state.notice = undefined;
+    this.send(`direct-import ${id} ${enabled ? "on" : "off"}`);
   }
 
   remove(id: unknown) {
@@ -209,7 +217,7 @@ export class MobileLibraryHost {
         if (Array.isArray(event.devices) && event.devices.length <= 16) this.state.devices = event.devices.map(parseDevice).filter((d): d is MobileDevice => !!d);
         break;
       case "notice":
-        if (event.reason === "qr" || event.reason === "remove") {
+        if (event.reason === "qr" || event.reason === "remove" || event.reason === "permission") {
           this.state.notice = event.reason;
           this.options.record("mobile.command_failed", event.reason);
         }

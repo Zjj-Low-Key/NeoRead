@@ -20,6 +20,7 @@ const noticeText = {
   startup: "手机书库服务已停止，请重试。",
   qr: "无法生成二维码，请重试。",
   remove: "未能移除设备，请重试。",
+  permission: "未能保存设备的直接导入权限，请重试。",
 } satisfies Record<NonNullable<MobileLibraryState["notice"]>, string>;
 
 export function MobileLibrarySettings({ open }: { open: boolean }) {
@@ -95,13 +96,32 @@ export function MobileLibrarySettings({ open }: { open: boolean }) {
       {state.enabled && state.phase !== "failed" && (
         <div className="mt-4">
           <h4 className="mb-1 text-sm font-medium">已配对设备</h4>
+          {state.devices.some(device => device.offline) && (
+            <p className="mb-2 text-xs leading-5 text-muted-foreground">
+              仅为信任的设备开启「直接导入」。它可将 PDF 和在线论文加入当前书库并调用 Mac 解析和翻译，无需逐篇确认，可能消耗模型额度。
+            </p>
+          )}
           {state.devices.length ? (
             <ul className="divide-y">
               {state.devices.map(device => (
-                <li key={device.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <span className="min-w-0 break-all">
-                    {device.name} <span className="text-xs text-muted-foreground">{device.offline ? "可离线下载" : "无离线权限，需重新配对"}</span>
+                <li key={device.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                  <span className="min-w-0 flex-1 break-all">
+                    {device.name}
+                    <span className="block text-xs text-muted-foreground">
+                      {device.offline ? "可离线下载" : "无离线权限，需重新配对"} · {new Date(device.pairedAt).toLocaleString()}
+                    </span>
                   </span>
+                  {device.offline && (
+                    <label className="flex cursor-pointer items-center gap-2 whitespace-nowrap">
+                      <input type="checkbox" checked={device.directImport} disabled={busy}
+                        aria-label={`允许 ${device.name} 直接导入`}
+                        onChange={event => {
+                          const enabled = event.currentTarget.checked;
+                          void act(() => desktop.setDirectImport(device.id, enabled));
+                        }} />
+                      直接导入
+                    </label>
+                  )}
                   <Button size="sm" variant="outline" aria-label={`移除 ${device.name}`} disabled={busy} onClick={() => void act(() => desktop.remove(device.id))}>移除</Button>
                 </li>
               ))}

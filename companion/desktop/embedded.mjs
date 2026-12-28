@@ -69,17 +69,6 @@ async function watchLegacyOwner() {
 // The owning desktop pins this process to its actual authenticated Go server,
 // not another desktop or a library selected during a previous run.
 let studies;
-async function approveImport(title, bytes, signal, folder) {
-  const script = `on run argv
-    set choice to display dialog (item 1 of argv) with title "NeoRead · MatePad" buttons {"取消", "导入并翻译"} default button 1 giving up after 75
-    return button returned of choice
-  end run`;
-  const source = bytes ? `${title}.pdf（${(bytes / 1048576).toFixed(1)} MB）` : `下载：${title}\n分类：${folder || '未分类'}`;
-  const message = `已配对设备请求加入论文库，并使用 Mac 的翻译 Agent 处理。\n\n${source}\n\n仅接受你刚刚在平板上发起的请求。`;
-  const { stdout } = await run('/usr/bin/osascript', ['-e', script, message], { signal, timeout:80000 });
-  return stdout.trim() === '导入并翻译';
-}
-
 async function approveReading(name, signal, status = false) {
   const script = `on run argv
     set choice to display dialog (item 1 of argv) with title "NeoRead · 论文库" buttons {"取消", "允许同步"} default button 1 giving up after 75
@@ -131,11 +120,12 @@ async function start() {
   const fingerprint = createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
   let host, qrEpoch = 0, expiry;
   const clearQR = () => { ++qrEpoch; clearTimeout(expiry); bridge.cancelInvite(); send({ type: 'qr' }); };
+  const ownerLibrary = owned ? (await neo.json('/api/companion/offline/identity', AbortSignal.timeout(5000))).libraryId : undefined;
   const devices = () => send({ type: 'devices', devices: bridge.devices().map(([id, d]) =>
-    ({ id, name: d.name, pairedAt: d.pairedAt, offline: d.offline === true })) });
+    ({ id, name: d.name, pairedAt: d.pairedAt, offline: d.offline === true, directImport: bridge.canImport(id) })) });
   const updates = updateService();
   const bridge = createBridge({ fingerprint, embeddedHost: () => host, state: loadState(join(dir, 'devices.json')), neo, updates, studies,
-    approveImport: owned ? approveImport : undefined,
+    ownerLibrary,
     approvePositions: owned ? approveReading : undefined,
     approveStatus: owned ? (name, signal) => approveReading(name, signal, true) : undefined,
     onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); lan?.refresh(); } });
@@ -187,6 +177,12 @@ async function start() {
         send({ type: 'notice', reason: 'qr', text: '无法生成二维码。请重试。' });
       });
       expiry = setTimeout(clearQR, 120_000).unref();
+      return;
+    }
+    const grant = owned && /^direct-import ([a-f0-9]{64}) (on|off)$/.exec(line);
+    if (grant) {
+      try { bridge.setDirectImport(grant[1], grant[2] === 'on'); }
+      catch { send({ type: 'notice', reason: 'permission' }); }
       return;
     }
     if (/^remove [0-9a-f]{64}$/.test(line)) {

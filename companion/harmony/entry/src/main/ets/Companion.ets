@@ -339,13 +339,15 @@ export class Companion {
       if (response.statusCode === 404) throw new Error('请检查论文是否仍在 Mac 书库，并更新 Mac 至 0.15.8 或更高版本');
       if (response.statusCode === 409) throw new Error('Mac 书库或论文状态已变更');
     }
+    if (chunk && response.statusCode === 403) {
+      if (path === '/v1/tablet/status' || path === '/v1/tablet/positions') throw new Error('Mac 未授权，请在电脑上确认请求');
+      throw new Error('请在 Mac 设置 → 手机离线书库 → 已配对设备，为此平板开启「直接导入」');
+    }
     if (chunk && jsonUpload.includes(path.substring('/v1/tablet'.length))) {
-      if (response.statusCode === 403) throw new Error('Mac 未授权，请在电脑上确认请求');
       if (response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.7 或更高版本');
       if (response.statusCode === 409) throw new Error('书库已变更，请重新同步');
       if (response.statusCode === 422) throw new Error('未能导入，请检查论文来源、公开 PDF 和文件大小');
     }
-    if (chunk && response.statusCode === 403) throw new Error('Mac 未批准，请在电脑上确认导入');
     if (chunk && response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.5 或更高版本');
     if (chunk && response.statusCode !== 200) throw new Error(`Mac 未完成接收或解析，请检查书库（${response.statusCode}）`);
     if (response.statusCode === 403) throw new Error('请使用 Mac 的离线书库配对码');

@@ -196,7 +196,7 @@ export async function submit(paper, library, progress) {
       reader.onerror = () => reject(reader.error);
       reader.readAsDataURL(new Blob([new Uint8Array(file, start, end-start)]));
     });
-    progress(start ? '发送 PDF' : '请在 Mac 上确认导入并翻译', start / total);
+    progress('正在发送 PDF 到 Mac', start / total);
     const response = await send(`/${library}/${paper.id}/${start}/${total}`, name, data);
     if (!response?.startsWith('{')) throw new Error(response || 'Mac 未确认接收');
     const result = JSON.parse(response);

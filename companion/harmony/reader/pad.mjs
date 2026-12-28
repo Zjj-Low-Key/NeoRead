@@ -351,7 +351,7 @@ async function home() {
       localOnly=offline.checked; dialog.close(); picker.click();
     },{style:'local'});
     form.append(el('h2','','导入论文'),choose,keep,ref,folder,
-      el('small','',catalog.libraryId?'选择 PDF 或输入论文信息。在 Mac 确认后，平板将显示进度并自动接收原文和译文。':'尚未配对，可先在本机阅读 PDF。远程导入请连接 Mac 并配对书库。'),buttons);
+      el('small','',catalog.libraryId?'开启直接导入后，Mac 自动入库、解析和翻译，可能消耗模型额度。平板会显示进度并接收译文。':'尚未配对，可先在本机阅读 PDF。远程导入请连接 Mac 并配对书库。'),buttons);
     confirm.disabled=!catalog.libraryId;
     form.onsubmit=event=>{
       event.preventDefault();
@@ -385,7 +385,7 @@ async function transfer(paper) {
   document.title = 'NeoRead · 同步';
   try {
     if (paper) {
-      progress('请在 Mac 上确认导入并翻译');
+      progress('正在提交到 Mac 论文库');
       const imported=paper.ref ? await importReference(catalog.libraryId,paper.ref,paper.folder)
         : await submit(paper,catalog.libraryId,progress);
       selected=undefined; current='all'; search=''; app.querySelector('.tiles').scrollTop=0;

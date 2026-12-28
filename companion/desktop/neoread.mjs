@@ -134,7 +134,7 @@ export function neoRead(connect = discover, changes = watchProcessing, library) 
     const target = await connect();
     const form = new FormData();
     form.set('library', 'papers');
-    // The Mac confirmation already identified this as a paper and included the size.
+    // Authorized tablet uploads already enforce the 256 MiB PDF limit.
     if (size > 100 * 1024 ** 2) form.set('allowLarge', '1');
     form.set('file', await openAsBlob(file, { type:'application/pdf' }), `${title}.pdf`);
     const response = await fetch(`http://127.0.0.1:${target.port}/api/documents`, {

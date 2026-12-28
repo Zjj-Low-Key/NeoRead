@@ -30,6 +30,8 @@ app.on('line', line => {
   } else if (line === 'cancel-pair') {
     send({ type: 'qr' });
     send({ type: 'network', state: 'Running', host: '100.90.1.2' });
+  } else if (line === 'direct-import ' + id + ' on' || line === 'direct-import ' + id + ' off') {
+    send({ type: 'devices', devices: [{ id, name: 'Synthetic phone', pairedAt: '2026-01-01T00:00:00.000Z', offline: true, directImport: line.endsWith(' on') }] });
   } else if (line === 'remove ' + id) {
     send({ type: 'devices', devices: [] });
   } else if (line === 'stop') app.close();
@@ -103,6 +105,13 @@ test("only the actual Tailnet login page opens; stop and restore honor the saved
     host.pairOffline();
     await vi.waitFor(() => expect(host.status().qr?.png).toBe("iVBORw0KGgoAAAA="));
     await vi.waitFor(() => expect(host.status().devices[0]?.offline).toBe(true));
+    expect(host.status().devices[0]?.directImport).toBe(false);
+    expect(() => host.setDirectImport("b".repeat(64), true)).toThrow(/设备/);
+    expect(() => host.setDirectImport("a".repeat(64), "off")).toThrow(/设备/);
+    host.setDirectImport("a".repeat(64), true);
+    await vi.waitFor(() => expect(host.status().devices[0]?.directImport).toBe(true));
+    host.setDirectImport("a".repeat(64), false);
+    await vi.waitFor(() => expect(host.status().devices[0]?.directImport).toBe(false));
     expect(() => host.remove(`bad\nstop`)).toThrow(/设备/);
     host.remove("a".repeat(64));
     host.cancelPair();

@@ -3,6 +3,7 @@ export type MobileDevice = {
   name: string;
   pairedAt: string;
   offline: boolean;
+  directImport: boolean;
 };
 
 export type MobileLibraryState = {
@@ -11,7 +12,7 @@ export type MobileLibraryState = {
   loginAvailable: boolean;
   devices: MobileDevice[];
   qr?: { png: string; expires: number };
-  notice?: "in-use" | "startup" | "qr" | "remove";
+  notice?: "in-use" | "startup" | "qr" | "remove" | "permission";
   networkIssue?: "timeout" | "fake-ip" | "dns";
 };
 
@@ -21,5 +22,6 @@ export type MobileLibraryDesktop = {
   login: () => Promise<void>;
   pairOffline: () => Promise<void>;
   cancelPair: () => Promise<void>;
+  setDirectImport: (id: string, enabled: boolean) => Promise<void>;
   remove: (id: string) => Promise<void>;
 };

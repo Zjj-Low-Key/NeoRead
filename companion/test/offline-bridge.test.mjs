@@ -47,7 +47,7 @@ async function full(res) {
     ...(res.headers['content-type']?.startsWith('application/json') && { json: JSON.parse(body) }) };
 }
 
-async function fixture(t, local, embedded = true, studies, approveImport, approvePositions, approveStatus) {
+async function fixture(t, local, embedded = true, studies, ownerLibrary, approvePositions, approveStatus) {
   const dir = await mkdtemp(join(tmpdir(), 'neoread-offline-bridge-'));
   t.after(() => rm(dir, { recursive: true }));
   const upstream = await listen(t, (req, res) => {
@@ -56,7 +56,7 @@ async function fixture(t, local, embedded = true, studies, approveImport, approv
   });
   let now = 1_700_000_000_000, discoveryCount = 0;
   const start = () => createBridge({ host, port, fingerprint: 'f'.repeat(64), state: loadState(join(dir, 'devices.json')),
-    studies, approveImport, approvePositions, approveStatus,
+    studies, ownerLibrary, approvePositions, approveStatus,
     neo: neoRead(() => { discoveryCount++; return { port: upstream, token }; }), clock: () => now,
     ...(embedded && { embeddedHost: () => host }) });
   let bridge = start();
@@ -82,7 +82,7 @@ test('one-paper updates are scoped and public; status grants cannot edit other f
       return reply(res,{ok:true});
     }
     assert.fail(path);
-  },true,undefined,async()=>true,async()=>true,async()=>{grants++;return allowed;});
+  },true,undefined,libraryId,async()=>true,async()=>{grants++;return allowed;});
   const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
   const bearer=await pair(true),legacy=await pair(false);
   for (const path of ['jobs','snapshot']) {
@@ -128,8 +128,7 @@ test('tablet reference and resume require separate grants, scoped to the paired 
     if (path==='/api/preferences/library') return reply(res,{});
     if (path==='/api/documents') return reply(res,[{id,type:'pdf',library:'papers',progress:{type:'pdf',page:4,private:'secret'}}]);
     assert.fail(path);
-  },true,undefined,async (ref,size,signal,folder)=>allow && refs.includes(ref) && !size && folder==='AI/论文',
-    async ()=>{grants++;return allow;});
+  },true,undefined,libraryId,async ()=>{grants++;return allow;});
   const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
   const bearer=await pair(true), legacy=await pair(false);
   const post=(body,token=bearer)=>f.hit('/v1/tablet/'+(body.items?'positions':'reference'),{bearer:token,body});
@@ -142,6 +141,11 @@ test('tablet reference and resume require separate grants, scoped to the paired 
   }
   assert.equal(resolves+starts+positions.length,0);
   allow=true;
+  const key=createHash('sha256').update(bearer).digest('hex');
+  assert.throws(()=>f.current().setDirectImport(createHash('sha256').update(legacy).digest('hex'),true));
+  f.current().setDirectImport(key,true);
+  f.restart();
+  assert.equal((await post(reference,await pair(true))).status,403);
   for (const ref of refs) {
     assert.deepEqual((await post({...reference,ref,library:'books',allowLarge:true})).json,{id,status:'running'});
     assert.deepEqual(imports.at(-1),{ref,library:'papers',folder:'AI/论文'});
@@ -150,6 +154,9 @@ test('tablet reference and resume require separate grants, scoped to the paired 
   assert.equal(starts,refs.length);
   assert.equal((await post({...reference,ref:'x\nwrong'})).status,400);
   assert.equal((await post({...batch,items:[]})).status,400);
+  f.current().setDirectImport(key,false);
+  assert.equal((await post(reference)).status,403);
+  assert.equal(resolves,refs.length);
   const queued={libraryId,items:[{...batch.items[0],opened:'local queue timestamp'}]};
   assert.deepEqual((await post(queued)).json.applied,{[id]:'stamp'});
   f.restart();
@@ -161,8 +168,8 @@ test('tablet reference and resume require separate grants, scoped to the paired 
   assert.equal(paper.progress,undefined);
 });
 
-test('tablet upload requires offline pairing, local approval and a matching complete PDF before invoking the Mac', async t => {
-  let approved=false, uploads=0, starts=0;
+test('direct tablet upload requires a device grant through the last chunk and a matching complete PDF', async t => {
+  let uploads=0, starts=0;
   const hash=info(pdf).hash, paperId=hash.slice(0,32);
   const base=`/v1/tablet/${libraryId}/${hash}/`;
   const f=await fixture(t, async (path,res,req)=>{
@@ -178,19 +185,29 @@ test('tablet upload requires offline pairing, local approval and a matching comp
       starts++; return reply(res,{status:'running',phase:'translating'});
     }
     assert.fail(path);
-  },true,undefined,async title=>approved && title==='论文');
+  },true,undefined,libraryId);
   const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
   const post=(bearer,offset,body)=>f.hit(`${base}${offset}/${pdf.length}`,{bearer,body,binary:true});
   assert.equal((await post(await pair(false),0,pdf)).status,403);
   const bearer=await pair(true);
   assert.equal((await post(bearer,0,pdf)).status,403);
-  approved=true;
+  const key=createHash('sha256').update(bearer).digest('hex');
+  f.current().setDirectImport(key,true);
+  assert.equal((await f.hit(`${base.replace(libraryId,other)}0/${pdf.length}`,{bearer,body:pdf,binary:true})).status,409);
+  assert.equal((await post(bearer,0,pdf.subarray(0,9))).json.received,9);
+  f.current().setDirectImport(key,false);
+  assert.equal((await post(bearer,9,pdf.subarray(9))).status,403);
+  f.current().setDirectImport(key,true);
+  assert.equal((await post(bearer,9,pdf.subarray(9))).status,409);
   assert.equal((await post(bearer,1,pdf.subarray(1))).status,409);
   assert.equal((await post(bearer,0,Buffer.from(pdf.toString().replace('payload','corrupt')))).status,400);
   assert.equal((await post(bearer,0,pdf.subarray(0,9))).json.received,9);
   assert.equal(uploads,0);
   assert.equal((await post(bearer,9,pdf.subarray(9))).json.id,paperId);
   assert.equal(uploads,1); assert.equal(starts,1);
+  f.current().revoke(key);
+  assert.equal((await post(bearer,0,pdf)).status,401);
+  assert.equal(uploads,1);
 });
 
 test('embedded offline scope is opt-in, expires, survives restart, and uses only read-only routes', { timeout: 5000 }, async t => {
