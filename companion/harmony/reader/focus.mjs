@@ -23,7 +23,7 @@ function paint(doc,area,rects) {
   return layer;
 }
 
-export function sentenceFocus(panes,ink,blocks,partner) {
+export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
   let marked=[], layers=[], timer, frame, selecting=false, generation=0;
   function cancel() { clearTimeout(timer); cancelAnimationFrame(frame); generation++; }
   function clear() {
@@ -33,15 +33,28 @@ export function sentenceFocus(panes,ink,blocks,partner) {
     marked=[]; layers=[];
   }
   function mark(item) { item.classList.add('paired-focus'); marked.push(item); }
-  function follow(target,range) {
+  function follow({target,layer,single},range) {
     if (!target.isConnected || panes.querySelector('.pinching') || !ink.acceptTouch()) return;
+    const behavior=range || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    if (layer) {
+      if (!layer.isConnected) return;
+      // Re-measure after selection handles settle. The full-page overlay is
+      // not the sentence; use its painted lines, or the lead line of a range.
+      const first=layer.firstElementChild.getBoundingClientRect();
+      const last=single ? layer.lastElementChild.getBoundingClientRect() : first;
+      const doc=layer.parentElement;
+      const page=doc.getBoundingClientRect();
+      const b=blocks.get(target.closest('.reflow-block')).bounds;
+      centerPair(doc,b.width,{left:page.left+b.x*page.width,width:b.width*page.width,
+        top:first.top,height:Math.max(first.height,last.bottom-first.top)},target.getBoundingClientRect(),behavior);
+      return;
+    }
     const flow=target.closest('.flow');
     const view=flow.getBoundingClientRect(), r=target.getBoundingClientRect();
     const delta=(start,end,size)=>start>=12 && end<=size-12 ? 0 : start-Math.max(12,(size-end+start)/2);
     const dx=delta(r.left-view.left,r.right-view.left,view.width);
     const dy=delta(r.top-view.top,r.bottom-view.top,view.height);
-    if (Math.abs(dx)>1 || Math.abs(dy)>1) flow.scrollBy({left:dx,top:dy,
-      behavior:range || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+    if (Math.abs(dx)>1 || Math.abs(dy)>1) flow.scrollBy({left:dx,top:dy,behavior});
   }
   function match(spread,doc,source,point,range,fromPDF) {
     const area=doc?.getBoundingClientRect();
@@ -106,8 +119,8 @@ export function sentenceFocus(panes,ink,blocks,partner) {
         if (!rects.length) continue;
         const layer=paint(doc,doc.getBoundingClientRect(),rects);
         layers.push(layer);
-        first ??= fromPDF ? results[0].target : layer.firstChild;
-      } else first ??= results.find(r=>r.other)?.target;
+        first ??= {target:results[0].target,layer,single:results.length===1};
+      } else first ??= results.find(r=>r.other);
     }
     if (first) timer=setTimeout(()=>follow(first,range),range ? 280 : 0);
   }
@@ -126,6 +139,9 @@ export function sentenceFocus(panes,ink,blocks,partner) {
   }
   function click(event) {
     if (ink.acceptTouch() && !panes.querySelector('.pinching') && window.getSelection().isCollapsed) {
+      // ArkWeb can report the old selection's collapse after this click.
+      // The pending selectionchange must not erase the new tap's focus.
+      selecting=false;
       focus(event.target,{x:event.clientX,y:event.clientY});
     }
   }

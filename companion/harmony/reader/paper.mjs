@@ -98,6 +98,13 @@ export async function read(app, paper, entry, home, say, alive) {
     if (!live.has(peer)) manual.add(peer);
     await Promise.all([mount(peer),mount(spread)]);
     return peer;
+  },(doc,columnFraction,source,translation,behavior)=>{
+    // Match desktop parallel reading: fit the text column, capped at 200%
+    // of PDF.js's 96 dpi size. Center each side using its own line heights.
+    const pageWidth=live.get(doc.parentElement).pdfWidth;
+    const maxWidth=pageWidth*(96/72)*2*columnFraction;
+    left.zoom.center(source,behavior,maxWidth);
+    right.zoom.center(translation,behavior);
   });
   app.replaceChildren(toolbar,ink.bar,workspace);
   const dismiss = event => {
@@ -233,6 +240,7 @@ export async function read(app, paper, entry, home, say, alive) {
       if (state.closed) return;
       state.pdfPage=pdfPage;
       const natural=pdfPage.getViewport({scale:1});
+      state.pdfWidth=natural.width;
       doc.style.aspectRatio=`${natural.width}/${natural.height}`;
       const scale=Math.min(doc.clientWidth*Math.max(2,devicePixelRatio)/natural.width,3072/Math.max(natural.width,natural.height));
       const viewport=pdfPage.getViewport({scale});
@@ -269,7 +277,7 @@ export async function read(app, paper, entry, home, say, alive) {
     frame=0;
     const {zoom,stack,port}=active;
     if (zoom.pinching || port.hidden) return;
-    const at=(port.scrollTop+port.clientHeight*.35)/zoom.scale;
+    const at=(port.scrollTop+port.clientHeight*(zoom.centered ? .5 : .35))/zoom.scale;
     let lo=0,hi=stack.children.length;
     while (lo+1<hi) {
       const mid=(lo+hi)>>1;
