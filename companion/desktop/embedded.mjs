@@ -14,19 +14,22 @@ import { isTailnet } from './tailnet.mjs';
 import { updateService } from '../updates/service.mjs';
 import { studyExport } from './studies.mjs';
 
-// stdin/stdout are private pipes to the owning app. No LAN or HTTP admin port.
+import { localNetwork } from './local-network.mjs';
+
+// Administration stays on private pipes to the owning app.
 const helper = process.argv[2], owned = process.argv[3] === '--owner';
 const stateDir = join(homedir(), 'Library', 'Application Support', 'NeoRead Companion', 'Embedded');
 // Current launchers share this loopback-only listener as a kernel-backed lease.
 // Keep it bound until the tsnet helper has finished writing its state.
 const bridgePort = 18430;
 const run = promisify(execFile);
-let child, server, input, monitor, handle, stopped = false;
+let child, server, input, monitor, handle, lan, stopped = false;
 const send = payload => { if (!stopped) process.stdout.write(JSON.stringify(payload) + '\n'); };
 function stop(code = 0) {
   if (stopped) return;
   stopped = true;
   clearTimeout(monitor);
+  lan?.close();
   child?.stdin.end();
   server?.closeAllConnections();
   input?.close();
@@ -59,6 +62,7 @@ async function watchLegacyOwner() {
   if (stopped) return;
   try { await checkLegacyOwner(); }
   catch (error) { fatal(error); return; }
+  if (!stopped) lan?.refresh();
   if (!stopped) monitor = setTimeout(watchLegacyOwner, 2000).unref();
 }
 
@@ -120,7 +124,11 @@ async function start() {
   const updates = updateService();
   const bridge = createBridge({ fingerprint, embeddedHost: () => host, state: loadState(join(dir, 'devices.json')), neo, updates, studies,
     approveImport: owned ? approveImport : undefined,
-    onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); } });
+    onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); lan?.refresh(); } });
+  if (owned) {
+    lan = localNetwork({ key, cert }, fingerprint, bridge);
+    lan.refresh();
+  }
   server.setSecureContext({ key, cert, minVersion: 'TLSv1.2' });
   handle = bridge.handle;
   child = spawn(helper, ['--state', join(dir, 'tailnet'), '--bridge-port', String(server.address().port)], { stdio: ['pipe', 'pipe', 'ignore'] });

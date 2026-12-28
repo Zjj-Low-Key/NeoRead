@@ -25,8 +25,11 @@ struct Index {
   @State private connectFailed: boolean = false;
   private cancelling: boolean = false;
   @State private showCode: boolean = false;
-  private peer: Companion = new Companion(this.context, (status: string, url: string) => {
+  @State private detail: string = '';
+  private peer: Companion = new Companion(this.context, (status: string, url: string, detail: string) => {
     this.state = status;
+    this.detail = detail;
+    this.connectFailed = status === 'error';
     this.loginUrl = url;
     if (!url) this.showCode = false;
   });
@@ -37,6 +40,10 @@ struct Index {
     this.usb = this.peer.usb();
     if (this.paired && !this.usb) this.connect();
   }
+
+  onPageHide(): void { this.peer.background(); }
+
+  onPageShow(): void { this.peer.foreground(); }
 
   aboutToDisappear(): void {
     this.cancelling = true;
@@ -69,10 +76,8 @@ struct Index {
     try {
       if (name === 'switch' || name === 'cancel') {
         this.showCode = false;
-        if (this.state === 'connecting') {
-          this.cancelling = true;
-          await this.peer.cancelConnect();
-        }
+        this.cancelling = true;
+        if (name === 'cancel') await this.peer.cancelConnect();
         this.connectFailed = false;
         if (name === 'switch') {
           await this.peer.selectUsb(!this.usb);
@@ -182,8 +187,8 @@ struct Index {
               Button('其他设备登录').onClick(() => { this.showCode = !this.showCode; })
               Button('本机登录').onClick(() => this.action('login')).enabled(!this.busy)
               Button('复制登录链接').onClick(() => this.action('copy')).enabled(!this.busy)
-            } else if (!this.preparing) {
-              Button(this.connectFailed ? '重新连接' : '连接 Tailscale')
+            } else if (!this.preparing && this.state !== 'connecting') {
+              Button(this.connectFailed ? '重新连接' : this.paired ? '连接 Mac' : '连接 Tailscale')
                 .onClick(() => this.connect()).enabled(!this.busy)
             }
           } else {
@@ -194,9 +199,7 @@ struct Index {
         }.width('100%').height(56).padding({ left: 22, right: 22 }).enabled(!this.syncing)
         if (!this.usb && (this.state === 'connecting' || this.connectFailed || this.state === 'connected')) {
           Row({ space: 8 }) {
-            Text(this.state === 'connected' ? (this.paired ? 'Tailscale 已连接，可以同步书库' : 'Tailscale 已连接，请扫描 Mac 上的离线书库配对码') :
-              this.connectFailed ? '连接超时或失败。请重新连接并使用新链接，旧链接已失效。' :
-              this.loginUrl ? '等待授权 · 请在浏览器中确认连接此平板，完成后返回 NeoRead。' : '正在连接 Tailscale…')
+            Text(this.detail)
               .fontSize(13).fontColor($r('sys.color.ohos_id_color_text_secondary')).layoutWeight(1)
             if (this.state === 'connecting') {
               Button('取消连接').fontSize(13).height(30).enabled(!this.busy).onClick(() => this.action('cancel'))

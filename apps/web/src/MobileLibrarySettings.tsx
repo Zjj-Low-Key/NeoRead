@@ -59,7 +59,7 @@ export function MobileLibrarySettings({ open }: { open: boolean }) {
     <section id="settings-mobile-library" data-settings-block>
       <h3 className="mb-2 text-sm font-medium">手机离线书库</h3>
       <p className="mb-3 text-xs leading-5 text-muted-foreground">
-        使用内置 Tailscale 连接 Android，不需要单独运行 Mac 伴侣。请在两端登录同一 Tailnet。NeoRead 打开时可同步；退出后手机仍可阅读已下载的内容。
+        首次配对请在两端登录同一 Tailnet。已配对的鸿蒙平板优先通过局域网加密同步，跨网时使用 Tailscale。停止服务会同时关闭两种连接，不影响离线阅读。
       </p>
       <div className="flex flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
         <span role="status" className="mr-2 text-sm">{state.networkIssue ? "连接超时，正在自动重连…" : phaseText[state.phase]}</span>

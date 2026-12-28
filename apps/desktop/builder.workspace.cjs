@@ -41,6 +41,11 @@ module.exports = {
   forceCodeSigning: true,
   mac: {
     ...base.mac,
+    extendInfo: {
+      ...base.mac.extendInfo,
+      NSLocalNetworkUsageDescription: "允许已配对的平板在同一局域网内直接同步 NeoRead 书库。",
+      NSBonjourServices: ["_neoread._tcp"],
+    },
     target: ["dmg"],
     sign: (options) => require("./mac-sign.cjs").workspace(options),
   },

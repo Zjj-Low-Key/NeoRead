@@ -211,11 +211,18 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
     onDevicesChanged();
   }
   const allowedHost = `${host}:${port}`;
-  async function handle(req, res) {
+  function handleLocal(req, res, authority) {
+    const read = req.method === 'GET' && (req.url === '/v1/connection' || req.url === '/v1/offline/manifest' ||
+      offlineAssetRoute.test(req.url) || /^\/v1\/papers\/[a-f0-9]{32}\/cover$/.test(req.url));
+    const upload = imports && req.method === 'POST' && req.url.startsWith('/v1/tablet/');
+    if (!embeddedHost || !authority || (!read && !upload)) return send(res, 403, { error: '不接受该连接' });
+    return handle(req, res, authority);
+  }
+  async function handle(req, res, localAuthority) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const privateHost = embeddedHost?.();
-    const expectedHost = embeddedHost ? (isTailnet(privateHost) && `${privateHost}:${tailnetPort}`) : allowedHost;
+    const expectedHost = localAuthority || (embeddedHost ? (isTailnet(privateHost) && `${privateHost}:${tailnetPort}`) : allowedHost);
     if (!expectedHost || req.headers.host !== expectedHost || req.headers.origin || req.url.includes('?') || req.url.length > 200) {
       return send(res, 403, { error: '不接受该连接' });
     }
@@ -243,6 +250,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
       const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
       key = token && hash(token);
       if (!key || !Object.hasOwn(state.data.devices, key)) throw new Failure(401, '此手机未配对或已被电脑移除');
+      if (localAuthority && !state.data.devices[key].offline) throw new Failure(403, '请使用离线配对码');
       if (!active.has(key)) active.set(key, new Set());
       const requests = active.get(key);
       if (requests.size >= 32) { key = undefined; throw new Failure(429, '连接较多，请稍后再试'); }
@@ -281,7 +289,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
         try {
           if (manifest) {
             const value = await offlineManifest(neo, signal);
-            if (studies && req.headers['x-neoread-content'] !== 'papers') value.studies = studies.manifest();
+            if (!localAuthority && studies && req.headers['x-neoread-content'] !== 'papers') value.studies = studies.manifest();
             if (!signal.aborted) send(res, 200, value, offlineManifestLimit);
           } else if (study) {
             const body = studies.fetch(study[1]);
@@ -404,5 +412,5 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
       send(res, e instanceof Failure ? e.status : 500, { error: e instanceof Failure ? e.message : '伴侣暂时无法处理请求' });
     }
   }
-  return { invite, pairAvailable, cancelInvite: () => { pending = undefined; }, revoke, handle, devices: () => Object.entries(state.data.devices) };
+  return { invite, pairAvailable, cancelInvite: () => { pending = undefined; }, revoke, handle, handleLocal, devices: () => Object.entries(state.data.devices) };
 }
