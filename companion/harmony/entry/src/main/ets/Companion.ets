@@ -266,7 +266,8 @@ export class Companion {
 
   async upload(path: string, title: string, data: string): Promise<string> {
     if (!this.paired()) return '请先扫描 Mac 配对码';
-    if (!/^\/[a-f0-9]{32}\/[a-f0-9]{64}\/\d{1,9}\/\d{1,9}$/.test(path) || title.length > 1024 ||
+    const json = path === '/reference' || path === '/positions';
+    if ((!json && !/^\/[a-f0-9]{32}\/[a-f0-9]{64}\/\d{1,9}\/\d{1,9}$/.test(path)) || title.length > 1024 ||
       !/^[\x21-\x7e]*$/.test(title) || data.length > 1400000) return '无法发送文件';
     try {
       const peer = JSON.parse(this.store.getSync('peer', '') as string) as Peer;
@@ -332,6 +333,12 @@ export class Companion {
       if (this.hidden) this.background();
     }
     if (response.statusCode === 401) throw new Error('配对已失效，请重新扫码');
+    if (chunk && (path === '/v1/tablet/reference' || path === '/v1/tablet/positions')) {
+      if (response.statusCode === 403) throw new Error('Mac 未授权，请在电脑上确认请求');
+      if (response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.7 或更高版本');
+      if (response.statusCode === 409) throw new Error('书库已变更，请重新同步');
+      if (response.statusCode === 422) throw new Error('未能导入，请检查论文来源、公开 PDF 和文件大小');
+    }
     if (chunk && response.statusCode === 403) throw new Error('Mac 未批准，请在电脑上确认导入');
     if (chunk && response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.5 或更高版本');
     if (chunk && response.statusCode !== 200) throw new Error(`Mac 未完成接收或解析，请检查书库（${response.statusCode}）`);
@@ -355,8 +362,12 @@ export class Companion {
     if (chunk) {
       request.method = 'POST';
       request.content = chunk;
-      headers['Content-Type'] = 'application/pdf';
-      headers['X-Paper-Title'] = title;
+      if (path === '/v1/tablet/reference' || path === '/v1/tablet/positions') {
+        headers['Content-Type'] = 'application/json';
+      } else {
+        headers['Content-Type'] = 'application/pdf';
+        headers['X-Paper-Title'] = title;
+      }
     }
     if (path === '/v1/offline/manifest') headers['X-NeoRead-Content'] = 'papers';
     if (range) headers['Range'] = range;

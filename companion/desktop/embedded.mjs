@@ -69,14 +69,25 @@ async function watchLegacyOwner() {
 // The owning desktop pins this process to its actual authenticated Go server,
 // not another desktop or a library selected during a previous run.
 let studies;
-async function approveImport(title, bytes, signal) {
+async function approveImport(title, bytes, signal, folder) {
   const script = `on run argv
     set choice to display dialog (item 1 of argv) with title "NeoRead · MatePad" buttons {"取消", "导入并翻译"} default button 1 giving up after 75
     return button returned of choice
   end run`;
-  const message = `已配对设备请求将以下 PDF 加入论文库，并使用 Mac 的翻译 Agent 处理。\\n\\n${title}.pdf（${(bytes / 1048576).toFixed(1)} MB）\\n\\n仅接受你刚刚在平板上发起的请求。`;
+  const source = bytes ? `${title}.pdf（${(bytes / 1048576).toFixed(1)} MB）` : `下载：${title}\n分类：${folder || '未分类'}`;
+  const message = `已配对设备请求加入论文库，并使用 Mac 的翻译 Agent 处理。\n\n${source}\n\n仅接受你刚刚在平板上发起的请求。`;
   const { stdout } = await run('/usr/bin/osascript', ['-e', script, message], { signal, timeout:80000 });
   return stdout.trim() === '导入并翻译';
+}
+
+async function approvePositions(name, signal) {
+  const script = `on run argv
+    set choice to display dialog (item 1 of argv) with title "NeoRead · 阅读进度" buttons {"取消", "允许同步"} default button 1 giving up after 75
+    return button returned of choice
+  end run`;
+  const message = `允许已配对设备「${name}」向当前论文库同步阅读页码？\n仅在你刚刚从平板发起同步时允许。移除配对可撤销权限。`;
+  const { stdout } = await run('/usr/bin/osascript', ['-e', script, message], { signal, timeout:80000 });
+  return stdout.trim() === '允许同步';
 }
 
 async function ownerClient() {
@@ -124,6 +135,7 @@ async function start() {
   const updates = updateService();
   const bridge = createBridge({ fingerprint, embeddedHost: () => host, state: loadState(join(dir, 'devices.json')), neo, updates, studies,
     approveImport: owned ? approveImport : undefined,
+    approvePositions: owned ? approvePositions : undefined,
     onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); lan?.refresh(); } });
   if (owned) {
     lan = localNetwork({ key, cert }, fingerprint, bridge);

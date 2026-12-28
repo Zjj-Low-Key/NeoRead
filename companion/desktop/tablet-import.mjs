@@ -68,5 +68,33 @@ export function tabletImports(neo, processing, approve) {
       if (!job.timer) await discard(key);
     }
   }
-  return { receive, discard };
+  async function reference(local, { ref, folder = '' }, signal) {
+    const valid = value => typeof value === 'string' && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+    if (!valid(ref) || !ref.trim() || ref.length > 2048 || !valid(folder) || folder.length > 512) {
+      throw new Failure(400, '论文信息无效');
+    }
+    ref = ref.trim();
+    if (!await approve(ref, 0, signal, folder)) throw new Failure(403, 'Mac 未批准导入');
+    signal.throwIfAborted();
+    let doc;
+    try {
+      doc = await local.json('/api/documents/resolve', signal, { ref, library:'papers', folder });
+    } catch (error) {
+      if (error instanceof Failure && [400,404,409,413,502].includes(error.status)) {
+        throw new Failure(422, '未能下载或导入论文，请在 Mac 上检查来源和文件大小');
+      }
+      throw error;
+    }
+    if (doc.library !== 'papers' || doc.type !== 'pdf' || doc.deletedAt || !/^[a-f0-9]{32}$/.test(doc.id)) {
+      throw new Failure(409, '请检查 Mac 上的重复文件');
+    }
+    try {
+      const job = await processing.begin(doc.id, false);
+      return { id:doc.id, status:job.status };
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      return { id:doc.id, status:'failed' };
+    }
+  }
+  return { receive, discard, reference };
 }

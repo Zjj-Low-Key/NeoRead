@@ -28,6 +28,90 @@ async function request(path, start = 0, end = 0) {
   return result.arrayBuffer();
 }
 
+async function sendJSON(path, body) {
+  const encoded = new TextEncoder().encode(JSON.stringify(body));
+  const result = await send(path, '', btoa(String.fromCharCode(...encoded)));
+  if (!result.startsWith('{')) throw new Error(result || 'Mac 未响应');
+  return JSON.parse(result);
+}
+
+export async function importReference(libraryId, ref, folder) {
+  if (!libraryId) throw new Error('请先连接 Mac 并同步书库目录');
+  const result = await sendJSON('/reference', { libraryId, ref, folder });
+  if (!/^[a-f0-9]{32}$/.test(result.id)) throw new Error('无法确认导入结果，请检查 Mac 书库');
+  return result;
+}
+
+const positionKey = (library, hash) => `position:${library}:${hash}`;
+export async function resumePage(hash, paper, library) {
+  if (!paper.local) {
+    const pending = await load(positionKey(library, hash));
+    if (pending) return pending.page;
+    if (paper.page) return paper.page;
+  }
+  return load('page:'+hash);
+}
+
+export async function savePage(hash, page, paper, library) {
+  const opened = new Date().toISOString();
+  if (paper.local) return save('page:'+hash, page);
+  const key = positionKey(library, hash);
+  await transaction(true, store => {
+    const old = store.get(key);
+    old.onsuccess = () => store.put({ id:paper.id, hash, page, expected:old.result?.expected ?? paper.lastOpenedAt, opened }, key);
+  });
+}
+
+async function syncPositions(m, progress) {
+  const prefix = positionKey(m.libraryId, '');
+  const pending = await transaction(false, store => store.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff')));
+  if (!pending.length) return '';
+  const papers = new Map(m.papers.map(p => [p.id,p]));
+  const hashes = new Map(m.entries.map(e => [e.id,e.pdf.hash]));
+  const valid = pending.filter(p => hashes.get(p.id) === p.hash);
+  let conflicts = 0, applied = 0;
+  for (let start=0; start<valid.length; start+=128) {
+    const batch = valid.slice(start,start+128);
+    const items = batch.filter(p => p.expected === papers.get(p.id).lastOpenedAt && p.page !== papers.get(p.id).page);
+    let stamps = {};
+    if (items.length) {
+      progress('同步阅读进度 · 首次请在 Mac 上允许');
+      try {
+        const result = await sendJSON('/positions', {libraryId:m.libraryId, items});
+        if (!result.applied) throw new Error('Mac 未确认阅读进度');
+        stamps = result.applied;
+      } catch (error) { return ` · 页码留在本机：${error.message}`; }
+    }
+    const resolved = [];
+    for (const p of batch) {
+      const paper = papers.get(p.id);
+      if (stamps[p.id]) {
+        paper.page = p.page;
+        paper.lastOpenedAt = stamps[p.id];
+        if (paper.readingStatus === 'unread') paper.readingStatus = 'reading';
+        applied++;
+      } else if (paper.page !== p.page) {
+        conflicts++;
+        // A concurrent desktop edit after the manifest read needs a fresh
+        // snapshot. Keep the unsent page until we know the winning location.
+        if (p.expected === paper.lastOpenedAt) continue;
+      }
+      resolved.push(p);
+    }
+    await transaction(true, store => {
+      store.put(m, 'catalog');
+      for (const p of resolved) {
+        const key = positionKey(m.libraryId,p.hash);
+        const current = store.get(key);
+        current.onsuccess = () => {
+          if (current.result?.opened === p.opened) store.delete(key);
+        };
+      }
+    });
+  }
+  return (applied ? ` · 回传 ${applied} 篇页码` : '') + (conflicts ? ` · ${conflicts} 篇进度有冲突，保留 Mac 位置` : '');
+}
+
 export async function sync(progress) {
   progress('连接 Mac，读取书库目录');
   const m = json(await request('/manifest'));
@@ -39,7 +123,8 @@ export async function sync(progress) {
   if (!m.papers.every(p => /^[a-f0-9]{32}$/.test(p.id) && ids.delete(p.id)) || ids.size) throw new Error('书库清单不一致');
   progress(`保存 ${m.papers.length} 篇论文的目录和分类`);
   await save('catalog', m);
-  return m;
+  const positions = await syncPositions(m,progress);
+  return { catalog:m, positions };
 }
 
 export async function asset(base, item, progress) {

@@ -480,6 +480,7 @@ func (s *Server) resolveDocument(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, err.Error())
 		return
 	}
+	s.connectorRevision.Add(1)
 	respond(w, status, d)
 }
 

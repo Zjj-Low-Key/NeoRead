@@ -93,6 +93,10 @@ func pdfPageCount(path string) (pages int, err error) {
 		return 0, err
 	}
 	defer f.Close()
+	return openPDFPageCount(f)
+}
+
+func openPDFPageCount(f *os.File) (pages int, err error) {
 	info, err := f.Stat()
 	if err != nil {
 		return 0, err

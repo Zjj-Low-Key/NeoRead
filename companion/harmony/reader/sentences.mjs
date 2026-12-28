@@ -1,36 +1,68 @@
 import { sentenceTextRanges } from '../../../apps/web/src/readers/pdf-sentence-matching';
 
-// Use the saved PDF anchor, not the model's repaired English. Geometry only
-// selects candidate runs; a paragraph rectangle is never a sentence mark.
+// Only expand Latin ligatures. Normalizing mathematical letters changes meaning.
 const normalize = s => s.toLowerCase().replace(/[\s\u00ad]/g,'').replace(/[\ufb00-\ufb06]/g,c=>c.normalize('NFKC'));
-const indexes = new WeakMap();
+const indexes = new WeakMap(), pages = new WeakMap();
 
-function match(row, block, doc) {
-  const page=doc.getBoundingClientRect(), b=block.bounds;
-  const chars=[], positions=[];
-  const walker=document.createTreeWalker(doc.querySelector('.pdf-text'),NodeFilter.SHOW_TEXT);
+// PDF.js runs scale together. Measure once per mounted page, not per paragraph
+// on every selectionchange. A new text layer gets a fresh index.
+function pageRuns(layer,doc) {
+  if (pages.has(layer)) return pages.get(layer);
+  const page=doc.getBoundingClientRect(), runs=[];
+  const walker=document.createTreeWalker(layer,NodeFilter.SHOW_TEXT);
   let node;
   while ((node=walker.nextNode())) {
     const r=node.parentElement.getBoundingClientRect();
-    const x=(r.left+r.width/2-page.left)/page.width, y=(r.top+r.height/2-page.top)/page.height;
-    const margin=r.height/page.height;
-    if (x<b.x || x>b.x+b.width || y<b.y-margin || y>b.y+b.height+margin) continue;
+    if (!r.width || !r.height) continue;
+    runs.push({node,x:(r.left-page.left)/page.width,y:(r.top-page.top)/page.height,
+      width:r.width/page.width,height:r.height/page.height});
+  }
+  pages.set(layer,runs);
+  return runs;
+}
+
+function match(row,block,runs) {
+  const b=block.bounds, chars=[], positions=[], wraps=[];
+  let previous;
+  for (const run of runs) {
+    const {node,x,y,width,height}=run;
+    const dx=Math.min(x+width,b.x+b.width)-Math.max(x,b.x);
+    const dy=Math.min(y+height,b.y+b.height+height)-Math.max(y,b.y-height);
+    if (dx<=0 || dy<=0 || dx*dy<width*height*.5) continue;
+    // Only try dropping a line-end hyphen if the literal anchor fails.
+    if (previous && y>previous.y+previous.height*.5 && /[-‐]/.test(chars.at(-1)) && /^\s*\p{L}/u.test(node.data)) {
+      wraps.push(positions.length-1);
+    }
     for (let i=0;i<node.length;i++) {
       const expanded=normalize(node.data[i]);
       if (!expanded) continue;
       chars.push(expanded);
       for (let k=0;k<expanded.length;k++) positions.push({node,offset:i});
     }
+    previous=run;
   }
   const text=chars.join(''), paragraph=normalize(block.caption || block.text || '');
-  let cursor=0;
+  if (!text) return [];
+  const targets=new Map(Array.from(row.querySelectorAll('.translation [data-sentence]'),n=>[Number(n.dataset.sentence),n]));
+  let cursor=0, joined;
   const pairs=[];
-  for (const target of row.querySelectorAll('.translation [data-sentence]')) {
-    const sentence=block.translation.sentences[Number(target.dataset.sentence)];
-    const needle=normalize(sentence.anchor || sentence.source || '');
-    if (!needle || !text) continue;
-    const [span]=sentenceTextRanges(text,paragraph,[needle],cursor);
-    cursor+=needle.length;
+  for (const [index,sentence] of block.translation.sentences.entries()) {
+    const needle=normalize(sentence.anchor?.trim() || sentence.source || '');
+    if (!needle) continue;
+    const offset=paragraph.indexOf(needle,cursor);
+    const start=offset<0 ? cursor : offset;
+    cursor=start+needle.length;
+    const target=targets.get(index);
+    if (!target) continue;
+    let [span]=sentenceTextRanges(text,paragraph,[needle],start);
+    if (!span && wraps.length) {
+      joined ??= text.split('').filter((_,i)=>!wraps.includes(i)).join('');
+      const [found]=sentenceTextRanges(joined,paragraph,[needle],start);
+      if (found) {
+        const original=i=>wraps.reduce((n,at)=>n>=at ? n+1 : n,i);
+        span={start:original(found.start),end:original(found.end-1)+1};
+      }
+    }
     if (!span) continue;
     const ranges=[];
     for (let i=span.start;i<span.end;) {
@@ -47,7 +79,12 @@ function match(row, block, doc) {
 }
 
 export function sentencePairs(row,block,doc) {
-  if (!block.bounds || !block.translation?.sentences?.length || !doc.querySelector('.pdf-text.ready')) return [];
-  if (!indexes.has(row)) indexes.set(row,match(row,block,doc));
-  return indexes.get(row);
+  if (!block.bounds || !block.translation?.sentences?.length) return [];
+  const layer=doc.querySelector('.pdf-text.ready');
+  if (!layer) return [];
+  const cached=indexes.get(row);
+  if (cached?.layer===layer) return cached.pairs;
+  const pairs=match(row,block,pageRuns(layer,doc));
+  indexes.set(row,{layer,pairs});
+  return pairs;
 }

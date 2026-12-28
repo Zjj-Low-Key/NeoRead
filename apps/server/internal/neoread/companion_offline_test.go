@@ -15,6 +15,61 @@ import (
 	"testing"
 )
 
+func TestCompanionTabletResume(t *testing.T) {
+	s := testServer(t)
+	scholarFixture(t, s)
+	before := s.connectorRevision.Load()
+	w := request(t, s, "POST", "/api/documents/resolve", strings.NewReader(`{"library":"papers","folder":"AI/Networks","ref":"1706.03762"}`))
+	var doc Document
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &doc) != nil || doc.Library != "papers" || len(doc.Folders) != 1 || doc.Folders[0] != "AI/Networks" || before == s.connectorRevision.Load() {
+		t.Fatalf("not imported into desktop folder: %d %s", w.Code, w.Body.String())
+	}
+	w = request(t, s, "GET", offlineRoute+"manifest", nil)
+	var m offlineManifest
+	if json.Unmarshal(w.Body.Bytes(), &m) != nil || len(m.Entries) != 1 || m.Entries[0].ID != doc.ID {
+		t.Fatal(w.Body.String())
+	}
+	save := func(library, hash, expected string, page int) (int, string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"libraryId": library, "items": []tabletPosition{{ID: doc.ID, Hash: hash, Expected: expected, Page: page}}})
+		w := request(t, s, "POST", offlineRoute+"positions", bytes.NewReader(body))
+		var ack struct{ Applied map[string]string }
+		if json.Unmarshal(w.Body.Bytes(), &ack) != nil {
+			t.Fatal(w.Body.String())
+		}
+		return w.Code, ack.Applied[doc.ID]
+	}
+	hash := m.Entries[0].PDF.Hash
+	if code, _ := save("wrong", hash, "", 2); code != 409 {
+		t.Fatal("accepted a different library")
+	}
+	for _, page := range []int{0, 4} {
+		if _, stamp := save(m.LibraryID, hash, "", page); stamp != "" {
+			t.Fatal("accepted invalid page")
+		}
+	}
+	if _, stamp := save(m.LibraryID, strings.Repeat("0", 64), "", 1); stamp != "" {
+		t.Fatal("accepted a replaced PDF")
+	}
+	code, stamp := save(m.LibraryID, hash, doc.LastOpenedAt, 2)
+	if code != 200 || stamp == "" {
+		t.Fatalf("missing position acknowledgement: %d", code)
+	}
+	if _, stale := save(m.LibraryID, hash, doc.LastOpenedAt, 3); stale != "" {
+		t.Fatal("stale tablet overwrote new progress")
+	}
+	got, err := s.Store.Document(doc.ID)
+	if err != nil || got.LastOpenedAt != stamp || string(got.Progress) != `{"type":"pdf","page":2}` || got.Percentage != 2.0/3 || got.ReadingStatus != "reading" {
+		t.Fatalf("desktop resume: %+v %v", got, err)
+	}
+	if _, err := s.Store.DB.Exec("UPDATE documents SET deleted_at='now' WHERE id=?", doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, stamp := save(m.LibraryID, hash, stamp, 1); stamp != "" {
+		t.Fatal("accepted progress for trash")
+	}
+}
+
 func TestCompanionOfflineSnapshot(t *testing.T) {
 	s := testServer(t)
 	pdf := sample(t, "reading-notes.pdf")

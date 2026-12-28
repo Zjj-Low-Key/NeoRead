@@ -47,7 +47,7 @@ async function full(res) {
     ...(res.headers['content-type']?.startsWith('application/json') && { json: JSON.parse(body) }) };
 }
 
-async function fixture(t, local, embedded = true, studies, approveImport) {
+async function fixture(t, local, embedded = true, studies, approveImport, approvePositions) {
   const dir = await mkdtemp(join(tmpdir(), 'neoread-offline-bridge-'));
   t.after(() => rm(dir, { recursive: true }));
   const upstream = await listen(t, (req, res) => {
@@ -56,7 +56,7 @@ async function fixture(t, local, embedded = true, studies, approveImport) {
   });
   let now = 1_700_000_000_000, discoveryCount = 0;
   const start = () => createBridge({ host, port, fingerprint: 'f'.repeat(64), state: loadState(join(dir, 'devices.json')),
-    studies, approveImport,
+    studies, approveImport, approvePositions,
     neo: neoRead(() => { discoveryCount++; return { port: upstream, token }; }), clock: () => now,
     ...(embedded && { embeddedHost: () => host }) });
   let bridge = start();
@@ -68,6 +68,61 @@ async function fixture(t, local, embedded = true, studies, approveImport) {
     pair: (offline) => JSON.parse(bridge.invite(undefined, offline)).code,
   };
 }
+
+test('tablet reference and resume require separate grants, scoped to the paired library', async t => {
+  let allow=false, grants=0, resolves=0, starts=0;
+  const imports=[], positions=[];
+  const refs=['1706.03762','10.1000/example','https://example.org/article','https://example.org/paper.pdf','Attention Is All You Need'];
+  const f=await fixture(t,async (path,res,req)=>{
+    if (path===`${prefix}/identity`) return reply(res,{libraryId});
+    if (path==='/api/documents/resolve') {
+      const body=await new Response(req).json();
+      imports.push(body); resolves++;
+      return reply(res,{library:'papers',type:'pdf',id},201);
+    }
+    if (path===`/api/documents/${id}/assistance`) {
+      starts++;return reply(res,{status:'running',phase:'translating'});
+    }
+    if (path===`${prefix}/positions`) {
+      positions.push(await new Response(req).json());
+      return reply(res,{applied:{[id]:'stamp'}});
+    }
+    if (path===`${prefix}/manifest`) return reply(res,{libraryId,version:1,entries:[entry]});
+    if (path==='/api/preferences/library') return reply(res,{});
+    if (path==='/api/documents') return reply(res,[{id,type:'pdf',library:'papers',progress:{type:'pdf',page:4,private:'secret'}}]);
+    assert.fail(path);
+  },true,undefined,async (ref,size,signal,folder)=>allow && refs.includes(ref) && !size && folder==='AI/论文',
+    async ()=>{grants++;return allow;});
+  const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
+  const bearer=await pair(true), legacy=await pair(false);
+  const post=(body,token=bearer)=>f.hit('/v1/tablet/'+(body.items?'positions':'reference'),{bearer:token,body});
+  const reference={libraryId,ref:refs[0],folder:'AI/论文'};
+  const batch={libraryId,items:[{id,page:3,expected:'',hash:entry.pdf.hash}]};
+  for (const body of [reference,batch]) {
+    assert.equal((await post(body,legacy)).status,403);
+    assert.equal((await post({...body,libraryId:other})).status,409);
+    assert.equal((await post(body)).status,403);
+  }
+  assert.equal(resolves+starts+positions.length,0);
+  allow=true;
+  for (const ref of refs) {
+    assert.deepEqual((await post({...reference,ref,library:'books',allowLarge:true})).json,{id,status:'running'});
+    assert.deepEqual(imports.at(-1),{ref,library:'papers',folder:'AI/论文'});
+  }
+  assert.equal(resolves,refs.length);
+  assert.equal(starts,refs.length);
+  assert.equal((await post({...reference,ref:'x\nwrong'})).status,400);
+  assert.equal((await post({...batch,items:[]})).status,400);
+  const queued={libraryId,items:[{...batch.items[0],opened:'local queue timestamp'}]};
+  assert.deepEqual((await post(queued)).json.applied,{[id]:'stamp'});
+  f.restart();
+  assert.equal((await post(batch)).status,200);
+  assert.equal(grants,2);
+  assert.deepEqual(positions,[batch,batch]);
+  const paper=(await f.hit(route+'/manifest',{bearer})).json.papers[0];
+  assert.equal(paper.page,4);
+  assert.equal(paper.progress,undefined);
+});
 
 test('tablet upload requires offline pairing, local approval and a matching complete PDF before invoking the Mac', async t => {
   let approved=false, uploads=0, starts=0;

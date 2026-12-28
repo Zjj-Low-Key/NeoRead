@@ -186,7 +186,7 @@ async function* eventBytes(stream) {
   }
 }
 
-export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
+export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, approvePositions, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
   let pending;
   const processing = paperProcessing(neo);
   const imports = approveImport && embeddedHost && tabletImports(neo, processing, approveImport);
@@ -277,7 +277,38 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
       } else if (imports && req.method === 'POST' && req.url.startsWith('/v1/tablet/')) {
         if (state.data.devices[key].offline !== true) throw new Failure(403, '请使用离线配对码');
         res.setTimeout(120000);
-        result = await imports.receive(req, key, signal);
+        if (req.url === '/v1/tablet/reference' || req.url === '/v1/tablet/positions') {
+          const device = state.data.devices[key];
+          const job = `tablet:${key}`;
+          if (sending.has(job)) throw new Failure(429, '正在处理平板请求');
+          sending.add(job);
+          try {
+            const reference = req.url.endsWith('/reference');
+            const body = await payload(req, reference ? 8192 : 48 * 1024);
+            const { libraryId, items } = body;
+            const local = await neo.scoped();
+            if (typeof libraryId !== 'string' || !documentId.test(libraryId) ||
+                (await local.json(`${offlineRoot}/identity`, signal)).libraryId !== libraryId) throw offlineChanged();
+            if (reference) {
+              result = await imports.reference(local, body, signal);
+            } else {
+              if (!approvePositions || !Array.isArray(items) || !items.length || items.length > 128 ||
+                  items.some(p => typeof p?.id !== 'string' || !documentId.test(p.id) || typeof p.hash !== 'string' ||
+                    !digest.test(p.hash) || !Number.isSafeInteger(p.page) || p.page < 1 ||
+                    typeof p.expected !== 'string' || p.expected.length > 64)) throw new Failure(400, '阅读位置无效');
+              if (device.positions !== libraryId) {
+                if (!await approvePositions(device.name, signal)) throw new Failure(403, '未授权同步阅读进度');
+                signal.throwIfAborted();
+                device.positions = libraryId;
+                try { state.save(); } catch (error) { delete device.positions; throw error; }
+              }
+              // Keep local queue metadata out of the strict desktop API.
+              result = await local.json(`${offlineRoot}/positions`, signal, {
+                libraryId, items:items.map(({ id, hash, page, expected }) => ({ id, hash, page, expected })),
+              });
+            }
+          } finally { sending.delete(job); }
+        } else result = await imports.receive(req, key, signal);
       } else if (req.url.startsWith('/v1/offline/')) {
         const asset = offlineAssetRoute.exec(req.url);
         const manifest = req.url === '/v1/offline/manifest';

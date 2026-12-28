@@ -1,10 +1,11 @@
 import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { el } from '../../reader/ui.mjs';
 import { noteSidebar } from './notes.mjs';
-import { parallelReader, selectablePage } from './parallel.mjs';
+import { divider, selectablePage } from './parallel.mjs';
+import { sentenceFocus } from './focus.mjs';
 import { readingOrder, blockHTML } from '../../reader/reflow.mjs';
 import { translationCoverage } from '../../reader/translation-state.mjs';
-import { asset, load, json, save } from './vault.mjs';
+import { asset, load, json, resumePage, savePage } from './vault.mjs';
 import { createInk } from './ink.mjs';
 import { paperZoom } from './zoom.mjs';
 import { glyph, stationery } from './palette.mjs';
@@ -22,7 +23,7 @@ export async function read(app, paper, entry, home, say, alive) {
   if (!alive()) return;
   const job = getDocument({ data, isEvalSupported:false, cMapUrl:'/cmaps/', cMapPacked:true, standardFontDataUrl:'/standard_fonts/', wasmUrl:'/wasm/' });
   const inkKey = 'ink:'+key;
-  const [pdf, notes, last] = await Promise.all([job.promise, load(inkKey), load('page:'+key)]).catch(error => {
+  const [pdf, notes, last] = await Promise.all([job.promise, load(inkKey), resumePage(key,paper,entry.libraryId)]).catch(error => {
     void job.destroy(); throw error;
   });
   let snapshot;
@@ -48,11 +49,27 @@ export async function read(app, paper, entry, home, say, alive) {
   const next = glyph('next','下一页',()=>turn(page+1));
   const pagebar = el('div','pagebar');
   pagebar.append(previous,num,el('span','',`/ ${pdf.numPages}`),next);
-  const ink = createInk(flow, inkKey, notes ?? {},say);
-  const stack = el('div','page-stack');
-  flow.append(stack);
-  const zoom = paperZoom(flow,stack,ink);
-  pagebar.append(zoom.reset);
+  const panes=el('div','reading-panes');
+  const ink = createInk(panes, inkKey, notes ?? {},say);
+  const bars=[];
+  function pane(port,label) {
+    const stack=el('div','page-stack');
+    port.append(stack);
+    port.setAttribute('aria-label',label);
+    const zoom=paperZoom(port,stack,ink);
+    zoom.reset.setAttribute('aria-label',label+'恢复适宽');
+    const reset=el('div','pane-reset');
+    reset.append(zoom.reset); bars.push(reset);
+    const side={port,stack,zoom,reset};
+    port.onpointerdown=port.onwheel=()=>{ active=side; };
+    port.onscroll=()=>{ if (side===active && !frame) frame=requestAnimationFrame(align); };
+    panes.append(port);
+    return side;
+  }
+  const left=pane(flow,'原文'), right=pane(el('section','flow'),'译文');
+  let active=left, frame;
+  panes.append(...bars);
+  const handle=divider(panes,ink);
   const showPen = glyph('annotate','批注',()=>{
     ink.bar.hidden = !ink.bar.hidden;
     if (ink.bar.hidden) ink.bar.querySelector('button').click();
@@ -63,10 +80,21 @@ export async function read(app, paper, entry, home, say, alive) {
   const workspace=el('div','reader-workspace');
   const sidebar=noteSidebar(key,say);
   toolbar.append(glyph('back','返回书库',home),title,pagebar,controls);
-  const appearance=stationery(flow,toolbar);
+  const appearance=stationery(panes,toolbar);
   toolbar.append(showPen,sidebar.toggle);
-  workspace.append(flow,sidebar.panel);
-  const parallel=parallelReader(workspace,flow,stack,zoom,ink);
+  workspace.append(panes,sidebar.panel);
+  const rows=new WeakMap();
+  const manual=new Set();
+  const focus=sentenceFocus(panes,ink,rows,async (spread,range)=>{
+    const other=spread.parentElement===left.stack ? right : left;
+    const peer=other.stack.children[Number(spread.dataset.page)-1];
+    for (const old of manual) {
+      if (old!==peer && old!==spread && !range?.intersectsNode(spread.parentElement.children[Number(old.dataset.page)-1])) remove(old);
+    }
+    if (!live.has(peer)) manual.add(peer);
+    await Promise.all([mount(peer),mount(spread)]);
+    return peer;
+  });
   app.replaceChildren(toolbar,ink.bar,workspace);
   const dismiss = event => {
     if (!appearance.anchor.contains(event.target) && !appearance.panel.contains(event.target)) appearance.close();
@@ -87,7 +115,7 @@ export async function read(app, paper, entry, home, say, alive) {
   window.goBack=back;
   app.addEventListener('pointerdown',dismiss);
   document.addEventListener('keydown',escape);
-  let page = Math.min(pdf.numPages,last || 1), oldWidth = flow.clientWidth;
+  let page = Math.min(pdf.numPages,last || 1), oldWidth = panes.clientWidth;
   const live = new Map(), pages = new Map();
   for (const block of blocks) {
     if (!pages.has(block.page)) pages.set(block.page,[]);
@@ -109,7 +137,7 @@ export async function read(app, paper, entry, home, say, alive) {
     if (!list.length) article.append(el('p','wait','本页没有重排正文，请查看原文。'));
     for (const b of list) {
       const row = el('section','reflow-block'); row.dataset.label = b.label;
-      parallel.bind(row,b);
+      rows.set(row,b);
       const template = el('template');
       template.innerHTML = blockHTML(b,paper.id,selected,undefined,selected==='both' || selected==='split');
       const img = template.content.querySelector('img');
@@ -135,7 +163,7 @@ export async function read(app, paper, entry, home, say, alive) {
   function setPage(value) {
     if (page!==value) {
       page=value;
-      save('page:'+key,page).catch(()=>say('无法保存阅读位置'));
+      savePage(key,page,paper,entry.libraryId).catch(()=>say('无法保存阅读位置'));
     }
     if (document.activeElement!==num) num.value=page;
     previous.disabled=page===1; next.disabled=page===pdf.numPages;
@@ -143,7 +171,10 @@ export async function read(app, paper, entry, home, say, alive) {
   function turn(value) {
     if (!Number.isInteger(value) || value < 1 || value > pdf.numPages) { num.value=page; return; }
     setPage(value);
-    flow.scrollTop=(stack.children[value-1].offsetTop-12)*zoom.scale;
+    focus.clear();
+    for (const {port,stack,zoom} of [left,right]) {
+      if (!port.hidden) port.scrollTop=(stack.children[value-1].offsetTop-12)*zoom.scale;
+    }
   }
   function remove(spread) {
     const state=live.get(spread);
@@ -156,16 +187,22 @@ export async function read(app, paper, entry, home, say, alive) {
     spread.style.height=spread.offsetHeight+'px';
     spread.replaceChildren();
     live.delete(spread);
+    manual.delete(spread);
   }
-  async function mount(spread) {
-    if (live.has(spread)) return;
-    const number=Number(spread.dataset.page), selected=mode();
+  function mount(spread) {
+    if (live.has(spread)) return live.get(spread).ready;
     const state={urls:[]}; live.set(spread,state);
+    state.ready=render(spread,state);
+    return state.ready;
+  }
+  async function render(spread,state) {
+    const number=Number(spread.dataset.page), selected=mode();
+    const translated=spread.parentElement===right.stack;
     const doc=el('div','original');
-    if (selected==='pdf'||selected==='split') {
+    if (selected==='pdf'||selected==='split' && !translated) {
       doc.dataset.anchor='pdf:'+number; doc.style.aspectRatio='1/1.414'; spread.append(doc);
     }
-    if (selected!=='pdf') spread.append(reflow(selected,state,number));
+    if (!doc.parentNode) spread.append(reflow(selected,state,number));
     spread.style.height='';
     ink.observe(spread,true);
     if (!doc.isConnected) return;
@@ -189,75 +226,79 @@ export async function read(app, paper, entry, home, say, alive) {
     } catch (e) { if (!state.closed) say(`第 ${number} 页渲染失败：${e.message}`); }
   }
   // Reserve the height of off-screen spreads, never a full-paper stack of canvases.
-  const nearby = new IntersectionObserver(changes=>{
-    for (const {target,isIntersecting} of changes) {
-      if (target.parentNode!==stack) continue;
-      if (isIntersecting) void mount(target); else remove(target);
-    }
-  },{root:flow,rootMargin:'75% 0px'});
-  let frame;
+  for (const side of [left,right]) {
+    side.nearby=new IntersectionObserver(changes=>{
+      for (const {target,isIntersecting} of changes) {
+        if (target.parentNode!==side.stack) continue;
+        if (isIntersecting) {
+          manual.delete(target);
+          void mount(target);
+        } else if (!manual.has(target)) remove(target);
+      }
+    },{root:side.port,rootMargin:'75% 0px'});
+  }
   function align() {
     frame=0;
-    if (zoom.pinching) return;
-    parallel.position();
-    const top = flow.scrollTop / zoom.scale, height = flow.clientHeight / zoom.scale;
-    const at = top + height*.35;
+    const {zoom,stack,port}=active;
+    if (zoom.pinching || port.hidden) return;
+    const at=(port.scrollTop+port.clientHeight*.35)/zoom.scale;
     let lo=0,hi=stack.children.length;
     while (lo+1<hi) {
       const mid=(lo+hi)>>1;
       if (stack.children[mid].offsetTop<=at) lo=mid; else hi=mid;
     }
     setPage(lo+1);
-    for (const spread of live.keys()) {
-      const doc=spread.querySelector('.split .original');
-      if (!doc) continue;
-      const travel=Math.max(0,doc.offsetHeight+24-height);
-      const ratio=(top-spread.offsetTop+12)/Math.max(1,spread.offsetHeight+24-height);
-      doc.style.top=`${12-travel*Math.max(0,Math.min(1,ratio))}px`;
-    }
   }
-  flow.onscroll=()=>{if(!frame) frame=requestAnimationFrame(align);};
   function reset() {
-    nearby.disconnect(); cancelAnimationFrame(frame); frame=0;
+    for (const side of [left,right]) { side.nearby.disconnect(); side.zoom.cancel(); }
+    cancelAnimationFrame(frame); frame=0;
     for (const spread of live.keys()) remove(spread);
   }
   function layout(keep=false) {
-    const before=stack.children[page-1];
-    const fraction=keep && before ? Math.max(0,(flow.scrollTop/zoom.scale-before.offsetTop+12)/before.offsetHeight) : 0;
-    zoom.cancel(); ink.finish(); reset();
-    stack.style.width=flow.clientWidth+'px';
-    const selected=mode();
+    const before=active.stack.children[page-1];
+    const fraction=keep && before ? Math.max(0,(active.port.scrollTop/active.zoom.scale-before.offsetTop+12)/before.offsetHeight) : 0;
+    focus.clear(); ink.finish(); reset();
+    const selected=mode(), split=selected==='split';
+    active=left;
+    right.port.hidden=right.reset.hidden=handle.hidden=!split;
+    panes.classList.toggle('divided',split);
     controls.replaceChildren();
     for (const [id,name] of Object.entries(names)) {
       if (id==='split' && innerWidth<760 || !blocks.length && id!=='pdf') continue;
-      const tab=glyph(id,name,()=>{modes[wide()]=id;layout(true);});
+      const tab=glyph(id,name,()=>{if (selected!==id) { modes[wide()]=id; layout(true); }});
       tab.setAttribute('aria-pressed',String(selected===id)); controls.append(tab);
     }
-    const sourceWidth=parallel.layout(selected);
-    const height=Math.round((selected==='split' ? sourceWidth : Math.min(1016,flow.clientWidth-24))*1.414);
-    const fragment=document.createDocumentFragment();
-    for(let i=1;i<=pdf.numPages;i++) {
-      const spread=el('div','spread '+selected);
-      spread.dataset.page=i; spread.style.height=height+'px';
-      fragment.append(spread); nearby.observe(spread);
+    for (const {port,stack,zoom,nearby} of [left,right]) {
+      stack.replaceChildren();
+      if (port.hidden) continue;
+      stack.style.width=port.clientWidth+'px';
+      const height=Math.round(Math.min(1016,port.clientWidth-24)*1.414);
+      const fragment=document.createDocumentFragment();
+      for(let i=1;i<=pdf.numPages;i++) {
+        const spread=el('div','spread '+selected);
+        spread.dataset.page=i; spread.style.height=height+'px';
+        fragment.append(spread); nearby.observe(spread);
+      }
+      stack.append(fragment);
+      const target=stack.children[page-1];
+      void mount(target);
+      port.scrollTop=(target.offsetTop-12+fraction*target.offsetHeight)*zoom.scale;
     }
-    stack.replaceChildren(fragment);
-    const target=stack.children[page-1];
-    void mount(target);
     setPage(page);
-    flow.scrollTop=(target.offsetTop-12+fraction*target.offsetHeight)*zoom.scale;
   }
   if (!blocks.length && entry.reading && !stale && snapshot) say('Mac 尚未解析此文档，当前显示原版 PDF。');
   else if (blocks.length && coverage.done<coverage.total) say(`已翻译 ${coverage.done} / ${coverage.total} 段，其余保留原文`);
   const size = new ResizeObserver(() => {
-    if (oldWidth !== flow.clientWidth) { oldWidth = flow.clientWidth; void layout(true); }
+    if (oldWidth!==panes.clientWidth) { oldWidth=panes.clientWidth; layout(true); return; }
+    for (const {port,stack} of [left,right]) if (!port.hidden) stack.style.width=port.clientWidth+'px';
   });
-  const rotate = () => { oldWidth=flow.clientWidth; void layout(true); };
-  size.observe(flow); screen.orientation?.addEventListener('change',rotate);
-  void layout();
+  const rotate = () => { oldWidth=panes.clientWidth; layout(true); };
+  size.observe(panes); size.observe(flow); size.observe(right.port);
+  screen.orientation?.addEventListener('change',rotate);
+  layout();
   return () => {
-    app.removeEventListener('pointerdown',dismiss); flow.onscroll=null;
-    document.removeEventListener('keydown',escape); window.goBack=home; sidebar.dispose(); parallel.dispose();
-    zoom.cancel(); ink.close(); reset(); size.disconnect(); screen.orientation?.removeEventListener('change',rotate); void job.destroy();
+    app.removeEventListener('pointerdown',dismiss); flow.onscroll=right.port.onscroll=null;
+    document.removeEventListener('keydown',escape); window.goBack=home; sidebar.dispose(); focus.dispose();
+    ink.close(); reset(); size.disconnect(); screen.orientation?.removeEventListener('change',rotate); void job.destroy();
   };
 }

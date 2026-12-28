@@ -1,0 +1,143 @@
+import { el } from '../../reader/ui.mjs';
+import { sentencePairs } from './sentences.mjs';
+import { lineRects } from './lines.mjs';
+
+const distance = (p,r) => Math.hypot(Math.max(0,r.left-p.x,p.x-r.right),Math.max(0,r.top-p.y,p.y-r.bottom));
+const overlaps = (a,b) => a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top;
+const selected = (range,r) => range.compareBoundaryPoints(Range.END_TO_START,r)<0 && range.compareBoundaryPoints(Range.START_TO_END,r)>0;
+// Justified PDF text can separate words by a full line height. Only bridge
+// that distance inside one matched sentence, never between layout blocks.
+const boxes = pair => lineRects(pair.ranges.flatMap(r=>Array.from(r.getClientRects())),1.35);
+
+// Use one translucent layer per page so overlapping glyphs never darken twice.
+function paint(doc,area,rects) {
+  const layer=el('div','focus-layer');
+  layer.setAttribute('aria-hidden','true');
+  for (const r of rects) {
+    const line=el('div');
+    Object.assign(line.style,{left:(r.left-area.left)/area.width*100+'%',top:(r.top-area.top)/area.height*100+'%',
+      width:(r.right-r.left)/area.width*100+'%',height:(r.bottom-r.top)/area.height*100+'%'});
+    layer.append(line);
+  }
+  doc.append(layer);
+  return layer;
+}
+
+export function sentenceFocus(panes,ink,blocks,partner) {
+  let marked=[], layers=[], timer, frame, selecting=false, generation=0;
+  function cancel() { clearTimeout(timer); cancelAnimationFrame(frame); generation++; }
+  function clear() {
+    cancel();
+    for (const item of marked) item.classList.remove('paired-focus');
+    for (const layer of layers) layer.remove();
+    marked=[]; layers=[];
+  }
+  function mark(item) { item.classList.add('paired-focus'); marked.push(item); }
+  function follow(target,range) {
+    if (!target.isConnected || panes.querySelector('.pinching') || !ink.acceptTouch()) return;
+    const flow=target.closest('.flow');
+    const view=flow.getBoundingClientRect(), r=target.getBoundingClientRect();
+    const delta=(start,end,size)=>start>=12 && end<=size-12 ? 0 : start-Math.max(12,(size-end+start)/2);
+    const dx=delta(r.left-view.left,r.right-view.left,view.width);
+    const dy=delta(r.top-view.top,r.bottom-view.top,view.height);
+    if (Math.abs(dx)>1 || Math.abs(dy)>1) flow.scrollBy({left:dx,top:dy,
+      behavior:range || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+  }
+  function match(spread,doc,source,point,range,fromPDF) {
+    const area=doc?.getBoundingClientRect();
+    const selection=fromPDF && range ? Array.from(range.getClientRects()).filter(r=>r.width && r.height && overlaps(r,area)) : [];
+    const hits=n=>range ? range.intersectsNode(n) : n.contains(source);
+    const results=[];
+    let closest, best=6;
+    for (const row of spread.querySelectorAll('.reflow-block')) {
+      if (!fromPDF && !hits(row)) continue;
+      const b=blocks.get(row).bounds;
+      if (!doc) {
+        const spans=Array.from(row.querySelectorAll('[data-sentence]'));
+        const ids=new Set(spans.filter(hits).map(n=>n.dataset.sentence));
+        for (const span of spans) if (ids.has(span.dataset.sentence)) results.push({target:span,other:!hits(span)});
+        if (!spans.length) results.push({target:row});
+        continue;
+      }
+      if (!b) continue;
+      const rect={left:area.left+b.x*area.width,right:area.left+(b.x+b.width)*area.width,
+        top:area.top+b.y*area.height,bottom:area.top+(b.y+b.height)*area.height};
+      if (fromPDF && (range ? !selection.some(r=>overlaps(r,rect)) : distance(point,rect)>8)) continue;
+      const pairs=sentencePairs(row,blocks.get(row),doc);
+      for (const pair of pairs) {
+        if (fromPDF && !range) {
+          const lines=boxes(pair);
+          for (const line of lines) {
+            const d=distance(point,line);
+            if (d<best) { best=d; closest={target:pair.target,lines}; }
+          }
+        } else if (fromPDF ? pair.ranges.some(r=>selected(range,r)) : hits(pair.target)) {
+          results.push({target:pair.target,lines:boxes(pair)});
+        }
+      }
+      // Never paint the entire paragraph as if it were a matched sentence.
+      if (!row.querySelector('[data-sentence]') && (!point || !fromPDF || distance(point,rect)===0)) {
+        results.push({target:row,lines:[rect]});
+      }
+    }
+    if (closest) return [closest];
+    return results;
+  }
+  async function focus(source,point,range) {
+    const spread=source?.closest('.spread:is(.split,.both)');
+    clear();
+    if (!spread || !panes.contains(spread)) return;
+    const ticket=generation;
+    const fromPDF=!!source.closest('.original');
+    const stack=spread.parentElement;
+    if (range && !stack.contains(range.endContainer)) return;
+    let first;
+    const spreads=range && !spread.contains(range.endContainer) ? stack.querySelectorAll('.spread') : [spread];
+    for (const page of spreads) {
+      if (range && !range.intersectsNode(page)) continue;
+      const other=page.matches('.split') ? await partner(page,range) : null;
+      if (ticket!==generation || !page.isConnected || !page.firstChild || (other && !other.firstChild)) return;
+      const doc=(fromPDF ? page : other)?.querySelector('.original');
+      const results=match(fromPDF ? other : page,doc,source,point,range,fromPDF);
+      if (!results.length) continue;
+      for (const result of results) mark(result.target);
+      if (doc) {
+        const rects=lineRects(results.flatMap(r=>r.lines));
+        if (!rects.length) continue;
+        const layer=paint(doc,doc.getBoundingClientRect(),rects);
+        layers.push(layer);
+        first ??= fromPDF ? results[0].target : layer.firstChild;
+      } else first ??= results.find(r=>r.other)?.target;
+    }
+    if (first) timer=setTimeout(()=>follow(first,range),range ? 280 : 0);
+  }
+  function selection() {
+    const sel=window.getSelection();
+    if (!sel?.rangeCount || sel.isCollapsed) {
+      if (selecting) clear();
+      selecting=false;
+      return;
+    }
+    const range=sel.getRangeAt(0);
+    if (!panes.contains(range.startContainer) || !panes.contains(range.endContainer)) return;
+    selecting=true;
+    cancel();
+    frame=requestAnimationFrame(()=>focus(range.startContainer.parentElement,null,range));
+  }
+  function click(event) {
+    if (ink.acceptTouch() && !panes.querySelector('.pinching') && window.getSelection().isCollapsed) {
+      focus(event.target,{x:event.clientX,y:event.clientY});
+    }
+  }
+  panes.addEventListener('click',click);
+  panes.addEventListener('pointerdown',cancel);
+  panes.addEventListener('wheel',cancel,{passive:true});
+  document.addEventListener('selectionchange',selection);
+  return {
+    clear,
+    dispose() {
+      clear(); document.removeEventListener('selectionchange',selection);
+      panes.removeEventListener('click',click); panes.removeEventListener('pointerdown',cancel); panes.removeEventListener('wheel',cancel);
+    },
+  };
+}

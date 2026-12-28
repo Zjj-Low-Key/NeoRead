@@ -46,19 +46,20 @@ export function paperZoom(flow,stack,ink) {
     if (!cancel) commit(next,point,last.x,last.y);
   }
   function begin(event) {
+    const touches=Array.from(event.touches).filter(t=>flow.contains(t.target));
     const wasPinching=!!pinch;
     finish();
     if (!ink.acceptTouch()) return;
-    if (event.touches.length===2) {
+    if (touches.length===2) {
       if (event.cancelable) event.preventDefault();
-      const rect=flow.getBoundingClientRect(), start=measure(event.touches,rect);
+      const rect=flow.getBoundingClientRect(), start=measure(touches,rect);
       const point=anchor(start.x,start.y);
       pinch={rect,start,point,last:start,next:scale};
       stack.style.transformOrigin=`${point.x}px ${point.y}px`;
       stack.style.willChange='transform';
       flow.classList.add('pinching');
-    } else if (event.touches.length===1 && (wasPinching || flow.classList.contains('writing'))) {
-      const {clientX:x,clientY:y}=event.touches[0];
+    } else if (touches.length===1 && (wasPinching || flow.closest('.writing'))) {
+      const {clientX:x,clientY:y}=touches[0];
       pan={x,y};
     }
   }
@@ -70,11 +71,15 @@ export function paperZoom(flow,stack,ink) {
     if (!ink.acceptTouch()) { finish(true); return; }
     if (event.cancelable) event.preventDefault();
     if (pinch) {
-      pinch.last=measure(event.touches,pinch.rect);
+      const touches=Array.from(event.touches).filter(t=>flow.contains(t.target));
+      if (touches.length!==2) return;
+      pinch.last=measure(touches,pinch.rect);
       pinch.next=limit(scale*pinch.last.distance/pinch.start.distance);
       if (!frame) frame=requestAnimationFrame(preview);
     } else {
-      const {clientX:x,clientY:y}=event.touches[0];
+      const touch=Array.from(event.touches).find(t=>flow.contains(t.target));
+      if (!touch) return;
+      const {clientX:x,clientY:y}=touch;
       flow.scrollBy(pan.x-x,pan.y-y);
       pan.x=x; pan.y=y;
     }

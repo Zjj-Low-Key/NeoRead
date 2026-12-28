@@ -110,6 +110,7 @@ export function neoRead(connect = discover, changes = watchProcessing, library) 
       .map(d => ({ id: d.id, title: d.title, author: d.author, translatedTitle: d.metadata?.translatedTitle,
         folders: Array.isArray(d.folders) ? d.folders : [], tags: Array.isArray(d.tags) ? d.tags : [], lastOpenedAt: d.lastOpenedAt,
         createdAt: d.createdAt, favorite: !!d.favorite,
+        page: d.progress?.type === 'pdf' && Number.isSafeInteger(d.progress.page) && d.progress.page > 0 ? d.progress.page : undefined,
         readingStatus: ['reading', 'unread', 'done'].includes(d.readingStatus) ? d.readingStatus : undefined }));
   }
   function papers(signal, maximum) {

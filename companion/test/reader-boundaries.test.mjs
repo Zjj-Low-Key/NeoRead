@@ -3,6 +3,14 @@ import test from 'node:test';
 import { createLibraryIndex } from '../reader/library-model.mjs';
 import { navigationItems } from '../reader/navigation.mjs';
 import { createTransport } from '../reader/transport.mjs';
+import { lineRects } from '../harmony/reader/lines.mjs';
+
+test('a justified sentence fills word gaps and leading but not the next column or line tail', () => {
+  const word = (left, right, top) => ({ left, right, top, bottom:top+20 });
+  const sentence = lineRects([word(10,80,0), word(103,190,0), word(0,108,24)],1.35);
+  const lines = lineRects([...sentence,word(132,210,24)]);
+  assert.deepEqual(lines.map(r=>[r.left,r.right,r.top,r.bottom]),[[10,190,0,22],[0,108,22,44],[132,210,24,44]]);
+});
 
 test('one library snapshot serves normalized multi-field search without modifying desktop metadata or order', () => {
   const papers = [

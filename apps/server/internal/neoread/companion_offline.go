@@ -102,6 +102,7 @@ func (s *Server) registerCompanionOffline(mux *http.ServeMux) {
 		respond(w, http.StatusOK, map[string]string{"libraryId": id})
 	})
 	mux.HandleFunc("GET "+offlineRoute+"manifest", s.offlineManifest)
+	mux.HandleFunc("POST "+offlineRoute+"positions", s.offlinePositions)
 	mux.HandleFunc("GET "+offlineRoute+"papers/{id}/{kind}/{hash}", s.offlineDownload)
 	mux.HandleFunc("GET "+offlineRoute+"papers/{id}/images/{block}/{hash}", s.offlineDownload)
 }
