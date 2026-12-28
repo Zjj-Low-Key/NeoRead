@@ -1,9 +1,39 @@
 import { button } from '../../reader/ui.mjs';
 
 const limit=value=>Math.max(.6,Math.min(4,value));
+const snap=value=>Math.abs(value-1)<.025 ? 1 : value;
 function measure([a,b],rect) {
   return { x:(a.clientX+b.clientX)/2-rect.left, y:(a.clientY+b.clientY)/2-rect.top,
     distance:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)) };
+}
+
+// Distances are in pane lengths. One doubling counts like a one-pane pan.
+function duration(dx,dy,ratio) {
+  const travel=Math.hypot(dx,dy,Math.log2(ratio));
+  return Math.round(190+190*Math.sqrt(Math.min(2.4,travel)));
+}
+
+function glide(dx,dy,ratio,height) {
+  const transform=(x,y,s)=>`translate3d(${x}px,${y}px,0) scale(${s})`;
+  const start=transform(dx,dy,ratio);
+  if (Math.abs(dy)>height*2.4) {
+    // Don't rush through unloaded pages. Leave the old page in place at
+    // frame zero, then change position only at the transparent midpoint.
+    const drift=Math.sign(dy)*height*.09;
+    return [
+      {transform:start,opacity:1},
+      {transform:transform(dx,dy-drift,ratio),opacity:0,offset:.4},
+      {transform:transform(0,drift,1),opacity:0,offset:.4},
+      {transform:'none',opacity:1},
+    ];
+  }
+  if (ratio===1) return [{transform:start},{transform:'none'}];
+  // Equal fractional changes in magnification feel even. Let the compositor
+  // interpolate the samples, keeping the target on a straight path.
+  return Array.from({length:13},(_,i)=>{
+    const t=1-i/12;
+    return {transform:transform(dx*t,dy*t,ratio**t)};
+  });
 }
 
 // Keep layout, PDF page virtualization, and ink rasters stable during a pinch.
@@ -14,7 +44,7 @@ export function paperZoom(flow,stack,ink) {
   const reset=button('100%',()=>{
     const x=flow.clientWidth/2, y=flow.clientHeight/2;
     interrupt();
-    commit(1,anchor(x,y),x,y,false,'smooth');
+    commit(1,anchor(x,y),x,y,false,duration(0,0,scale));
   },{style:'zoom-reset'});
   reset.hidden=true;
   reset.title='恢复适宽';
@@ -26,6 +56,7 @@ export function paperZoom(flow,stack,ink) {
   function settled() {
     motion=undefined;
     stack.style.transformOrigin='';
+    flow.classList.remove('gliding');
     flow.dispatchEvent(new Event('scroll'));
   }
   function interrupt() {
@@ -49,9 +80,8 @@ export function paperZoom(flow,stack,ink) {
     clearTimeout(wheelTimer);
     wheelTimer=setTimeout(()=>finish(),120);
   },{passive:false});
-  function commit(value,point,x,y,focus=false,behavior='instant') {
-    const next=Math.abs(value-1)<.025 ? 1 : value;
-    const animate=behavior==='smooth' && !reduced.matches;
+  function commit(next,point,x,y,focus=false,ms=0) {
+    const animate=ms>0 && !reduced.matches;
     const before=animate && stack.getBoundingClientRect();
     const ratio=scale/next;
     // Leave room to center even the first and last sentence. Offsets in the
@@ -73,14 +103,11 @@ export function paperZoom(flow,stack,ink) {
       const after=stack.getBoundingClientRect();
       const dx=(before.left-after.left)/scale+point.x*(ratio-1);
       const dy=(before.top-after.top)/scale+point.y*(ratio-1)-shift;
-      const span=flow.clientHeight/scale;
       if (ratio!==1 || Math.abs(dx)+Math.abs(dy)>1/scale) {
-        const distance=Math.abs(dy)>span*2 ? Math.sign(dy)*span : dy;
+        const frames=glide(dx,dy,ratio,flow.clientHeight/scale);
+        flow.classList.add('gliding');
         stack.style.transformOrigin=`${point.x}px ${point.y+shift}px`;
-        const animation=stack.animate([
-          {transform:`translate3d(${dx}px,${distance}px,0) scale(${ratio})`},
-          {transform:'none'},
-        ],{duration:240,easing:'cubic-bezier(.333,1,.667,1)'});
+        const animation=stack.animate(frames,{duration:ms,easing:'cubic-bezier(.33,0,.25,1)'});
         motion={width:after.width,animation};
         animation.onfinish=()=>{ if (motion?.animation===animation) settled(); };
         return;
@@ -88,16 +115,22 @@ export function paperZoom(flow,stack,ink) {
     }
     settled();
   }
-  function center(rect,behavior,maxWidth) {
+  function planCenter(rect,maxWidth) {
     const view=flow.getBoundingClientRect();
     let next=scale;
     if (maxWidth && rect.width>0) {
       const fit=limit(scale*Math.min(flow.clientWidth-32,maxWidth)/rect.width);
-      if (Math.abs(fit-scale)>scale*.05 || rect.width>flow.clientWidth-8) next=fit;
+      if (Math.abs(fit-scale)>scale*.05 || rect.width>flow.clientWidth-8) next=snap(fit);
     }
-    const point=anchor(rect.left-view.left+rect.width/2,rect.top-view.top);
-    const y=Math.max(0,(flow.clientHeight-rect.height*next/scale)/2);
-    commit(next,point,flow.clientWidth/2,y,true,behavior);
+    const x=flow.clientWidth/2;
+    const height=flow.clientHeight;
+    const half=Math.min(rect.height/2,height*scale/(2*next));
+    const fromX=rect.left-view.left+rect.width/2, fromY=rect.top-view.top+half;
+    const point=anchor(fromX,fromY);
+    return {
+      ms:duration((fromX-x)/flow.clientWidth,(fromY-height/2)/height,scale/next),
+      run:ms=>commit(next,point,x,height/2,true,ms),
+    };
   }
   function preview() {
     frame=0;
@@ -135,7 +168,7 @@ export function paperZoom(flow,stack,ink) {
     pinch=undefined;
     flow.classList.remove('pinching');
     stack.style.transform=stack.style.transformOrigin=stack.style.willChange='';
-    if (!cancel) commit(next,point,last.x,last.y);
+    if (!cancel) commit(snap(next),point,last.x,last.y);
   }
   function begin(event) {
     const touches=Array.from(event.touches).filter(t=>flow.contains(t.target));
@@ -174,11 +207,12 @@ export function paperZoom(flow,stack,ink) {
   function cancel() {
     motion?.animation.cancel();
     motion=undefined;
+    flow.classList.remove('gliding');
     stack.style.transformOrigin='';
     finish(true);
     inset=0;
     stack.style.paddingBlock='';
   }
-  return {reset,center,cancel,interrupt,startPinch,scalePinch,endPinch,
+  return {reset,planCenter,cancel,interrupt,startPinch,scalePinch,endPinch,
     get scale(){return scale;},get moving(){return !!pinch || !!motion;},get centered(){return inset>0;}};
 }

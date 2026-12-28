@@ -110,8 +110,12 @@ export async function read(app, paper, entry, home, say, alive) {
     // of PDF.js's 96 dpi size. Center each side using its own line heights.
     const pageWidth=live.get(doc.parentElement).pdfWidth;
     const maxWidth=pageWidth*(96/72)*2*columnFraction;
-    left.zoom.center(source,behavior,maxWidth);
-    right.zoom.center(translation,behavior);
+    // Measure both before changing either layout, then land together.
+    const a=left.zoom.planCenter(source,maxWidth);
+    const b=right.zoom.planCenter(translation);
+    const ms=behavior==='smooth' ? Math.max(a.ms,b.ms) : 0;
+    a.run(ms);
+    b.run(ms);
   });
   // Keep the pane and focal point from the start of the native gesture,
   // even if its preview moves a page boundary underneath the cursor.

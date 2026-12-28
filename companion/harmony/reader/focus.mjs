@@ -46,7 +46,7 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
   }
   function hover(source,point) {
     const spread=source.closest('.spread');
-    if (!spread?.isConnected || !ink.acceptTouch() || panes.querySelector('.pinching') ||
+    if (!spread?.isConnected || !ink.acceptTouch() || panes.querySelector('.pinching,.gliding') ||
         !window.getSelection().isCollapsed) return leave();
     const peer=counterpart(spread);
     const original=source.closest('.original');

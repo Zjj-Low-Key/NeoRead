@@ -245,9 +245,10 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
   @keyframes slide-in { from { opacity:.2; translate:26px 0; } }
   @keyframes pop { from { opacity:0; scale:.96; translate:0 5px; } }
   @keyframes shade-in { from { opacity:0; } }
-  .focus-layer,.paired-focus,.reader-workspace { animation:focus-in 180ms ease-out; }
+  .reader-workspace { animation:focus-in 180ms ease-out; }
+  .focus-layer { animation:shade-in 210ms ease-out; }
   @keyframes hover-in { from { background-color:transparent; } }
-  .paired-hover { animation:hover-in 160ms ease-out; }
+  .paired-hover,.paired-focus { animation:hover-in 160ms ease-out; }
   .hover-layer { animation:shade-in 160ms ease-out; }
   .collection,.sync,#notice,.edition-ready,.reader-progress,.penbar,.nested {
     animation:rise 200ms var(--ease);
@@ -277,7 +278,7 @@ h1 { font-size:22px; margin:0; line-height:1.4; }
   button:active:not(:disabled) { transform:none; }
 }
 .flow.pinching ~ .split-handle { visibility:hidden; }
-.flow.pinching { overflow-anchor:none; }
+.flow:is(.pinching,.gliding) { overflow-anchor:none; }
 .pdf-text {
   position:absolute; inset:0; line-height:1; text-align:initial; transform-origin:0 0;
   text-size-adjust:none; -webkit-text-size-adjust:none; overflow:clip; color:transparent;
