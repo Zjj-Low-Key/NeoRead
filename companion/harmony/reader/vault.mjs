@@ -15,6 +15,7 @@ async function transaction(write, operation) {
 }
 export const load = key => transaction(false, store => store.get(key));
 export const cachedKeys = async () => new Set(await transaction(false, store => store.getAllKeys()));
+export const cached = hash => transaction(false, store => store.getKey(hash));
 export const save = (key, value) => transaction(true, store => store.put(value, key));
 export const json = data => JSON.parse(new TextDecoder().decode(data));
 export async function sha(data) {
@@ -40,6 +41,24 @@ export async function importReference(libraryId, ref, folder) {
   const result = await sendJSON('/reference', { libraryId, ref, folder });
   if (!/^[a-f0-9]{32}$/.test(result.id)) throw new Error('无法确认导入结果，请检查 Mac 书库');
   return result;
+}
+
+export async function changeStatus(libraryId, paper, change) {
+  const result = await sendJSON('/status', {libraryId, id:paper.id, ...change,
+    expected:change.readingStatus ? paper.readingStatus : undefined});
+  if (!result.ok) throw new Error('Mac 未确认修改');
+}
+
+export async function paperSnapshot(library, id) {
+  const data = json(await request(`/snapshot/${library}/${id}`));
+  if (data.libraryId !== library || data.paper?.id !== id || data.entry?.id !== id) throw new Error('论文不属于当前书库');
+  return data;
+}
+
+export async function nextJob(library, id, cursor) {
+  const job = json(await request(`/jobs/${library}/${id}${cursor ? '/'+cursor : ''}`));
+  if (!/^[a-f0-9]{64}$/.test(job.cursor)) throw new Error('无法识别 Mac 处理进度');
+  return job;
 }
 
 const positionKey = (library, hash) => `position:${library}:${hash}`;
@@ -183,7 +202,7 @@ export async function submit(paper, library, progress) {
     const result = JSON.parse(response);
     if (result.received !== end || (end === total && result.id !== paper.id.slice(0,32))) throw new Error('Mac 接收不完整，请重新发送');
     start = end;
-    if (start === total) return result.status;
+    if (start === total) return result;
   }
 }
 

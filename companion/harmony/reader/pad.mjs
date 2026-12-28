@@ -1,6 +1,8 @@
 import { createLibraryIndex, readingLabels } from '../../reader/library-model.mjs';
 import { button, el, icon } from '../../reader/ui.mjs';
-import { load, importPdf, importReference, sync, submit, asset, cachedKeys } from './vault.mjs';
+import { load, save, importPdf, importReference, sync, submit, asset, cachedKeys, changeStatus, paperSnapshot } from './vault.mjs';
+import { trackImports } from './imports.mjs';
+import { showDetails } from './details.mjs';
 import { read } from './paper.mjs';
 import { observeCovers } from './covers.mjs';
 import { sortFields, sortPapers } from './sort.mjs';
@@ -8,6 +10,17 @@ import { sortFields, sortPapers } from './sort.mjs';
 const app = document.querySelector('#app'), notice = document.querySelector('#notice');
 const expanded = new Set(JSON.parse(localStorage.getItem('expanded') || '[]'));
 let catalog, current = 'all', search = '', dispose, pending, timer, screen = 0, lastTop = 0, navTop = 0;
+let selected, refresh, showTasks, reading, saving, syncing;
+const tracking = trackImports(renderProgress,mergePaper,arrived);
+function renderProgress() {
+  showTasks?.();
+  if (!reading) return;
+  const task=tracking.tasks.get(reading.paper.id);
+  let label=app.querySelector('.reader-progress');
+  if (!task) {label?.remove();return;}
+  if (!label) {label=el('div','reader-progress');app.append(label);}
+  label.textContent=task.text;
+}
 let view = localStorage.getItem('view') || 'list';
 let [sortKey, direction] = (localStorage.getItem('librarySort') || 'opened:desc').split(':');
 const compact = matchMedia('(max-width:900px), (orientation:portrait)');
@@ -28,23 +41,49 @@ function show(title) {
 async function openPaper(paper, entry) {
   if (pending) return;
   const ticket = show('阅读');
+  reading = {paper,entry};
   app.append(button('返回书库', home), el('p', 'wait', '正在打开文档…'));
   try {
     const result = await read(app, paper, { ...entry, libraryId:catalog.libraryId }, home, say, () => ticket === screen);
-    if (ticket === screen) dispose = result;
+    if (ticket === screen) { dispose = result; renderProgress(); }
     else result?.();
   } catch (e) { if (ticket === screen) { say(e.message); void home(); } }
 }
 
+// A background result only replaces its own row. Never navigate away from
+// the current reader, reset search, or send unrelated pending page changes.
+async function mergePaper({libraryId,paper,entry}) {
+  if (libraryId!==catalog.libraryId) return;
+  if (saving) await saving;
+  if (syncing) await syncing;
+  if (libraryId!==catalog.libraryId) return;
+  const existing=catalog.papers.find(p=>p.id===paper.id);
+  if (existing && tracking.tasks.has(paper.id)) {
+    // Status and page edits may have completed while a PDF was in transit.
+    for (const key of ['readingStatus','favorite','page','lastOpenedAt','percentage']) paper[key]=existing[key];
+  }
+  for (const item of [paper,entry]) {
+    const collection = item===paper ? catalog.papers : catalog.entries;
+    const i = collection.findIndex(p=>p.id===item.id);
+    if (i<0) collection.push(item); else collection[i]=item;
+  }
+  await save('catalog',catalog);
+  refresh?.();
+}
+function arrived({paper,entry}) {
+  if (reading?.entry.pdf.hash===entry.pdf.hash && reading.entry.reading?.hash!==entry.reading.hash) {
+    app.querySelector('.edition-ready')?.remove();
+    app.append(button('译文已就绪 · 查看对照',()=>openPaper(paper,entry),{style:'edition-ready primary'}));
+  } else say(`译文已就绪 · ${paper.title}`);
+}
 async function home() {
   const ticket = show('NeoRead');
+  reading = null;
   const local = await load('local') ?? [];
   if (screen !== ticket) return;
-  const entries = new Map(catalog.entries?.map(e => [e.id,e]));
-  const mac = new Map(catalog.entries?.map(e => [e.pdf.hash, e.id]));
-  const localIds = new Set(local.map(p => mac.get(p.id) ?? p.id));
-  const papers = [...local.filter(p => !mac.has(p.id)), ...catalog.papers];
-  const index = createLibraryIndex({ ...catalog, papers });
+  let entries, papers, index;
+  const pinKey='pins:'+(catalog.libraryId || 'offline');
+  const pins=new Set(JSON.parse(localStorage.getItem(pinKey) || '[]'));
   const shell = el('div','shelf'), nav = el('nav'), body = el('div','collection');
   const query = el('input'), picker = el('input'), tiles = el('div','tiles'), heading = el('h1');
   const menu = button('分类与书库',()=>shell.classList.toggle('drawer'),{ graphic:'sidebar', style:'icon-button menu' });
@@ -54,12 +93,9 @@ async function home() {
   const grid = button('卡片',()=>switchView('grid'),{graphic:'list',style:'icon-button'});
   grid.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
   choices.append(list,grid);
-  const ordering = el('div','ordering'), field = el('select');
-  field.setAttribute('aria-label','排序依据');
-  for (const [key, label] of sortFields) field.add(new Option(label,key));
-  const reverse = button('',()=>changeSort(sortKey));
-  ordering.append(field,reverse);
-  field.onchange = () => changeSort(field.value);
+  const tasks=el('div','import-tasks'), detail=el('aside','paper-detail');
+  detail.hidden=true;
+  detail.setAttribute('aria-label','论文详情');
   function changeSort(key) {
     const descending = key === sortKey ? direction === 'asc' : key === 'opened' || key === 'createdAt';
     sortKey = key;
@@ -67,14 +103,87 @@ async function home() {
     localStorage.setItem('librarySort',`${key}:${direction}`);
     paint();
   }
-  let covers;
-  dispose = () => covers?.close();
+  let covers, closeDetail, localOnly, lastTap;
+  function cancelTap() {
+    if (!lastTap) return;
+    clearTimeout(lastTap.timer);
+    lastTap=null;
+  }
+  function title() {
+    if (!pending) document.title=selected || shell.querySelector('dialog[open]') ? 'NeoRead · 详情' : 'NeoRead';
+  }
+  function select(id) {
+    cancelTap();
+    closeDetail?.(); closeDetail=null;
+    tiles.querySelector('[aria-selected=true]')?.removeAttribute('aria-selected');
+    const target=id && tiles.querySelector(`[data-paper=\"${id}\"]`);
+    const paper=target && papers.find(p=>p.id===id);
+    selected=paper?.id; title();
+    if (!paper) { detail.hidden=true; detail.replaceChildren(); return; }
+    target.setAttribute('aria-selected','true');
+    const entry=entries.get(id) ?? {pdf:{hash:id}};
+    closeDetail=showDetails(detail,paper,entry,catalog.libraryId,{
+      close:()=>select(), read:()=>openPaper(paper,entry), send:()=>transfer(paper),
+      change:change=>updateStatus(paper,change), pinned:pins.has(id),
+      pin:()=>{
+        if (pins.has(id)) pins.delete(id); else pins.add(id);
+        localStorage.setItem(pinKey,JSON.stringify([...pins])); refresh();
+      },
+    });
+    showTasks();
+  }
+  async function updateStatus(p,change) {
+    if (saving || pending) return;
+    const controls=detail.querySelectorAll('button:not(.primary)');
+    controls.forEach(b=>b.disabled=true);
+    const library=catalog.libraryId;
+    saving=(async()=>{
+      try {
+        if (p.local) {
+          const updated=local.map(item=>item.id===p.id ? {...item,...change} : item);
+          await save('local',updated);
+          Object.assign(p,change);
+        } else {
+          say('正在写回 Mac · 首次修改请在电脑上允许',true);
+          await changeStatus(library,p,change);
+          Object.assign(catalog.papers.find(item=>item.id===p.id),change);
+          await save('catalog',catalog);
+          say('已更新 Mac 论文库');
+        }
+        refresh?.();
+      } catch (error) {
+        say(error.message);
+        if (!p.local && error.message.includes('已变更')) {
+          void paperSnapshot(library,p.id).then(mergePaper).catch(()=>{});
+        }
+      } finally { controls.forEach(b=>b.disabled=false); }
+    })();
+    await saving;
+    saving=null;
+  }
+  function back() {
+    const dialog=shell.querySelector('dialog[open]');
+    if (dialog) dialog.close();
+    else if (shell.classList.contains('drawer')) shell.classList.remove('drawer');
+    else select();
+  }
+  window.goBack=back;
+  const escape=e=>{ if (e.key==='Escape' && !shell.querySelector('dialog[open]')) back(); };
+  document.addEventListener('keydown',escape);
+  dispose = () => {
+    cancelTap(); covers?.close(); closeDetail?.(); refresh=showTasks=null;
+    document.removeEventListener('keydown',escape);
+  };
   picker.type = 'file'; picker.accept = 'application/pdf'; picker.hidden = true;
   picker.onchange = async () => {
     if (!picker.files.length) return;
     try {
-      await importPdf(picker.files[0]);
-      if (ticket === screen) { current = 'device'; search = ''; tiles.scrollTop = 0; await home(); }
+      const paper=await importPdf(picker.files[0]);
+      if (ticket !== screen) return;
+      current='all'; search=''; selected=undefined; tiles.scrollTop=0;
+      await home();
+      if (!localOnly && catalog.libraryId) await transfer(paper);
+      else say('PDF 已存到本机，可在论文详情中交给 Mac 处理');
     } catch (e) { say(e.message); }
     picker.value = '';
   };
@@ -82,14 +191,11 @@ async function home() {
     if (view === next) return;
     view = next; localStorage.setItem('view',view); paint();
   }
-  function paint() {
-    const matches = index.search(current === 'device' ? 'all' : current, search);
-    const found = current === 'device' ? matches.filter(p => localIds.has(p.id)) : matches;
+  function paint(keepPosition=false) {
+    const top=keepPosition ? tiles.scrollTop : 0;
+    const found = index.search(current,search);
     const cards = view === 'grid';
     sortPapers(found,sortKey,direction);
-    field.value = sortKey;
-    reverse.textContent = direction === 'asc' ? '↑' : '↓';
-    reverse.setAttribute('aria-label',direction === 'asc' ? '当前升序，切换为降序' : '当前降序，切换为升序');
     list.setAttribute('aria-pressed',String(!cards)); grid.setAttribute('aria-pressed',String(cards));
     covers?.close(); covers = cards ? observeCovers(tiles) : null;
     tiles.className = 'tiles '+view;
@@ -102,11 +208,10 @@ async function home() {
     } else if (!cards) {
       const head = el('div','columns labels');
       for (const [key,name] of sortFields) {
-        if (key === 'opened') continue;
         const column = button(name,()=>changeSort(key));
         if (key === sortKey) {
           column.className = 'sorted';
-          column.append(' '+reverse.textContent);
+          column.append(direction==='asc'?' ↑':' ↓');
         }
         head.append(column);
       }
@@ -114,10 +219,20 @@ async function home() {
     }
     for (const p of found) {
       const entry = entries.get(p.id) ?? { pdf:{hash:p.id} };
-      const tile = el('div','tile'), open = button('',()=>openPaper(p,entry),{style:cards?'card':'columns row'});
+      const tile = el('div','tile'), open = button('',()=>{
+        if (lastTap?.id===p.id) { cancelTap(); void openPaper(p,entry); return; }
+        // The sheet must not intercept a second tap on the right-hand columns.
+        cancelTap();
+        tiles.querySelector('[aria-selected=true]')?.removeAttribute('aria-selected');
+        open.setAttribute('aria-selected','true');
+        lastTap={id:p.id,timer:setTimeout(()=>select(selected===p.id?undefined:p.id),320)};
+      },{style:cards?'card':'columns row'});
+      open.dataset.paper=p.id;
+      open.onkeydown=e=>{ if (e.key==='Enter') {e.preventDefault();void openPaper(p,entry);} };
       const titles = el('div','titles');
       titles.append(el('strong','',p.title),el('span','',p.translatedTitle));
-      const state = p.local ? '仅本机' : readingLabels.get(p.readingStatus) || '已同步';
+      if (p.favorite) titles.classList.add('starred');
+      const state = readingLabels.get(p.readingStatus) || (p.local ? '仅本机' : '已同步');
       if (cards) {
         const source = p.local ? '本机 PDF' : p.venue || p.folders?.[0]?.split('/').at(-1) || '—';
         const frame = el('div','cover');
@@ -125,29 +240,27 @@ async function home() {
         covers.add(frame,p,entry);
         open.append(frame,titles,el('small','',p.author || source),el('small','state',state));
       } else {
-        open.append(titles,el('span','',p.author || '—'),el('span','',p.createdAt?.slice(0,10) || '—'),el('span','state',state));
+        open.append(titles,el('span','',p.author || '—'),el('span','',p.createdAt?.slice(0,10) || '—'),
+          el('span','',p.lastOpenedAt?.slice(0,10) || '—'),el('span','state',state));
       }
       tile.append(open);
-      if (p.local) tile.append(button('交给 Mac 解析翻译',()=>transfer(p),{style:'send-mac'}));
       fragment.append(tile);
     }
-    tiles.replaceChildren(fragment); tiles.scrollTop = 0;
+    tiles.replaceChildren(fragment); tiles.scrollTop=top;
+    select(selected);
   }
   function tab(key,name,graphic,parent=nav) {
     const b = button('',()=>{
-      current = key; heading.textContent = name;
+      selected=undefined; current = key; heading.textContent = name;
       nav.querySelector('.selected')?.classList.remove('selected'); b.classList.add('selected');
       if (compact.matches) shell.classList.remove('drawer');
       paint();
     });
     b.innerHTML = icon(graphic);
-    b.append(el('span','',name),el('em','',key==='device'?localIds.size:index.count(key)));
+    b.append(el('span','',name),el('em','',index.count(key)));
     if (current === key) { b.classList.add('selected'); heading.textContent = name; }
     parent.append(b); return b;
   }
-  tab('all','全部论文','book'); tab('device','本机导入','folder'); tab('starred','星标','star');
-  for (const [k,v] of readingLabels) tab(k,v,k==='reading'?'book':k);
-  if (index.folders.length) nav.append(el('small','','分类'));
   function folders(items,parent) {
     for (const item of items) {
       const row = el('div','branch'); parent.append(row);
@@ -166,11 +279,56 @@ async function home() {
       } else tab(item.key,item.title,'folder',row);
     }
   }
-  folders(index.folders,nav);
-  if (!heading.textContent) {current='all'; heading.textContent='全部论文';nav.firstChild.classList.add('selected');}
+  refresh=()=>{
+    const top=nav.scrollTop;
+    entries=new Map(catalog.entries.map(e=>[e.id,e]));
+    const hashes=new Set(catalog.entries.map(e=>e.pdf.hash));
+    papers=[...local.filter(p=>!hashes.has(p.id)),...catalog.papers];
+    index=createLibraryIndex({...catalog,papers});
+    nav.replaceChildren(); heading.textContent='';
+    tab('all','全部论文','book'); tab('starred','星标','star');
+    for (const [k,v] of readingLabels) tab(k,v,k==='reading'?'book':k);
+    const pinned=papers.filter(p=>pins.has(p.id));
+    if (pinned.length) nav.append(el('small','','置顶'));
+    for (const paper of pinned) {
+      const pin=button('',()=>{shell.classList.remove('drawer');void openPaper(paper,entries.get(paper.id)??{pdf:{hash:paper.id}});});
+      pin.innerHTML=icon('book'); pin.append(el('span','',paper.title)); nav.append(pin);
+    }
+    if (index.folders.length) nav.append(el('small','','分类'));
+    folders(index.folders,nav);
+    if (!heading.textContent) {current='all'; heading.textContent='全部论文';nav.firstChild.classList.add('selected');}
+    nav.scrollTop=top;
+    paint(true);
+  };
+  showTasks=()=>{
+    const list=document.createDocumentFragment();
+    const info=detail.querySelector('.detail-progress');
+    info?.replaceChildren();
+    if (info && !tracking.tasks.has(selected) && entries.has(selected)) {
+      const paper=papers.find(p=>p.id===selected);
+      info.append(button('查看处理进度并接收译文',()=>tracking.add(paper.id,paper.title)));
+    }
+    for (const task of tracking.tasks.values()) {
+      const row=el('div','import-task'), text=el('div');
+      const p=papers.find(p=>p.id===task.id);
+      const name=button(p?.title || task.title,()=>openPaper(p,entries.get(p.id)));
+      name.disabled=!p;
+      const meter=el('progress');
+      if (task.fraction!=null) meter.value=task.fraction;
+      if (task.error) row.classList.add('issue');
+      text.append(name,el('span','',task.text)); row.append(text,meter);
+      if (task.error) row.append(button('重新连接',()=>tracking.retry(task),{graphic:'refresh',style:'icon-button'}));
+      row.append(button('停止跟踪，不停止 Mac 处理',()=>tracking.remove(task),{graphic:'close',style:'icon-button'}));
+      list.append(row);
+      if (selected===task.id) info?.append(el('span','',task.text));
+    }
+    tasks.replaceChildren(list);
+  };
   query.type='search'; query.placeholder='搜索标题、作者和标签'; query.value=search;
   query.oninput=()=>{search=query.value; paint();};
   function addPaper() {
+    if (pending || saving) return;
+    if (lastTap) select();
     const dialog=el('dialog','import-paper'), form=el('form');
     const input=el('input'), category=el('select'), ref=el('label','','论文标识或链接'), folder=el('label','','导入分类');
     input.placeholder='arXiv 编号、DOI、链接或完整标题';
@@ -187,24 +345,34 @@ async function home() {
     const buttons=el('footer'), confirm=el('button','primary','交给 Mac 导入');
     confirm.type='submit';
     buttons.append(button('取消',()=>dialog.close()),confirm);
-    form.append(el('h2','','导入论文'),button('选择本机 PDF',()=>{dialog.close();picker.click();},{style:'local'}),
-      ref,folder,el('small','','支持论文网页和 PDF 链接。在 Mac 确认后下载到论文库并翻译，处理完成后再次同步即可阅读译文。'),buttons);
+    const offline=el('input'), keep=el('label','keep-local','仅在本机阅读，不发送给 Mac');
+    offline.type='checkbox'; keep.prepend(offline); keep.hidden=!catalog.libraryId;
+    const choose=button('选择本机 PDF',()=>{
+      localOnly=offline.checked; dialog.close(); picker.click();
+    },{style:'local'});
+    form.append(el('h2','','导入论文'),choose,keep,ref,folder,
+      el('small','',catalog.libraryId?'选择 PDF 或输入论文信息。在 Mac 确认后，平板将显示进度并自动接收原文和译文。':'尚未配对，可先在本机阅读 PDF。远程导入请连接 Mac 并配对书库。'),buttons);
+    confirm.disabled=!catalog.libraryId;
     form.onsubmit=event=>{
       event.preventDefault();
       if (!input.value.trim()) {input.focus();return;}
       dialog.close();
       void transfer({ref:input.value.trim(),folder:category.value});
     };
-    dialog.onclose=()=>dialog.remove();
-    dialog.append(form); shell.append(dialog); dialog.showModal();
+    dialog.onclose=()=>{dialog.remove();title();};
+    dialog.append(form); shell.append(dialog); dialog.showModal(); title();
   }
   const bar=el('header','actions');
-  bar.append(menu,heading,query,ordering,choices,picker,button('导入论文',addPaper,{style:'primary'}));
-  body.append(bar,tiles);shell.append(shade,nav,body);app.append(shell);paint();tiles.scrollTop=lastTop;nav.scrollTop=navTop;
+  bar.append(menu,heading,query,choices,picker,button('导入论文',addPaper,{style:'primary'}));
+  body.append(bar,tasks,tiles,detail);shell.append(shade,nav,body);app.append(shell);
+  shell.addEventListener('click',event=>{
+    if ((selected || lastTap) && !event.target.closest('.paper-detail,.tile,button,dialog,.import-tasks')) select();
+  });
+  refresh();showTasks();tiles.scrollTop=lastTop;nav.scrollTop=navTop;
 }
 
 async function transfer(paper) {
-  if (pending || document.title==='阅读') return;
+  if (pending || saving || document.title==='阅读' || app.querySelector('dialog[open]')) return;
   pending = true;
   const panel = el('section','sync'), label = el('div'), meter = el('progress'), clock = el('small');
   panel.setAttribute('role','status'); panel.append(label,clock,meter); document.body.append(panel);
@@ -215,21 +383,25 @@ async function transfer(paper) {
     if (fraction == null) meter.removeAttribute('value'); else meter.value = fraction;
   }
   document.title = 'NeoRead · 同步';
-  let sent, imported;
   try {
-    if (paper?.ref) {
-      progress('请在 Mac 上确认下载、入库并翻译');
-      imported = await importReference(catalog.libraryId,paper.ref,paper.folder);
-      sent = imported.status || 'received';
-      current='all'; search=''; app.querySelector('.tiles').scrollTop=0;
-    } else if (paper) sent = await submit(paper,catalog.libraryId,progress);
-    const result = await sync(progress);
-    catalog = result.catalog;
-    if (imported) {
-      const entry = catalog.entries.find(e=>e.id===imported.id);
-      if (!entry) throw new Error('新论文不在当前书库，请重新同步');
-      await asset(`/papers/${entry.id}/pdf`,entry.pdf,fraction=>progress('下载新论文到平板',fraction));
+    if (paper) {
+      progress('请在 Mac 上确认导入并翻译');
+      const imported=paper.ref ? await importReference(catalog.libraryId,paper.ref,paper.folder)
+        : await submit(paper,catalog.libraryId,progress);
+      selected=undefined; current='all'; search=''; app.querySelector('.tiles').scrollTop=0;
+      tracking.add(imported.id,paper.title || paper.ref);
+      await home();
+      return;
     }
+    let release;
+    syncing=new Promise(resolve=>{release=resolve;});
+    let result;
+    try {
+      result=await sync(progress);
+      if (catalog.libraryId!==result.catalog.libraryId) selected=undefined;
+      catalog=result.catalog;
+      tracking.switchLibrary(catalog.libraryId);
+    } finally { syncing=null;release(); }
     const keys = await cachedKeys();
     const updates = catalog.entries.filter(e=>keys.has(e.pdf.hash) && !keys.has(e.reading.hash));
     let failed = 0;
@@ -239,17 +411,17 @@ async function transfer(paper) {
       try { await asset(`/papers/${e.id}/reading`,e.reading,report); } catch { failed++; }
     }
     if (document.title !== '阅读') await home();
-    const message = sent ? (['failed','paused','waiting'].includes(sent) ? '已入库，请在 Mac 检查任务状态' : 'Mac 已接收，翻译完成后请再次同步') : `已同步 ${catalog.papers.length} 篇目录 · 更新 ${updates.length-failed} 篇本机译文`;
+    const message = `已同步 ${catalog.papers.length} 篇目录 · 更新 ${updates.length-failed} 篇本机译文`;
     say(message + result.positions + (failed ? ` · ${failed} 篇未更新，请重新同步` : ''));
-  } catch (e) { say((sent?'Mac 已接收，但同步失败：':'')+e.message); }
+  } catch (e) { say(e.message); }
   finally {
     clearInterval(tick); panel.remove(); pending=false;
-    if (document.title==='NeoRead · 同步') document.title='NeoRead';
+    document.title=selected?'NeoRead · 详情':'NeoRead';
   }
 }
-window.goBack = () => {
-  const dialog=app.querySelector('dialog[open]');
-  if (dialog) dialog.close(); else if (!pending) void home();
-};
 window.syncLibrary = () => void transfer();
-load('catalog').then(value=>{catalog=value ?? {papers:[]};return home();}).catch(()=>say('无法打开本机书库，请检查存储空间',true));
+load('catalog').then(async value=>{
+  catalog=value ?? {papers:[],entries:[]};
+  await home();
+  tracking.switchLibrary(catalog.libraryId);
+}).catch(()=>say('无法打开本机书库，请检查存储空间',true));

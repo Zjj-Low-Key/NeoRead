@@ -80,12 +80,13 @@ async function approveImport(title, bytes, signal, folder) {
   return stdout.trim() === '导入并翻译';
 }
 
-async function approvePositions(name, signal) {
+async function approveReading(name, signal, status = false) {
   const script = `on run argv
-    set choice to display dialog (item 1 of argv) with title "NeoRead · 阅读进度" buttons {"取消", "允许同步"} default button 1 giving up after 75
+    set choice to display dialog (item 1 of argv) with title "NeoRead · 论文库" buttons {"取消", "允许同步"} default button 1 giving up after 75
     return button returned of choice
   end run`;
-  const message = `允许已配对设备「${name}」向当前论文库同步阅读页码？\n仅在你刚刚从平板发起同步时允许。移除配对可撤销权限。`;
+  const action = status ? '修改当前论文库的星标和未读、在读、已读状态' : '向当前论文库同步阅读页码';
+  const message = `允许已配对设备「${name}」${action}？\n仅在你刚刚从平板发起此操作时允许。移除配对可撤销权限。`;
   const { stdout } = await run('/usr/bin/osascript', ['-e', script, message], { signal, timeout:80000 });
   return stdout.trim() === '允许同步';
 }
@@ -135,7 +136,8 @@ async function start() {
   const updates = updateService();
   const bridge = createBridge({ fingerprint, embeddedHost: () => host, state: loadState(join(dir, 'devices.json')), neo, updates, studies,
     approveImport: owned ? approveImport : undefined,
-    approvePositions: owned ? approvePositions : undefined,
+    approvePositions: owned ? approveReading : undefined,
+    approveStatus: owned ? (name, signal) => approveReading(name, signal, true) : undefined,
     onDevicesChanged: () => { if (!bridge.pairAvailable()) clearQR(); devices(); lan?.refresh(); } });
   if (owned) {
     lan = localNetwork({ key, cert }, fingerprint, bridge);

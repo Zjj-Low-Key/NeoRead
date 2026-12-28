@@ -16,6 +16,7 @@ struct Index {
   @State private state: string = 'stopped';
   @State private busy: boolean = false;
   @State private library: boolean = true;
+  @State private detailsVisible: boolean = false;
   @State private syncing: boolean = false;
   @State private paired: boolean = false;
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -65,7 +66,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.showCode) { this.showCode = false; return true; }
-    if (this.library) return false;
+    if (this.library && !this.detailsVisible) return false;
     this.browser.runJavaScript('window.goBack()');
     return true;
   }
@@ -225,7 +226,8 @@ struct Index {
         .onOverrideUrlLoading(request => request.getRequestUrl() !== origin + 'index.html')
         .onTitleReceive(event => {
           this.syncing = event.title === 'NeoRead · 同步';
-          this.library = this.syncing || event.title === 'NeoRead';
+          this.detailsVisible = event.title === 'NeoRead · 详情';
+          this.library = this.syncing || this.detailsVisible || event.title === 'NeoRead';
         })
         .onShowFileSelector(event => { this.pick(event.result); return true; })
     }.height('100%').width('100%').backgroundColor($r('sys.color.ohos_id_color_background'))

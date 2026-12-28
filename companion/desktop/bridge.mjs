@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { bytes, Failure, documentId, blockId, readPaperResults, limit } from './neoread.mjs';
+import { bytes, Failure, documentId, blockId, paperSummary, readPaperResults, limit } from './neoread.mjs';
 import { paperProcessing } from './processing.mjs';
 import { tabletImports } from './tablet-import.mjs';
 import { isQuickHost } from './quick-tunnel.mjs';
@@ -22,6 +22,7 @@ const offlineAssets = {
   images: ['image/png', 16 * 1024 * 1024],
 };
 const offlineAssetRoute = /^\/v1\/offline\/papers\/[a-f0-9]{32}\/(?:(pdf|reading)|(images)\/p[1-9]\d{0,6}-b[1-9]\d{0,6})\/[a-f0-9]{64}$/;
+const tabletRead = /^\/v1\/offline\/(jobs|snapshot)\/([a-f0-9]{32})\/([a-f0-9]{32})(?:\/([a-f0-9]{64}))?$/;
 const offlineChanged = () => new Failure(409, '电脑书库在同步期间有变动，请重新获取书库后再同步');
 const invalidOffline = () => new Failure(502, '电脑端返回的离线数据无效，请检查 NeoRead 版本');
 
@@ -30,6 +31,17 @@ function assetInfo(asset, kind) {
       !Number.isSafeInteger(asset.bytes) || asset.bytes < 1 || asset.bytes > offlineAssets[kind][1]) throw invalidOffline();
   return { hash: asset.hash, bytes: asset.bytes };
 }
+function publicEntry(entry) {
+  if (typeof entry?.id !== 'string' || !documentId.test(entry.id) || !Array.isArray(entry.images)) throw invalidOffline();
+  const seen = new Set();
+  const images = entry.images.map(image => {
+    if (typeof image?.id !== 'string' || !blockId.test(image.id) || seen.has(image.id)) throw invalidOffline();
+    seen.add(image.id);
+    return { id:image.id, ...assetInfo(image, 'images') };
+  });
+  return { id:entry.id, pdf:assetInfo(entry.pdf, 'pdf'), reading:assetInfo(entry.reading, 'reading'), images };
+}
+
 async function offlineManifest(neo, signal) {
   // Do not re-discover a different library between metadata and the Go snapshot.
   const local = await neo.scoped();
@@ -42,15 +54,9 @@ async function offlineManifest(neo, signal) {
   const papers = await local.papers(signal, offlineManifestLimit);
   const membership = new Set(papers.map(paper => paper.id));
   const entries = manifest.entries.map(entry => {
-    if (typeof entry?.id !== 'string' || !documentId.test(entry.id) || !Array.isArray(entry.images)) throw invalidOffline();
-    if (!membership.delete(entry.id)) throw offlineChanged();
-    const seen = new Set();
-    const images = entry.images.map(image => {
-      if (typeof image?.id !== 'string' || !blockId.test(image.id) || seen.has(image.id)) throw invalidOffline();
-      seen.add(image.id);
-      return { id: image.id, ...assetInfo(image, 'images') };
-    });
-    return { id: entry.id, pdf: assetInfo(entry.pdf, 'pdf'), reading: assetInfo(entry.reading, 'reading'), images };
+    const checked = publicEntry(entry);
+    if (!membership.delete(checked.id)) throw offlineChanged();
+    return checked;
   });
   if (membership.size || papers.length !== entries.length) throw offlineChanged();
   const prefs = preferences?.papers;
@@ -186,7 +192,7 @@ async function* eventBytes(stream) {
   }
 }
 
-export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, approvePositions, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
+export function createBridge({ host, port, fingerprint, state, neo, updates, studies, approveImport, approvePositions, approveStatus, clock = Date.now, embeddedHost, onDevicesChanged = () => {} }) {
   let pending;
   const processing = paperProcessing(neo);
   const imports = approveImport && embeddedHost && tabletImports(neo, processing, approveImport);
@@ -213,7 +219,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
   const allowedHost = `${host}:${port}`;
   function handleLocal(req, res, authority) {
     const read = req.method === 'GET' && (req.url === '/v1/connection' || req.url === '/v1/offline/manifest' ||
-      offlineAssetRoute.test(req.url) || /^\/v1\/papers\/[a-f0-9]{32}\/cover$/.test(req.url));
+      offlineAssetRoute.test(req.url) || tabletRead.test(req.url) || /^\/v1\/papers\/[a-f0-9]{32}\/cover$/.test(req.url));
     const upload = imports && req.method === 'POST' && req.url.startsWith('/v1/tablet/');
     if (!embeddedHost || !authority || (!read && !upload)) return send(res, 403, { error: '不接受该连接' });
     return handle(req, res, authority);
@@ -277,7 +283,7 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
       } else if (imports && req.method === 'POST' && req.url.startsWith('/v1/tablet/')) {
         if (state.data.devices[key].offline !== true) throw new Failure(403, '请使用离线配对码');
         res.setTimeout(120000);
-        if (req.url === '/v1/tablet/reference' || req.url === '/v1/tablet/positions') {
+        if (['/v1/tablet/reference','/v1/tablet/positions','/v1/tablet/status'].includes(req.url)) {
           const device = state.data.devices[key];
           const job = `tablet:${key}`;
           if (sending.has(job)) throw new Failure(429, '正在处理平板请求');
@@ -291,6 +297,22 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
                 (await local.json(`${offlineRoot}/identity`, signal)).libraryId !== libraryId) throw offlineChanged();
             if (reference) {
               result = await imports.reference(local, body, signal);
+            } else if (req.url.endsWith('/status')) {
+              const { id, favorite, readingStatus, expected } = body;
+              const statuses = ['unread','reading','done'];
+              const star = typeof favorite === 'boolean' && readingStatus === undefined && expected === undefined;
+              const mark = favorite === undefined && statuses.includes(readingStatus) && statuses.includes(expected);
+              if (!approveStatus || typeof id !== 'string' || !documentId.test(id) || (!star && !mark)) {
+                throw new Failure(400, '论文状态无效');
+              }
+              if (device.statusLibrary !== libraryId) {
+                if (!await approveStatus(device.name, signal)) throw new Failure(403, '未授权同步论文状态');
+                signal.throwIfAborted();
+                device.statusLibrary = libraryId;
+                try { state.save(); } catch (error) { delete device.statusLibrary; throw error; }
+              }
+              result = await local.json(`${offlineRoot}/status`, signal,
+                star ? {libraryId,id,favorite} : {libraryId,id,readingStatus,expected});
             } else {
               if (!approvePositions || !Array.isArray(items) || !items.length || items.length > 128 ||
                   items.some(p => typeof p?.id !== 'string' || !documentId.test(p.id) || typeof p.hash !== 'string' ||
@@ -311,12 +333,33 @@ export function createBridge({ host, port, fingerprint, state, neo, updates, stu
         } else result = await imports.receive(req, key, signal);
       } else if (req.url.startsWith('/v1/offline/')) {
         const asset = offlineAssetRoute.exec(req.url);
+        const tablet = tabletRead.exec(req.url);
         const manifest = req.url === '/v1/offline/manifest';
         const identity = req.url === '/v1/offline/identity';
         const study = studies && /^\/v1\/offline\/study\/([a-f0-9]{64})$/.exec(req.url);
-        if (req.method !== 'GET' || !embeddedHost || (!manifest && !identity && !asset && !study)) throw new Failure(404, '不支持此操作');
+        if (req.method !== 'GET' || !embeddedHost || (!manifest && !identity && !asset && !study && !tablet)) throw new Failure(404, '不支持此操作');
         if (state.data.devices[key].offline !== true) throw new Failure(403, '此设备尚未获得离线书库权限，请在电脑上生成离线配对码后重新配对');
         res.setTimeout(15 * 60_000);
+        if (tablet) {
+          const [,kind,library,id,cursor] = tablet;
+          const local = await neo.scoped();
+          if (kind === 'jobs') {
+            const member = async () => {
+              if ((await local.json(`${offlineRoot}/member/${id}`, signal)).libraryId !== library) throw offlineChanged();
+            };
+            await member();
+            const job = await processing.nextJob(id, cursor, signal);
+            await member();
+            if (!signal.aborted) send(res, 200, job);
+          } else {
+            if (cursor) throw new Failure(400, '无效的单篇请求');
+            const { libraryId, document:d, entry } = await local.json(`${offlineRoot}/snapshot/${id}`, signal);
+            if (libraryId !== library || d?.id !== id || entry?.id !== id || d.library !== 'papers' || d.type !== 'pdf' || d.deletedAt) throw offlineChanged();
+            const paper = { ...paperSummary(d), abstract:d.metadata?.abstract };
+            if (!signal.aborted) send(res, 200, { libraryId, paper, entry:publicEntry(entry) });
+          }
+          return;
+        }
         try {
           if (manifest) {
             const value = await offlineManifest(neo, signal);

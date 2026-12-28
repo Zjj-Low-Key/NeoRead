@@ -1,5 +1,5 @@
 export const sortFields = new Map([
-  ['opened','最近打开'], ['title','标题'], ['author','作者'], ['createdAt','添加时间'], ['status','状态'],
+  ['title','标题'], ['author','作者'], ['createdAt','添加时间'], ['opened','最近打开'], ['status','状态'],
 ]);
 const text = new Intl.Collator('zh-CN', { numeric:true, sensitivity:'base' });
 const status = new Map([['unread',0], ['reading',1], ['done',2]]);

@@ -8,6 +8,16 @@ import { bytes, Failure } from './neoread.mjs';
 // One bounded, sequential transfer per device; the Mac approves each new file.
 export function tabletImports(neo, processing, approve) {
   const sessions = new Map();
+  async function accepted(id) {
+    try {
+      const job = await processing.begin(id, false);
+      return { id, status:job.status };
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      // The paper is already committed. Never ask the device to upload it again.
+      return { id, status:'failed' };
+    }
+  }
   async function discard(key) {
     const session = sessions.get(key);
     if (!session) return;
@@ -61,8 +71,7 @@ export function tabletImports(neo, processing, approve) {
         const result = await job.local.importPaper(file, job.title, total, signal);
         if (result.id !== id || result.library !== 'papers') throw new Failure(409, '导入结果与文件不匹配');
       }
-      const status = await processing.begin(id, false);
-      return { received:total, id, status:status.status };
+      return { received:total, ...await accepted(id) };
     } finally {
       job.busy = false;
       if (!job.timer) await discard(key);
@@ -88,13 +97,7 @@ export function tabletImports(neo, processing, approve) {
     if (doc.library !== 'papers' || doc.type !== 'pdf' || doc.deletedAt || !/^[a-f0-9]{32}$/.test(doc.id)) {
       throw new Failure(409, '请检查 Mac 上的重复文件');
     }
-    try {
-      const job = await processing.begin(doc.id, false);
-      return { id:doc.id, status:job.status };
-    } catch (error) {
-      if (!(error instanceof Failure)) throw error;
-      return { id:doc.id, status:'failed' };
-    }
+    return accepted(doc.id);
   }
   return { receive, discard, reference };
 }

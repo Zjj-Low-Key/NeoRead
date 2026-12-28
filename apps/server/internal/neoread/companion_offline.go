@@ -102,6 +102,9 @@ func (s *Server) registerCompanionOffline(mux *http.ServeMux) {
 		respond(w, http.StatusOK, map[string]string{"libraryId": id})
 	})
 	mux.HandleFunc("GET "+offlineRoute+"manifest", s.offlineManifest)
+	mux.HandleFunc("GET "+offlineRoute+"member/{id}", s.offlinePaper)
+	mux.HandleFunc("GET "+offlineRoute+"snapshot/{id}", s.offlinePaper)
+	mux.HandleFunc("POST "+offlineRoute+"status", s.offlineStatus)
 	mux.HandleFunc("POST "+offlineRoute+"positions", s.offlinePositions)
 	mux.HandleFunc("GET "+offlineRoute+"papers/{id}/{kind}/{hash}", s.offlineDownload)
 	mux.HandleFunc("GET "+offlineRoute+"papers/{id}/images/{block}/{hash}", s.offlineDownload)
@@ -152,6 +155,80 @@ func offlineFailure(w http.ResponseWriter, err error) {
 		fail(w, 500, "无法准备离线副本。请检查 Mac 书库文件、大小和剩余空间。")
 	}
 }
+// Job notifications only need a membership check. Only materialize the
+// changed paper's assets when the tablet actually requests its snapshot.
+func (s *Server) offlinePaper(w http.ResponseWriter, r *http.Request) {
+	ctx, id := r.Context(), r.PathValue("id")
+	if !offlineID.MatchString(id) {
+		offlineFailure(w, sql.ErrNoRows)
+		return
+	}
+	library, err := s.Store.originalLibraryID()
+	if err != nil {
+		offlineFailure(w, err)
+		return
+	}
+	if err := s.Store.offlineMember(ctx, id); err != nil {
+		offlineFailure(w, err)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, offlineRoute+"member/") {
+		respond(w, 200, map[string]string{"libraryId": library})
+		return
+	}
+	entry, err := s.offlineDescribe(ctx, id)
+	if err != nil {
+		offlineFailure(w, err)
+		return
+	}
+	doc, err := scanDocument(s.Store.DB.QueryRowContext(ctx, `SELECT `+documentColumns+offlineMembers+` AND id=?`, id))
+	if err != nil {
+		offlineFailure(w, err)
+		return
+	}
+	respond(w, 200, map[string]any{"libraryId": library, "entry": entry, "document": doc})
+}
+
+// Update exactly one field and only if it still has the value the user saw.
+func (s *Server) offlineStatus(w http.ResponseWriter, r *http.Request) {
+	var v struct {
+		LibraryID string `json:"libraryId"`
+		ID        string `json:"id"`
+		Favorite  *bool  `json:"favorite"`
+		Status    string `json:"readingStatus"`
+		Expected  string `json:"expected"`
+	}
+	if !decode(w, r, &v) {
+		return
+	}
+	library, err := s.Store.originalLibraryID()
+	if err != nil || library != v.LibraryID || !offlineID.MatchString(v.ID) {
+		fail(w, 409, "书库已变更")
+		return
+	}
+	const member = ` WHERE id=? AND type='pdf' AND library='papers' AND deleted_at='' AND `
+	var result sql.Result
+	switch {
+	case v.Favorite != nil && v.Status == "" && v.Expected == "":
+		result, err = s.Store.DB.ExecContext(r.Context(), `UPDATE documents SET favorite=?`+member+`favorite=?`, *v.Favorite, v.ID, !*v.Favorite)
+	case v.Favorite == nil && validReadingStatus(v.Status) && validReadingStatus(v.Expected):
+		result, err = s.Store.DB.ExecContext(r.Context(), `UPDATE documents SET reading_status=?`+member+`reading_status=?`, v.Status, v.ID, v.Expected)
+	default:
+		fail(w, 400, "请选择星标或阅读状态")
+		return
+	}
+	if err != nil {
+		offlineFailure(w, err)
+		return
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		fail(w, 409, "论文状态已变更")
+		return
+	}
+	s.connectorRevision.Add(1)
+	respond(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) offlineManifest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	libraryID, err := s.Store.originalLibraryID()

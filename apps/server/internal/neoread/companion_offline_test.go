@@ -62,8 +62,28 @@ func TestCompanionTabletResume(t *testing.T) {
 	if err != nil || got.LastOpenedAt != stamp || string(got.Progress) != `{"type":"pdf","page":2}` || got.Percentage != 2.0/3 || got.ReadingStatus != "reading" {
 		t.Fatalf("desktop resume: %+v %v", got, err)
 	}
+	status := func(fields string) int {
+		body := `{"libraryId":"` + m.LibraryID + `","id":"` + doc.ID + `",` + fields + `}`
+		return request(t, s, "POST", offlineRoute+"status", strings.NewReader(body)).Code
+	}
+	if status(`"favorite":true`) != 200 || status(`"readingStatus":"done","expected":"reading"`) != 200 ||
+		status(`"readingStatus":"unread","expected":"reading"`) != 409 || status(`"title":"bad","favorite":false`) != 400 {
+		t.Fatal("tablet status updates must be scoped and conditional")
+	}
+	var snapshot struct {
+		Entry    offlineEntry
+		Document Document
+	}
+	w = request(t, s, "GET", offlineRoute+"snapshot/"+doc.ID, nil)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &snapshot) != nil || snapshot.Entry.PDF.Hash != hash ||
+		!snapshot.Document.Favorite || snapshot.Document.ReadingStatus != "done" || snapshot.Document.LastOpenedAt != stamp {
+		t.Fatalf("single paper did not preserve progress and changes: %s", w.Body.String())
+	}
 	if _, err := s.Store.DB.Exec("UPDATE documents SET deleted_at='now' WHERE id=?", doc.ID); err != nil {
 		t.Fatal(err)
+	}
+	if status(`"favorite":false`) != 409 || request(t, s, "GET", offlineRoute+"member/"+doc.ID, nil).Code != 404 {
+		t.Fatal("trash remained accessible")
 	}
 	if _, stamp := save(m.LibraryID, hash, stamp, 1); stamp != "" {
 		t.Fatal("accepted progress for trash")

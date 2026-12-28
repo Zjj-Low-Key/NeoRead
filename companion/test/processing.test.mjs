@@ -38,6 +38,26 @@ function fixture(initial, rows, parsed = true, blocks) {
   }, wait: (name, signal) => once(bus, name, { signal }) };
 }
 
+test('tablet waits for a changed counter and verifies saved translations without starting work', {timeout:3000}, async () => {
+  const f = fixture({phase:'learning',status:'running',pagesDone:1,pagesTotal:4}, [row('complete')]);
+  const watcher = paperProcessing(f.neo);
+  const signal = AbortSignal.timeout(2500);
+  const first = await watcher.nextJob(id, undefined, signal);
+  assert.equal(first.pagesDone,1);
+  const subscribed = f.wait('subscribed',signal);
+  const next = watcher.nextJob(id,first.cursor,signal);
+  await subscribed;
+  f.set({phase:'translating',status:'running',translationsDone:1,translationsTotal:2});
+  const second = await next;
+  assert.equal(second.phase,'translating');
+  assert.equal(second.translationsDone,1);
+  f.set({...ready, translationsTotal:2});
+  assert.equal((await watcher.nextJob(id,second.cursor,signal)).status,'incomplete');
+  f.set(ready);
+  assert.equal((await watcher.nextJob(id,undefined,signal)).status,'complete');
+  assert.deepEqual(f.commands,[]);
+});
+
 test('one Mac parse and handoff, independent of the phone; finished queue distinguishes partial results', { timeout: 2500 }, async () => {
   let layout = false;
   const f = fixture({ phase: 'learning', status: 'paused' }, () => layout ? [row('pending')] : [], () => layout);

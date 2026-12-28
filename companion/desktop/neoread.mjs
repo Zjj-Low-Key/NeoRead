@@ -73,6 +73,16 @@ async function watchProcessing(changed, failed, signal, library) {
   attach();
 }
 
+export function paperSummary(d) {
+  return { id:d.id, title:d.title, author:d.author, translatedTitle:d.metadata?.translatedTitle,
+    folders:Array.isArray(d.folders) ? d.folders : [], tags:Array.isArray(d.tags) ? d.tags : [],
+    lastOpenedAt:d.lastOpenedAt, createdAt:d.createdAt, favorite:!!d.favorite,
+    venue:d.metadata?.venue, date:d.metadata?.date, doi:d.metadata?.doi, arxiv:d.metadata?.arxiv,
+    percentage:Number.isFinite(d.percentage) ? d.percentage : undefined,
+    page:d.progress?.type === 'pdf' && Number.isSafeInteger(d.progress.page) && d.progress.page > 0 ? d.progress.page : undefined,
+    readingStatus:['reading', 'unread', 'done'].includes(d.readingStatus) ? d.readingStatus : undefined };
+}
+
 export function neoRead(connect = discover, changes = watchProcessing, library) {
   async function request(path, signal, payload, range) {
     let target;
@@ -107,11 +117,7 @@ export function neoRead(connect = discover, changes = watchProcessing, library) 
   async function readPapers(signal, maximum) {
     const items = await json('/api/documents', signal, undefined, maximum);
     return items.filter(d => d.library === 'papers' && d.type === 'pdf' && !d.deletedAt && documentId.test(d.id))
-      .map(d => ({ id: d.id, title: d.title, author: d.author, translatedTitle: d.metadata?.translatedTitle,
-        folders: Array.isArray(d.folders) ? d.folders : [], tags: Array.isArray(d.tags) ? d.tags : [], lastOpenedAt: d.lastOpenedAt,
-        createdAt: d.createdAt, favorite: !!d.favorite,
-        page: d.progress?.type === 'pdf' && Number.isSafeInteger(d.progress.page) && d.progress.page > 0 ? d.progress.page : undefined,
-        readingStatus: ['reading', 'unread', 'done'].includes(d.readingStatus) ? d.readingStatus : undefined }));
+      .map(paperSummary);
   }
   function papers(signal, maximum) {
     if (signal) return readPapers(signal, maximum);
@@ -122,7 +128,7 @@ export function neoRead(connect = discover, changes = watchProcessing, library) 
     let target;
     try { target = await connect(); }
     catch { throw new Failure(503, '电脑上的 NeoRead 未运行，或无法读取书库连接'); }
-    return neoRead(() => target, changes);
+    return neoRead(() => target, changes, library);
   }
   async function importPaper(file, title, size, signal) {
     const target = await connect();

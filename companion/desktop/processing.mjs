@@ -1,4 +1,5 @@
 import { EventEmitter, once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Failure, readPaperResults } from './neoread.mjs';
 import { confirmTranslation, translationCoverage } from '../reader/translation-state.mjs';
@@ -153,6 +154,32 @@ export function paperProcessing(neo) {
     return { ...publicJob(job), continuing: !!afterLayout && plans.has(id) && job.status === 'paused' && job.manualTranslation === true };
   }
 
+  // ArkWeb buffers responses, so wait on the same SQLite notifications as
+  // the phone's SSE stream and return one changed state or a bounded heartbeat.
+  async function nextJob(id, cursor, signal) {
+    const base = `/api/documents/${id}`;
+    const describe = async observed => {
+      const job = await verifyComplete(base, observed, signal);
+      const continuing = job.status === 'paused' && job.manualTranslation === true && plans.has(id);
+      const state = { ...publicJob(job), continuing };
+      const next = createHash('sha256').update(JSON.stringify(state)).digest('hex');
+      return { ...state, cursor:next };
+    };
+    if (!cursor) return describe(await readJob(neo, base, signal));
+    const deadline = AbortSignal.timeout(24000);
+    let last;
+    try {
+      for await (const job of jobChanges(neo, base, AbortSignal.any([signal, deadline]), finished, id)) {
+        last = await describe(job);
+        if (last.cursor !== cursor) return last;
+      }
+    } catch (error) {
+      if (!deadline.aborted || signal.aborted || !last) throw error;
+    }
+    signal.throwIfAborted();
+    return last ?? describe(await readJob(neo, base, signal));
+  }
+
   async function events(id, res, signal) {
     const base = `/api/documents/${id}`;
     let last;
@@ -177,5 +204,5 @@ export function paperProcessing(neo) {
       res.end();
     }
   }
-  return { begin, events };
+  return { begin, events, nextJob };
 }

@@ -26,6 +26,8 @@ interface PairResult { token: string }
 const port = 18429;
 const loginAddress = /^https:\/\/login\.tailscale\.com\//;
 const asset = /^\/papers\/[a-f0-9]{32}\/(pdf|reading|images\/p[1-9]\d{0,6}-b[1-9]\d{0,6})\/[a-f0-9]{64}$/;
+const paperUpdate = /^\/(jobs|snapshot)\/[a-f0-9]{32}\/[a-f0-9]{32}(\/[a-f0-9]{64})?$/;
+const jsonUpload: string[] = ['/reference', '/positions', '/status'];
 
 // Keep the tailnet state, invitation and access token out of the web runtime.
 export class Companion {
@@ -254,7 +256,7 @@ export class Companion {
   async read(path: string, start: number, end: number): Promise<ArrayBuffer> {
     if (!this.paired()) throw new Error('请先扫描 Mac 配对码');
     const cover = /^\/papers\/[a-f0-9]{32}\/cover$/.test(path);
-    if (!asset.test(path) && path !== '/manifest' && !cover) throw new Error('未知资源');
+    if (!asset.test(path) && path !== '/manifest' && !cover && !paperUpdate.test(path)) throw new Error('未知资源');
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end - start >= 2097152) {
       throw new Error('请求范围无效');
     }
@@ -266,7 +268,7 @@ export class Companion {
 
   async upload(path: string, title: string, data: string): Promise<string> {
     if (!this.paired()) return '请先扫描 Mac 配对码';
-    const json = path === '/reference' || path === '/positions';
+    const json = jsonUpload.includes(path);
     if ((!json && !/^\/[a-f0-9]{32}\/[a-f0-9]{64}\/\d{1,9}\/\d{1,9}$/.test(path)) || title.length > 1024 ||
       !/^[\x21-\x7e]*$/.test(title) || data.length > 1400000) return '无法发送文件';
     try {
@@ -333,7 +335,11 @@ export class Companion {
       if (this.hidden) this.background();
     }
     if (response.statusCode === 401) throw new Error('配对已失效，请重新扫码');
-    if (chunk && (path === '/v1/tablet/reference' || path === '/v1/tablet/positions')) {
+    if (path === '/v1/tablet/status' || path.startsWith('/v1/offline/jobs/') || path.startsWith('/v1/offline/snapshot/')) {
+      if (response.statusCode === 404) throw new Error('请检查论文是否仍在 Mac 书库，并更新 Mac 至 0.15.8 或更高版本');
+      if (response.statusCode === 409) throw new Error('Mac 书库或论文状态已变更');
+    }
+    if (chunk && jsonUpload.includes(path.substring('/v1/tablet'.length))) {
       if (response.statusCode === 403) throw new Error('Mac 未授权，请在电脑上确认请求');
       if (response.statusCode === 404) throw new Error('请更新 Mac NeoRead 至 0.15.7 或更高版本');
       if (response.statusCode === 409) throw new Error('书库已变更，请重新同步');
@@ -362,7 +368,7 @@ export class Companion {
     if (chunk) {
       request.method = 'POST';
       request.content = chunk;
-      if (path === '/v1/tablet/reference' || path === '/v1/tablet/positions') {
+      if (jsonUpload.includes(path.substring('/v1/tablet'.length))) {
         headers['Content-Type'] = 'application/json';
       } else {
         headers['Content-Type'] = 'application/pdf';

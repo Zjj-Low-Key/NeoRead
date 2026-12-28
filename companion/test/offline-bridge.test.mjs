@@ -47,7 +47,7 @@ async function full(res) {
     ...(res.headers['content-type']?.startsWith('application/json') && { json: JSON.parse(body) }) };
 }
 
-async function fixture(t, local, embedded = true, studies, approveImport, approvePositions) {
+async function fixture(t, local, embedded = true, studies, approveImport, approvePositions, approveStatus) {
   const dir = await mkdtemp(join(tmpdir(), 'neoread-offline-bridge-'));
   t.after(() => rm(dir, { recursive: true }));
   const upstream = await listen(t, (req, res) => {
@@ -56,7 +56,7 @@ async function fixture(t, local, embedded = true, studies, approveImport, approv
   });
   let now = 1_700_000_000_000, discoveryCount = 0;
   const start = () => createBridge({ host, port, fingerprint: 'f'.repeat(64), state: loadState(join(dir, 'devices.json')),
-    studies, approveImport, approvePositions,
+    studies, approveImport, approvePositions, approveStatus,
     neo: neoRead(() => { discoveryCount++; return { port: upstream, token }; }), clock: () => now,
     ...(embedded && { embeddedHost: () => host }) });
   let bridge = start();
@@ -68,6 +68,43 @@ async function fixture(t, local, embedded = true, studies, approveImport, approv
     pair: (offline) => JSON.parse(bridge.invite(undefined, offline)).code,
   };
 }
+
+test('one-paper updates are scoped and public; status grants cannot edit other fields', async t => {
+  let allowed=false, grants=0;
+  const changes=[];
+  const f=await fixture(t,async(path,res,req)=>{
+    if (path===`${prefix}/identity` || path===`${prefix}/member/${id}`) return reply(res,{libraryId});
+    if (path===`${prefix}/snapshot/${id}`) return reply(res,{libraryId,entry,document:{id,type:'pdf',library:'papers',
+      metadata:{abstract:'abstract',remark:'private'},progress:{type:'pdf',page:2,private:true}}});
+    if (path===`/api/documents/${id}/assistance`) return reply(res,{phase:'learning',status:'running',pagesDone:2,pagesTotal:6,error:'private'});
+    if (path===`${prefix}/status`) {
+      changes.push(await new Response(req).json());
+      return reply(res,{ok:true});
+    }
+    assert.fail(path);
+  },true,undefined,async()=>true,async()=>true,async()=>{grants++;return allowed;});
+  const pair=async offline=>(await f.hit('/v1/pair',{body:{code:f.pair(offline)}})).json.token;
+  const bearer=await pair(true),legacy=await pair(false);
+  for (const path of ['jobs','snapshot']) {
+    const url=`${route}/${path}/${libraryId}/${id}`;
+    assert.equal((await f.hit(url,{bearer:legacy})).status,403);
+    assert.equal((await f.hit(url.replace(libraryId,other),{bearer})).status,409);
+    const r=await f.hit(url,{bearer});
+    assert.equal(r.status,200);
+    assert.ok(!r.body.includes('private'));
+    if (path==='jobs') assert.equal(r.json.pagesDone,2);
+    else assert.equal(r.json.paper.abstract,'abstract');
+  }
+  const post=change=>f.hit('/v1/tablet/status',{bearer,body:{libraryId,id,...change}});
+  assert.equal((await post({favorite:true})).status,403);
+  allowed=true;
+  assert.equal((await post({readingStatus:'other',expected:'reading'})).status,400);
+  assert.equal((await post({favorite:true,title:'overwrite'})).status,200);
+  f.restart();
+  assert.equal((await post({readingStatus:'done',expected:'unread'})).status,200);
+  assert.equal(grants,2);
+  assert.deepEqual(changes,[{libraryId,id,favorite:true},{libraryId,id,readingStatus:'done',expected:'unread'}]);
+});
 
 test('tablet reference and resume require separate grants, scoped to the paired library', async t => {
   let allow=false, grants=0, resolves=0, starts=0;
