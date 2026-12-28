@@ -6,6 +6,7 @@ import { showDetails } from './details.mjs';
 import { read } from './paper.mjs';
 import { observeCovers } from './covers.mjs';
 import { sortFields, sortPapers } from './sort.mjs';
+import { createElement, Plus, FileUp } from 'lucide';
 
 const app = document.querySelector('#app'), notice = document.querySelector('#notice');
 const expanded = new Set(JSON.parse(localStorage.getItem('expanded') || '[]'));
@@ -88,7 +89,7 @@ async function home() {
   const query = el('input'), picker = el('input'), tiles = el('div','tiles'), heading = el('h1');
   const menu = button('分类与书库',()=>shell.classList.toggle('drawer'),{ graphic:'sidebar', style:'icon-button menu' });
   const shade = button('收起侧栏',()=>shell.classList.remove('drawer'),{style:'shade'});
-  const choices = el('div','segment');
+  const choices = el('div','segment view-picker');
   const list = button('列表',()=>switchView('list'),{graphic:'list',style:'icon-button'});
   const grid = button('卡片',()=>switchView('grid'),{graphic:'list',style:'icon-button'});
   grid.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
@@ -96,12 +97,23 @@ async function home() {
   const tasks=el('div','import-tasks'), detail=el('aside','paper-detail');
   detail.hidden=true;
   detail.setAttribute('aria-label','论文详情');
+  // Only animate explicit navigation, not search keystrokes, progress updates
+  // or every row of a large library.
+  let reveal;
+  function navigate() {
+    paint();
+    reveal?.cancel();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      reveal=tiles.animate([{opacity:.55,transform:'translateY(7px)'},{opacity:1,transform:'none'}],
+        {duration:190,easing:'cubic-bezier(.2,.75,.25,1)'});
+    }
+  }
   function changeSort(key) {
     const descending = key === sortKey ? direction === 'asc' : key === 'opened' || key === 'createdAt';
     sortKey = key;
     direction = descending ? 'desc' : 'asc';
     localStorage.setItem('librarySort',`${key}:${direction}`);
-    paint();
+    navigate();
   }
   let covers, closeDetail, localOnly, lastTap;
   function cancelTap() {
@@ -189,11 +201,12 @@ async function home() {
   };
   function switchView(next) {
     if (view === next) return;
-    view = next; localStorage.setItem('view',view); paint();
+    view = next; localStorage.setItem('view',view); navigate();
   }
   function paint(keepPosition=false) {
     const top=keepPosition ? tiles.scrollTop : 0;
     const found = index.search(current,search);
+    count.textContent=String(found.length);
     const cards = view === 'grid';
     sortPapers(found,sortKey,direction);
     list.setAttribute('aria-pressed',String(!cards)); grid.setAttribute('aria-pressed',String(cards));
@@ -233,15 +246,17 @@ async function home() {
       titles.append(el('strong','',p.title),el('span','',p.translatedTitle));
       if (p.favorite) titles.classList.add('starred');
       const state = readingLabels.get(p.readingStatus) || (p.local ? '仅本机' : '已同步');
+      const badge=el('small','state',state);
+      badge.dataset.status=p.readingStatus || (p.local ? 'local' : 'synced');
       if (cards) {
         const source = p.local ? '本机 PDF' : p.venue || p.folders?.[0]?.split('/').at(-1) || '—';
         const frame = el('div','cover');
         frame.append(el('b','',p.title),el('small','',p.author || source));
         covers.add(frame,p,entry);
-        open.append(frame,titles,el('small','',p.author || source),el('small','state',state));
+        open.append(frame,titles,el('small','',p.author || source),badge);
       } else {
         open.append(titles,el('span','',p.author || '—'),el('span','',p.createdAt?.slice(0,10) || '—'),
-          el('span','',p.lastOpenedAt?.slice(0,10) || '—'),el('span','state',state));
+          el('span','',p.lastOpenedAt?.slice(0,10) || '—'),badge);
       }
       tile.append(open);
       fragment.append(tile);
@@ -254,7 +269,7 @@ async function home() {
       selected=undefined; current = key; heading.textContent = name;
       nav.querySelector('.selected')?.classList.remove('selected'); b.classList.add('selected');
       if (compact.matches) shell.classList.remove('drawer');
-      paint();
+      navigate();
     });
     b.innerHTML = icon(graphic);
     b.append(el('span','',name),el('em','',index.count(key)));
@@ -350,6 +365,7 @@ async function home() {
     const choose=button('选择本机 PDF',()=>{
       localOnly=offline.checked; dialog.close(); picker.click();
     },{style:'local'});
+    choose.prepend(createElement(FileUp,{width:21,height:21,'aria-hidden':true}));
     form.append(el('h2','','导入论文'),choose,keep,ref,folder,
       el('small','',catalog.libraryId?'开启直接导入后，Mac 自动入库、解析和翻译，可能消耗模型额度。平板会显示进度并接收译文。':'尚未配对，可先在本机阅读 PDF。远程导入请连接 Mac 并配对书库。'),buttons);
     confirm.disabled=!catalog.libraryId;
@@ -362,8 +378,13 @@ async function home() {
     dialog.onclose=()=>{dialog.remove();title();};
     dialog.append(form); shell.append(dialog); dialog.showModal(); title();
   }
-  const bar=el('header','actions');
-  bar.append(menu,heading,query,choices,picker,button('导入论文',addPaper,{style:'primary'}));
+  const bar=el('header','actions'), count=el('span','paper-count');
+  const searchBox=el('label','library-search'), add=button('导入论文',addPaper,{style:'primary'});
+  searchBox.innerHTML=icon('search');
+  query.setAttribute('aria-label',query.placeholder);
+  searchBox.append(query);
+  add.prepend(createElement(Plus,{width:18,height:18,'aria-hidden':true}));
+  bar.append(menu,heading,count,searchBox,choices,picker,add);
   body.append(bar,tasks,tiles,detail);shell.append(shade,nav,body);app.append(shell);
   shell.addEventListener('click',event=>{
     if ((selected || lastTap) && !event.target.closest('.paper-detail,.tile,button,dialog,.import-tasks')) select();

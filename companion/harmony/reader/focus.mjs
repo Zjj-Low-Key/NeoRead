@@ -33,9 +33,9 @@ export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
     marked=[]; layers=[];
   }
   function mark(item) { item.classList.add('paired-focus'); marked.push(item); }
-  function follow({target,layer,single},range) {
+  function follow({target,layer,single}) {
     if (!target.isConnected || panes.querySelector('.pinching') || !ink.acceptTouch()) return;
-    const behavior=range || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    const behavior=matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
     if (layer) {
       if (!layer.isConnected) return;
       // Re-measure after selection handles settle. The full-page overlay is
@@ -122,7 +122,7 @@ export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
         first ??= {target:results[0].target,layer,single:results.length===1};
       } else first ??= results.find(r=>r.other);
     }
-    if (first) timer=setTimeout(()=>follow(first,range),range ? 280 : 0);
+    if (first) timer=setTimeout(()=>follow(first),range ? 280 : 0);
   }
   function selection() {
     const sel=window.getSelection();

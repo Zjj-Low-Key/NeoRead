@@ -62,7 +62,10 @@ export async function read(app, paper, entry, home, say, alive) {
     const reset=el('div','pane-reset');
     reset.append(zoom.reset); bars.push(reset);
     const side={port,stack,zoom,reset};
-    port.onpointerdown=port.onwheel=()=>{ active=side; };
+    port.onpointerdown=port.onwheel=()=>{
+      active=side;
+      (side===left ? right : left).zoom.interrupt();
+    };
     port.onscroll=()=>{
       if (side===active && !frame) frame=requestAnimationFrame(align);
       if (side===left) scheduleDetail();
@@ -184,6 +187,7 @@ export async function read(app, paper, entry, home, say, alive) {
     setPage(value);
     focus.clear();
     for (const {port,stack,zoom} of [left,right]) {
+      zoom.interrupt();
       if (!port.hidden) port.scrollTop=(stack.children[value-1].offsetTop-12)*zoom.scale;
     }
   }
@@ -192,9 +196,9 @@ export async function read(app, paper, entry, home, say, alive) {
   let detailTimer;
   function scheduleDetail() {
     clearTimeout(detailTimer);
-    if (left.zoom.pinching || !['pdf','split'].includes(mode())) return;
+    if (left.zoom.moving || !['pdf','split'].includes(mode())) return;
     detailTimer=setTimeout(()=>{
-      if (left.zoom.pinching) return;
+      if (left.zoom.moving) return;
       const port=left.port.getBoundingClientRect();
       for (const state of live.values()) {
         state.detail?.update(port).catch(()=>{
@@ -276,7 +280,7 @@ export async function read(app, paper, entry, home, say, alive) {
   function align() {
     frame=0;
     const {zoom,stack,port}=active;
-    if (zoom.pinching || port.hidden) return;
+    if (zoom.moving || port.hidden) return;
     const at=(port.scrollTop+port.clientHeight*(zoom.centered ? .5 : .35))/zoom.scale;
     let lo=0,hi=stack.children.length;
     while (lo+1<hi) {
@@ -302,7 +306,14 @@ export async function read(app, paper, entry, home, say, alive) {
     controls.replaceChildren();
     for (const [id,name] of Object.entries(names)) {
       if (id==='split' && innerWidth<760 || !blocks.length && id!=='pdf') continue;
-      const tab=glyph(id,name,()=>{if (selected!==id) { modes[wide()]=id; layout(true); }});
+      const tab=glyph(id,name,()=>{
+        if (selected===id) return;
+        modes[wide()]=id;
+        layout(true);
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          panes.animate([{opacity:.45},{opacity:1}],{duration:180,easing:'ease-out'});
+        }
+      });
       tab.setAttribute('aria-pressed',String(selected===id)); controls.append(tab);
     }
     for (const {port,stack,zoom,nearby} of [left,right]) {

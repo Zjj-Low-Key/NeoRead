@@ -10,6 +10,14 @@ const types: Record<string, string> = {
   'woff2': 'font/woff2', 'woff': 'font/woff', 'ttf': 'font/ttf', 'wasm': 'application/wasm'
 };
 
+@Extend(Button) function shelfAction(primary: boolean) {
+  .height(38).fontSize(15).fontWeight(FontWeight.Medium)
+  .padding({ left: 16, right: 16 })
+  .backgroundColor(primary ? '#AC4827' : $r('sys.color.ohos_id_color_button_normal'))
+  .fontColor(primary ? Color.White : $r('sys.color.ohos_id_color_text_primary'))
+  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+}
+
 @Entry
 @Component
 struct Index {
@@ -176,37 +184,41 @@ struct Index {
     Column() {
       if (this.library) {
         Row({ space: 10 }) {
-          Image($r('app.media.icon')).height(36).width(36).borderRadius(10)
+          Image($r('app.media.icon')).height(38).width(38).borderRadius(12)
           Text('NeoRead').fontWeight(FontWeight.Bold).fontSize(21).fontColor($r('sys.color.ohos_id_color_text_primary'))
           Blank()
           if (this.busy || (this.preparing && !this.loginUrl)) { LoadingProgress().width(22).height(22) }
-          Button(this.usb ? '切换到无线' : 'USB 直连').onClick(() => this.action('switch'))
+          Button(this.usb ? '切换到无线' : 'USB 直连').shelfAction(false).onClick(() => this.action('switch'))
             .enabled(!this.busy && (!this.preparing || this.state === 'connecting'))
-            .backgroundColor($r('sys.color.ohos_id_color_button_normal')).fontColor($r('sys.color.ohos_id_color_text_primary'))
           if (!this.usb && this.state !== 'connected') {
             if (this.loginUrl) {
-              Button('其他设备登录').onClick(() => { this.showCode = !this.showCode; })
-              Button('本机登录').onClick(() => this.action('login')).enabled(!this.busy)
-              Button('复制登录链接').onClick(() => this.action('copy')).enabled(!this.busy)
+              Button('其他设备登录').shelfAction(false).onClick(() => { this.showCode = !this.showCode; })
+              Button('复制登录链接').shelfAction(false).onClick(() => this.action('copy')).enabled(!this.busy)
+              Button('本机登录').shelfAction(true).onClick(() => this.action('login')).enabled(!this.busy)
             } else if (!this.preparing && this.state !== 'connecting') {
               Button(this.connectFailed ? '重新连接' : this.paired ? '连接 Mac' : '连接 Tailscale')
-                .onClick(() => this.connect()).enabled(!this.busy)
+                .shelfAction(true).onClick(() => this.connect()).enabled(!this.busy)
             }
           } else {
-            Button(this.paired ? '重新配对' : '扫码配对').backgroundColor($r('sys.color.ohos_id_color_button_normal'))
-              .fontColor($r('sys.color.ohos_id_color_text_primary')).onClick(() => this.action('pair')).enabled(!this.busy)
-            if (this.paired) { Button('同步书库').onClick(() => this.action('sync')).enabled(!this.busy) }
+            Button(this.paired ? '重新配对' : '扫码配对').shelfAction(!this.paired)
+              .onClick(() => this.action('pair')).enabled(!this.busy)
+            if (this.paired) { Button('同步书库').shelfAction(true).onClick(() => this.action('sync')).enabled(!this.busy) }
           }
-        }.width('100%').height(56).padding({ left: 22, right: 22 }).enabled(!this.syncing)
+        }.width('100%').height(60).padding({ left: 22, right: 22 }).enabled(!this.syncing)
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 }))
+            .animation({ duration: 200, curve: Curve.EaseOut }))
         if (!this.usb && (this.state === 'connecting' || this.connectFailed || this.state === 'connected')) {
           Row({ space: 8 }) {
+            Circle().width(7).height(7)
+              .fill(this.state === 'connected' ? '#42916F' : this.connectFailed ? '#CA583D' : '#CF963B')
             Text(this.detail)
               .fontSize(13).fontColor($r('sys.color.ohos_id_color_text_secondary')).layoutWeight(1)
             if (this.state === 'connecting') {
-              Button('取消连接').fontSize(13).height(30).enabled(!this.busy).onClick(() => this.action('cancel'))
-                .backgroundColor($r('sys.color.ohos_id_color_button_normal')).fontColor($r('sys.color.ohos_id_color_text_primary'))
+              Button('取消连接').shelfAction(false).fontSize(13).height(30).enabled(!this.busy).onClick(() => this.action('cancel'))
             }
-          }.width('100%').padding({ left: 22, right: 22, bottom: 8 })
+          }.width('100%').padding({ left: 24, right: 22, top: 4, bottom: 6 })
+            .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
         }
         if (this.usb && !this.paired) {
           Text('USB 直连 · 插线后在 Mac 运行 NeoRead USB 直连工具，首次使用请扫描 Mac 上的离线书库配对码。')
@@ -216,8 +228,10 @@ struct Index {
             QRCode(this.loginUrl).width(190).height(190).padding(10).backgroundColor(Color.White)
             Text('用可联网的手机扫码，在浏览器登录 Mac 所在的 Tailscale 网络，授权本平板。请勿分享二维码。')
               .fontSize(14).fontColor($r('sys.color.ohos_id_color_text_primary'))
-            Button('收起').onClick(() => { this.showCode = false; })
-          }.padding(14)
+            Button('收起').shelfAction(false).onClick(() => { this.showCode = false; })
+          }.padding(16).margin(8).borderRadius(24).backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
+            .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -10 }))
+              .animation({ duration: 220, curve: Curve.EaseOut }))
         }
       }
       Web({ src: origin + 'index.html', controller: this.browser })
