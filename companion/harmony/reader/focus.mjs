@@ -1,5 +1,5 @@
 import { el } from '../../reader/ui.mjs';
-import { sentencePairs } from './sentences.mjs';
+import { sentenceRanges } from './sentences.mjs';
 import { lineRects } from './lines.mjs';
 
 const distance = (p,r) => Math.hypot(Math.max(0,r.left-p.x,p.x-r.right),Math.max(0,r.top-p.y,p.y-r.bottom));
@@ -10,8 +10,8 @@ const selected = (range,r) => range.compareBoundaryPoints(Range.END_TO_START,r)<
 const boxes = pair => lineRects(pair.ranges.flatMap(r=>Array.from(r.getClientRects())),1.35);
 
 // Use one translucent layer per page so overlapping glyphs never darken twice.
-function paint(doc,area,rects) {
-  const layer=el('div','focus-layer');
+function paint(doc,area,rects,style='focus-layer') {
+  const layer=el('div',style);
   layer.setAttribute('aria-hidden','true');
   for (const r of rects) {
     const line=el('div');
@@ -23,9 +23,97 @@ function paint(doc,area,rects) {
   return layer;
 }
 
-export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
+function blockRect(area,b) {
+  return {left:area.left+b.x*area.width,right:area.left+(b.x+b.width)*area.width,
+    top:area.top+b.y*area.height,bottom:area.top+(b.y+b.height)*area.height};
+}
+
+export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerPair) {
   let marked=[], layers=[], timer, frame, selecting=false, generation=0;
-  function cancel() { clearTimeout(timer); cancelAnimationFrame(frame); generation++; }
+  // Hover never mounts a peer, scrolls a pane or replaces an explicit selection.
+  let hoverFrame, hovered=[], hoverLayer, hoverKey;
+  function leave() {
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame=0;
+    hoverLayer?.remove();
+    for (const item of hovered) item.classList.remove('paired-hover');
+    hovered.length=0;
+    hoverLayer=hoverKey=undefined;
+  }
+  function highlight(item) {
+    item.classList.add('paired-hover');
+    hovered.push(item);
+  }
+  function hover(source,point) {
+    const spread=source.closest('.spread');
+    if (!spread?.isConnected || !ink.acceptTouch() || panes.querySelector('.pinching') ||
+        !window.getSelection().isCollapsed) return leave();
+    const peer=counterpart(spread);
+    const original=source.closest('.original');
+    const doc=original || peer?.querySelector('.original');
+    const area=doc?.getBoundingClientRect();
+    let row=source.closest('.reflow-block'), span=source.closest('[data-sentence]');
+    let block=blocks.get(row), pair, rect;
+    if (original) {
+      const list=pages.get(Number(spread.dataset.page)) ?? [];
+      const x=(point.x-area.left)/area.width, y=(point.y-area.top)/area.height;
+      let smallest=Infinity;
+      for (const candidate of list) {
+        const b=candidate.bounds;
+        if (!b || x<b.x || x>b.x+b.width || y<b.y || y>b.y+b.height || b.width*b.height>=smallest) continue;
+        block=candidate;
+        smallest=b.width*b.height;
+      }
+      if (!block) {
+        // Unparsed PDFs have text runs but no aligned sentences yet.
+        const run=source.closest('.pdf-text span');
+        if (!run) return leave();
+        if (run===hoverKey) return;
+        leave();
+        hoverKey=run;
+        hoverLayer=paint(doc,area,[run.getBoundingClientRect()],'hover-layer');
+        return;
+      }
+      pair=sentenceRanges(block,doc).find(p=>p.ranges.some(r=>{
+        for (const box of r.getClientRects()) if (!distance(point,box)) return true;
+        return false;
+      }));
+      row=peer?.querySelector('.paper-body')?.children[list.indexOf(block)];
+      if (pair) span=row?.querySelector(`[data-sentence="${pair.index}"]`);
+      else rect=blockRect(area,block.bounds);
+    } else {
+      if (!block) return leave();
+      if (doc && block.bounds) {
+        if (span) pair=sentenceRanges(block,doc).find(p=>p.index===Number(span.dataset.sentence));
+        else rect=blockRect(area,block.bounds);
+      }
+    }
+    const key=pair || span || block;
+    if (key===hoverKey) return;
+    leave();
+    if (marked.includes(span || row)) return;
+    hoverKey=key;
+    if (span && spread.matches('.both')) {
+      row.querySelectorAll(`[data-sentence="${span.dataset.sentence}"]`).forEach(highlight);
+    } else if (span || row) highlight(span || row);
+    if (pair || rect) hoverLayer=paint(doc,area,pair ? boxes(pair) : [rect],'hover-layer');
+  }
+  function move({pointerType,buttons,clientX:x,clientY:y}) {
+    if (pointerType!=='mouse' || buttons) return leave();
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame=requestAnimationFrame(()=>{
+      hoverFrame=0;
+      const source=document.elementFromPoint(x,y);
+      if (panes.contains(source)) hover(source,{x,y});
+      else leave();
+    });
+  }
+  function scroll() {
+    // A layout change may deliver scroll after a new pointermove. That
+    // pending frame will hit-test the new layout, not the old event target.
+    if (!hoverFrame) leave();
+  }
+  function cancel() { leave(); clearTimeout(timer); cancelAnimationFrame(frame); generation++; }
   function clear() {
     cancel();
     for (const item of marked) item.classList.remove('paired-focus');
@@ -73,19 +161,19 @@ export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
         continue;
       }
       if (!b) continue;
-      const rect={left:area.left+b.x*area.width,right:area.left+(b.x+b.width)*area.width,
-        top:area.top+b.y*area.height,bottom:area.top+(b.y+b.height)*area.height};
+      const rect=blockRect(area,b);
       if (fromPDF && (range ? !selection.some(r=>overlaps(r,rect)) : distance(point,rect)>8)) continue;
-      const pairs=sentencePairs(row,blocks.get(row),doc);
-      for (const pair of pairs) {
+      for (const pair of sentenceRanges(blocks.get(row),doc)) {
+        const target=row.querySelector(`.translation [data-sentence="${pair.index}"]`);
+        if (!target) continue;
         if (fromPDF && !range) {
           const lines=boxes(pair);
           for (const line of lines) {
             const d=distance(point,line);
-            if (d<best) { best=d; closest={target:pair.target,lines}; }
+            if (d<best) { best=d; closest={target,lines}; }
           }
-        } else if (fromPDF ? pair.ranges.some(r=>selected(range,r)) : hits(pair.target)) {
-          results.push({target:pair.target,lines:boxes(pair)});
+        } else if (fromPDF ? pair.ranges.some(r=>selected(range,r)) : hits(target)) {
+          results.push({target,lines:boxes(pair)});
         }
       }
       // Never paint the entire paragraph as if it were a matched sentence.
@@ -145,14 +233,22 @@ export function sentenceFocus(panes,ink,blocks,partner,centerPair) {
       focus(event.target,{x:event.clientX,y:event.clientY});
     }
   }
+  panes.addEventListener('pointermove',move);
+  panes.addEventListener('pointerleave',leave);
+  panes.addEventListener('scroll',scroll,true);
+  window.addEventListener('blur',leave);
   panes.addEventListener('click',click);
   panes.addEventListener('pointerdown',cancel);
   panes.addEventListener('wheel',cancel,{passive:true});
   document.addEventListener('selectionchange',selection);
   return {
-    clear,
+    clear,cancel,
     dispose() {
       clear(); document.removeEventListener('selectionchange',selection);
+      panes.removeEventListener('pointermove',move);
+      panes.removeEventListener('pointerleave',leave);
+      panes.removeEventListener('scroll',scroll,true);
+      window.removeEventListener('blur',leave);
       panes.removeEventListener('click',click); panes.removeEventListener('pointerdown',cancel); panes.removeEventListener('wheel',cancel);
     },
   };

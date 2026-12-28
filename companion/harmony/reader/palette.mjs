@@ -150,8 +150,9 @@ export function penTools(bar,select,undo,redo) {
   number.onchange=()=>size(Number.isFinite(number.valueAsNumber)?number.valueAsNumber:settings().width);
   number.onkeydown=e=>{if(e.key==='Enter') number.blur();};
   const previous=glyph('undo','撤销',undo), next=glyph('redo','重做',redo);
-  bar.append(color,palette.panel,slider,number,previous,next);
-  return { previous,next,settings,change(key) {
+  bar.append(color,slider,number,previous,next);
+  // Mount the fixed popup outside the frosted, horizontally scrolling bar.
+  return { previous,next,settings,swatches:palette.panel,change(key) {
     tool=key; palette.panel.hidden=true;
     for (const [name,b] of tools) b.setAttribute('aria-pressed',String(name===key));
     color.disabled=key==='read'||key==='erase'; slider.disabled=number.disabled=key==='read';

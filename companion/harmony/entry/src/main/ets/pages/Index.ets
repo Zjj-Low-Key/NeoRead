@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
 import { Companion } from '../Companion';
@@ -16,6 +17,14 @@ const types: Record<string, string> = {
   .backgroundColor(primary ? '#AC4827' : $r('sys.color.ohos_id_color_button_normal'))
   .fontColor(primary ? Color.White : $r('sys.color.ohos_id_color_text_primary'))
   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+}
+
+// ArkWeb owns the shell, not the document scale. Ctrl+wheel has a separate
+// switch on API 22+, independent of the touchscreen zoom setting.
+class ReaderZoom implements AttributeModifier<WebAttribute> {
+  applyNormalAttribute(web: WebAttribute): void {
+    if (deviceInfo.sdkApiVersion >= 22) web.zoomControlAccess(false);
+  }
 }
 
 @Entry
@@ -43,6 +52,16 @@ struct Index {
     if (!url) this.showCode = false;
   });
   private browser: webview.WebviewController = new webview.WebviewController();
+  private zoomPolicy: ReaderZoom = new ReaderZoom();
+
+  private async pinch(phase: string, scale: number = 1, x: number = 0, y: number = 0): Promise<void> {
+    if (this.library || this.cancelling) return;
+    try {
+      await this.browser.runJavaScript(`window.readerPinch?.('${phase}',${scale},${x},${y})`);
+    } catch (error) {
+      console.error(`NeoRead: cannot forward touchpad ${phase}: ${(error as Error).message}`);
+    }
+  }
 
   aboutToAppear(): void {
     this.paired = this.peer.paired();
@@ -236,6 +255,12 @@ struct Index {
       }
       Web({ src: origin + 'index.html', controller: this.browser })
         .width('100%').layoutWeight(1).domStorageAccess(true).javaScriptAccess(true).fileAccess(false)
+        .zoomAccess(false).attributeModifier(this.zoomPolicy)
+        .parallelGesture(PinchGesture().allowedTypes([SourceTool.TOUCHPAD])
+          .onActionStart(e => this.pinch('start', e.scale, e.pinchCenterX, e.pinchCenterY))
+          .onActionUpdate(e => this.pinch('update', e.scale))
+          .onActionEnd(() => this.pinch('end'))
+          .onActionCancel(() => this.pinch('cancel')))
         .onInterceptRequest(event => this.intercept(event.request.getRequestUrl(), event.request.getRequestMethod()))
         .onOverrideUrlLoading(request => request.getRequestUrl() !== origin + 'index.html')
         .onTitleReceive(event => {

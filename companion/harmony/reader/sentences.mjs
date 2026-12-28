@@ -21,7 +21,7 @@ function pageRuns(layer,doc) {
   return runs;
 }
 
-function match(row,block,runs) {
+function match(block,runs) {
   const b=block.bounds, chars=[], positions=[], wraps=[];
   let previous;
   for (const run of runs) {
@@ -43,7 +43,6 @@ function match(row,block,runs) {
   }
   const text=chars.join(''), paragraph=normalize(block.caption || block.text || '');
   if (!text) return [];
-  const targets=new Map(Array.from(row.querySelectorAll('.translation [data-sentence]'),n=>[Number(n.dataset.sentence),n]));
   let cursor=0, joined;
   const pairs=[];
   for (const [index,sentence] of block.translation.sentences.entries()) {
@@ -52,8 +51,7 @@ function match(row,block,runs) {
     const offset=paragraph.indexOf(needle,cursor);
     const start=offset<0 ? cursor : offset;
     cursor=start+needle.length;
-    const target=targets.get(index);
-    if (!target) continue;
+    if (typeof sentence.target!=='string' || !sentence.target.trim()) continue;
     let [span]=sentenceTextRanges(text,paragraph,[needle],start);
     if (!span && wraps.length) {
       joined ??= text.split('').filter((_,i)=>!wraps.includes(i)).join('');
@@ -73,18 +71,18 @@ function match(row,block,runs) {
       range.setEnd(first.node,positions[i-1].offset+1);
       ranges.push(range);
     }
-    pairs.push({target,ranges});
+    pairs.push({index,ranges});
   }
   return pairs;
 }
 
-export function sentencePairs(row,block,doc) {
+// The other pane can be virtualized away, or absent in PDF-only mode.
+export function sentenceRanges(block,doc) {
   if (!block.bounds || !block.translation?.sentences?.length) return [];
   const layer=doc.querySelector('.pdf-text.ready');
   if (!layer) return [];
-  const cached=indexes.get(row);
-  if (cached?.layer===layer) return cached.pairs;
-  const pairs=match(row,block,pageRuns(layer,doc));
-  indexes.set(row,{layer,pairs});
-  return pairs;
+  let index=indexes.get(layer);
+  if (!index) indexes.set(layer,index=new Map());
+  if (!index.has(block)) index.set(block,match(block,pageRuns(layer,doc)));
+  return index.get(block);
 }

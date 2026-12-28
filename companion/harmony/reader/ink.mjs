@@ -130,6 +130,6 @@ export function createInk(host, key, strokes, say) {
     if (e.pointerId === active?.id) finish();
   };
   select(tool); update();
-  return { bar, observe, finish, acceptTouch:()=>!active && performance.now()>palmUntil,
+  return { bar, swatches:tools.swatches, observe, finish, acceptTouch:()=>!active && performance.now()>palmUntil,
     close() { finish(); resize.disconnect(); } };
 }

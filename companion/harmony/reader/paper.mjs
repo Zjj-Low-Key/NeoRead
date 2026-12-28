@@ -89,12 +89,16 @@ export async function read(app, paper, entry, home, say, alive) {
   toolbar.append(glyph('back','返回书库',home),title,pagebar,controls);
   const appearance=stationery(panes,toolbar);
   toolbar.append(showPen,sidebar.toggle);
-  workspace.append(panes,sidebar.panel);
-  const rows=new WeakMap();
+  workspace.append(panes,sidebar.panel,ink.bar,ink.swatches);
+  const rows=new WeakMap(), pages=new Map();
   const manual=new Set();
-  const focus=sentenceFocus(panes,ink,rows,async (spread,range)=>{
+  function counterpart(spread) {
+    if (!spread.matches('.split')) return;
     const other=spread.parentElement===left.stack ? right : left;
-    const peer=other.stack.children[Number(spread.dataset.page)-1];
+    return other.stack.children[Number(spread.dataset.page)-1];
+  }
+  const focus=sentenceFocus(panes,ink,rows,pages,counterpart,async (spread,range)=>{
+    const peer=counterpart(spread);
     for (const old of manual) {
       if (old!==peer && old!==spread && !range?.intersectsNode(spread.parentElement.children[Number(old.dataset.page)-1])) remove(old);
     }
@@ -109,7 +113,27 @@ export async function read(app, paper, entry, home, say, alive) {
     left.zoom.center(source,behavior,maxWidth);
     right.zoom.center(translation,behavior);
   });
-  app.replaceChildren(toolbar,ink.bar,workspace);
+  // Keep the pane and focal point from the start of the native gesture,
+  // even if its preview moves a page boundary underneath the cursor.
+  let trackpad;
+  window.readerPinch=(phase,ratio,x,y)=>{
+    if (phase==='start') {
+      trackpad?.endPinch(true);
+      trackpad=undefined;
+      const port=document.elementFromPoint(x,y)?.closest('.flow');
+      if (!port || !panes.contains(port)) return;
+      focus.cancel();
+      active=port===left.port ? left : right;
+      (active===left ? right : left).zoom.interrupt();
+      if (active.zoom.startPinch(x,y)) trackpad=active.zoom;
+    }
+    if (phase==='start' || phase==='update') trackpad?.scalePinch(ratio);
+    else {
+      trackpad?.endPinch(phase==='cancel');
+      trackpad=undefined;
+    }
+  };
+  app.replaceChildren(toolbar,workspace);
   const dismiss = event => {
     if (!appearance.anchor.contains(event.target) && !appearance.panel.contains(event.target)) appearance.close();
     if (!event.target.closest('.swatches,.ink-color')) {
@@ -130,7 +154,7 @@ export async function read(app, paper, entry, home, say, alive) {
   app.addEventListener('pointerdown',dismiss);
   document.addEventListener('keydown',escape);
   let page = Math.min(pdf.numPages,last || 1), oldWidth = panes.clientWidth;
-  const live = new Map(), pages = new Map();
+  const live = new Map();
   for (const block of blocks) {
     if (!pages.has(block.page)) pages.set(block.page,[]);
     pages.get(block.page).push(block);
@@ -153,7 +177,7 @@ export async function read(app, paper, entry, home, say, alive) {
       const row = el('section','reflow-block'); row.dataset.label = b.label;
       rows.set(row,b);
       const template = el('template');
-      template.innerHTML = blockHTML(b,paper.id,selected,undefined,selected==='both' || selected==='split');
+      template.innerHTML = blockHTML(b,paper.id,selected,undefined,true);
       const img = template.content.querySelector('img');
       if (img) { img.removeAttribute('src'); void figure(img,b.id,state); }
       row.append(template.content);
@@ -259,7 +283,7 @@ export async function read(app, paper, entry, home, say, alive) {
       state.detail=pdfDetail(surface,canvas,pdfPage,natural);
       scheduleDetail();
       try {
-        if (selected==='split') await selectablePage(doc,pdfPage,natural,state);
+        await selectablePage(doc,pdfPage,natural,state);
       } catch {
         say(`第 ${number} 页文字层不可用，仍可点按段落定位。`);
       }
@@ -290,6 +314,7 @@ export async function read(app, paper, entry, home, say, alive) {
     setPage(lo+1);
   }
   function reset() {
+    trackpad=undefined;
     clearTimeout(detailTimer);
     for (const side of [left,right]) { side.nearby.disconnect(); side.zoom.cancel(); }
     cancelAnimationFrame(frame); frame=0;
@@ -346,6 +371,7 @@ export async function read(app, paper, entry, home, say, alive) {
   screen.orientation?.addEventListener('change',rotate);
   layout();
   return () => {
+    delete window.readerPinch;
     app.removeEventListener('pointerdown',dismiss); flow.onscroll=right.port.onscroll=null;
     document.removeEventListener('keydown',escape); window.goBack=home; sidebar.dispose(); focus.dispose();
     ink.close(); reset(); size.disconnect(); screen.orientation?.removeEventListener('change',rotate); void job.destroy();
