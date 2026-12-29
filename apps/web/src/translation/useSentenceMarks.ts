@@ -24,7 +24,8 @@ import type {
   TranslationBlock,
 } from "@neoread/core";
 import { translatedAnnotationRanges } from "./annotations";
-import { sourcePassage, translatedSentenceRanges } from "./sentence-links";
+import { pairedMarks } from "./paired-marks";
+import { sentencePassages, translatedSentenceRanges } from "./sentence-links";
 import { blockRange } from "../readers/epub-web-location";
 import { epubSentenceSlice } from "./epub-links";
 import { searchRanges } from "./search-ranges";
@@ -49,17 +50,37 @@ import { resolveCardBlock, storedCard } from "../readers/card-blocks";
 const skipTargets =
   "a,button,input,textarea,[data-block-action],[data-annotation-preview]";
 type Mark = { annotation: Annotation; range: Range };
-const hit = (range: Range, x: number, y: number) =>
-  Array.from(range.getClientRects()).some((r) => inside(r, x, y));
+function visibleRects(range: Range) {
+  const rects = formulaAwareRects([range]);
+  const start = range.startContainer;
+  const viewport = (
+    start instanceof Element ? start : start.parentElement
+  )?.closest('.pdf-footnote-panel > [data-slot="scroll-area-viewport"]');
+  if (!viewport) return rects;
+  const clip = viewport.getBoundingClientRect();
+  const visible: DOMRect[] = [];
+  for (const rect of rects) {
+    const left = Math.max(rect.left, clip.left),
+      top = Math.max(rect.top, clip.top);
+    const width = Math.min(rect.right, clip.right) - left,
+      height = Math.min(rect.bottom, clip.bottom) - top;
+    if (width > 0 && height > 0)
+      visible.push(new DOMRect(left, top, width, height));
+  }
+  return visible;
+}
 
-/** Saved marks stay on their origin side; hover may still link sentences. */
+/** Project saved ranges only while both sides are shown. Hover is independent. */
 export function useSentenceMarks(
   root: RefObject<HTMLDivElement | null>,
   engine: ReaderAdapter | undefined,
   blocks: (PDFBlock | EPUBReadingBlock)[],
   translations: TranslationBlock[],
   annotations: Annotation[],
-  linked: boolean,
+  {
+    linked,
+    syncAnnotations = true,
+  }: { linked: boolean; syncAnnotations?: boolean },
   mode: string,
   events: ReaderEvents,
   searchQuery = "",
@@ -109,7 +130,7 @@ export function useSentenceMarks(
     const rectsOf = (range: Range) => {
       let rects = geometry.get(range);
       if (!rects) {
-        rects = formulaAwareRects([range]);
+        rects = visibleRects(range);
         geometry.set(range, rects);
       }
       return rects;
@@ -135,7 +156,7 @@ export function useSentenceMarks(
             : undefined;
           cache.set(key, range ? [range] : []);
         } else {
-          cache.set(key, engine.sentenceRanges?.([sourcePassage(t, i)]) ?? []);
+          cache.set(key, engine.sentenceRanges?.(sentencePassages(t, i)) ?? []);
         }
       }
       return cache.get(key)!;
@@ -217,8 +238,27 @@ export function useSentenceMarks(
           annotation,
           blocks,
           engine,
+          translations,
         ))
           marks.push({ annotation, range });
+      const originals = marks.length;
+      if (
+        syncAnnotations &&
+        mode === "parallel" &&
+        annotations.length &&
+        translations.length
+      )
+        marks.push(
+          ...pairedMarks(
+            annotations,
+            marks,
+            blocks,
+            translations,
+            engine,
+            sourceRanges,
+            targetRanges,
+          ),
+        );
       const groups = new Map<string, Range[]>();
       const rules: string[] = [];
       for (const mark of marks) {
@@ -334,13 +374,15 @@ export function useSentenceMarks(
       // reflow and translation panes are marked here.
       const layers = new Map<Element, HTMLElement>();
       const noted = new Map<string, { annotation: Annotation; range: Range }>();
-      for (const mark of marks)
+      for (let i = 0; i < originals; i++) {
+        const mark = marks[i];
         if (mark.annotation.note?.trim()) noted.set(mark.annotation.id, mark);
+      }
       for (const { annotation, range } of noted.values()) {
         const node = range.endContainer;
         const pane = (
           node instanceof Element ? node : node.parentElement
-        )?.closest<HTMLElement>(".translation-document");
+        )?.closest<HTMLElement>(".pdf-footnote-text, .translation-document");
         const rect = Array.from(range.getClientRects())
           .filter((box) => box.width > 0 && box.height > 0)
           .at(-1);
@@ -362,7 +404,10 @@ export function useSentenceMarks(
         const marker = document.createElement("span");
         marker.className = "neoread-note-marker";
         marker.style.setProperty("--annotation-color", annotation.color);
-        marker.style.left = `${rect.right - view.left + pane.scrollLeft}px`;
+        const left = rect.right - view.left + pane.scrollLeft;
+        marker.style.left = pane.classList.contains("pdf-footnote-text")
+          ? `min(${left}px, 100% - 9px)`
+          : `${left}px`;
         marker.style.top = `${rect.top - view.top + pane.scrollTop}px`;
         layer.append(marker);
       }
@@ -399,9 +444,10 @@ export function useSentenceMarks(
       const target =
         document.elementFromPoint?.(point.x, point.y) ?? point.target;
       const event = { clientX: point.x, clientY: point.y };
+      const marker = target.closest(".pdf-footnote-ref");
       if (
         !host.contains(target) ||
-        target.closest(skipTargets) ||
+        (!marker && target.closest(skipTargets)) ||
         window.getSelection()?.toString().trim()
       ) {
         deferClear();
@@ -441,6 +487,7 @@ export function useSentenceMarks(
         index = Number(reflowed.dataset.sourceSentence);
         if (
           t &&
+          !marker &&
           !sourceRanges(t, index).some((r) =>
             containsPoint(r, event.clientX, event.clientY),
           )
@@ -459,6 +506,7 @@ export function useSentenceMarks(
         fromTranslation = true;
         // The full-width sentence container includes whitespace outside the text.
         if (
+          !marker &&
           !targetRanges(blockId ?? "", index).some((r) =>
             containsPoint(r, event.clientX, event.clientY),
           )
@@ -485,7 +533,11 @@ export function useSentenceMarks(
               y <= b.bounds.y + b.bounds.height,
         );
         t = translations.find(
-          (t) => t.blockId === block?.id && t.status === "complete",
+          (t) =>
+            t.status === "complete" &&
+            t.sentences.length &&
+            (t.blockId === block?.id ||
+              (!!block && t.group?.members.includes(block.id))),
         );
         if (!t && block?.text && !block.image) {
           t = {
@@ -608,7 +660,7 @@ export function useSentenceMarks(
       const target = event.target instanceof Element ? event.target : undefined;
       if (target?.closest(skipTargets)) return;
       const matches = allMarks().filter((m) =>
-        hit(m.range, event.clientX, event.clientY),
+        containsPoint(m.range, event.clientX, event.clientY),
       );
       if (!matches.length) return;
       event.preventDefault();
@@ -633,6 +685,9 @@ export function useSentenceMarks(
             record.target instanceof Element
               ? record.target
               : record.target.parentElement;
+          // A footnote owns its bubble layer inside the observed text block.
+          // Painting that layer must not schedule another paint.
+          if (element?.closest(".neoread-note-layer")) return false;
           if (element?.closest(textSelector)) return true;
           return [...record.addedNodes, ...record.removedNodes].some(
             containsText,
@@ -645,6 +700,7 @@ export function useSentenceMarks(
       childList: true,
       subtree: true,
       characterData: true,
+      attributeFilter: ["data-preview", "data-sentence"],
     });
     const resize = new ResizeObserver(schedule);
     resize.observe(host);
@@ -656,9 +712,9 @@ export function useSentenceMarks(
     const elementOf = (node: Node) =>
       node instanceof Element ? node : node.parentElement;
     const paintedRects = (range: Range | undefined) =>
-      Array.from(range?.getClientRects() ?? []).filter(
-        (r) => r.width > 0 && r.height > 0,
-      );
+      range
+        ? visibleRects(range).filter((r) => r.width > 0 && r.height > 0)
+        : [];
     const lastRect = (range: Range | undefined) => paintedRects(range).at(-1);
     const firstRect = (range: Range | undefined) => paintedRects(range)[0];
     const live = (
@@ -714,8 +770,11 @@ export function useSentenceMarks(
         // A card placed beside another paragraph stays mounted while either
         // its annotation or that paragraph is near the view.
         const placed = page ? undefined : storedCard(annotation.card).text;
+        const line = lastRect(last);
+        // A saved card position cannot make clipped footnote text visible.
+        if (!line && node.closest(".pdf-footnote-text")) continue;
         const visible =
-          visibleIn(pane, lastRect(last)) ??
+          visibleIn(pane, line) ??
           (placed && visibleIn(pane, resolveCardBlock(pane, placed)?.rect()));
         if (!visible) continue;
         let end = ends.get(id);
@@ -831,6 +890,8 @@ export function useSentenceMarks(
       capture: true,
       passive: true,
     });
+    // A zoom moves the pages without scrolling; drop the hover the same way.
+    host.addEventListener("neoread:zoom", interruptHover);
     return () => {
       observer.disconnect();
       resize.disconnect();
@@ -842,6 +903,7 @@ export function useSentenceMarks(
       host.removeEventListener("pointerdown", down, true);
       host.removeEventListener("click", click, true);
       window.removeEventListener("scroll", interruptHover, true);
+      host.removeEventListener("neoread:zoom", interruptHover);
       repaint.current = undefined;
       removeNoteAnchors();
       host
@@ -857,7 +919,7 @@ export function useSentenceMarks(
       style.remove();
       delete host.dataset.sentenceMarks;
     };
-  }, [root, engine, linked, mode, prefix]);
+  }, [root, engine, linked, syncAnnotations, mode, prefix]);
   useEffect(() => {
     repaint.current?.();
   }, [blocks, translations, annotations, searchQuery, searchResults]);

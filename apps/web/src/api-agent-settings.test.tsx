@@ -10,6 +10,7 @@ import { sectionTarget } from "./settings-destinations";
 import { useReaderStore } from "./store";
 import { readEmptyOCRStatus } from "./ocr-test-fixture";
 
+vi.mock("@lobehub/icons", () => import("./provider-icons.test-fixtures"));
 vi.mock("@neoread/api", () => ({
   randomUUID: () => crypto.randomUUID(),
   api: {
@@ -258,9 +259,18 @@ it("opens the requested settings destination while the dialog is open", async ()
   expect(activeTab()).toBe("诊断");
 });
 
-it("reveals the block quick search names", async () => {
+it("reveals the block quick search names", async ({ onTestFinished }) => {
+  const original = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollIntoView",
+  );
   const scrolled = vi.fn();
   Element.prototype.scrollIntoView = scrolled;
+  onTestFinished(() => {
+    if (original)
+      Object.defineProperty(Element.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  });
   await act(async () =>
     root.render(
       <Settings
@@ -270,7 +280,9 @@ it("reveals the block quick search names", async () => {
       />,
     ),
   );
-  await vi.waitFor(() => expect(scrolled).toHaveBeenCalled());
+  const target = host.querySelector("#settings-web-search");
+  expect(target).not.toBeNull();
+  await vi.waitFor(() => expect(scrolled.mock.contexts).toContain(target));
 });
 it("groups proxy settings and log export under diagnostics without a network tab", async () => {
   const exportLogs = vi.fn(async () => true);
@@ -307,6 +319,15 @@ it("groups proxy settings and log export under diagnostics without a network tab
   expect(panel.getAttribute("aria-labelledby")).toBe(diagnostics.id);
   expect(panel.textContent).toContain("chatgpt.com/robots.txt");
   expect(panel.textContent).toContain("刷新论文信息");
+  const details = panel.querySelector<HTMLButtonElement>(
+    '[role="switch"][aria-label="保存翻译失败详情"]',
+  )!;
+  expect(details.getAttribute("aria-checked")).toBe("false");
+  for (const enabled of [true, false]) {
+    await act(async () => details.click());
+    expect(useReaderStore.getState().theme.translationFailureDetails).toBe(enabled);
+    expect(details.getAttribute("aria-checked")).toBe(String(enabled));
+  }
   const startButton = Array.from(
     panel.querySelectorAll<HTMLButtonElement>("button"),
   ).find((button) => button.textContent === "开始")!;
@@ -713,6 +734,7 @@ it("browses connected Agents without saving a new default", async () => {
 it.each([
   ["自动复制选中文字", "autoCopySelection"],
   ["悬停时对照原文和译文", "linkTranslationAnnotations"],
+  ["同步显示原文与译文批注", "syncTranslationAnnotations"],
   ["点击段落聚焦", "blockFocus"],
 ] as const)("changes %s only when its switch is clicked", async (name, key) => {
   const theme = useReaderStore.getState().theme;

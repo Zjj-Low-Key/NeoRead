@@ -1,10 +1,11 @@
+import { loadModelCatalog, subscribeModelCatalog } from "./model-catalog";
+import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import { api } from "@neoread/api";
 import type { AIConfig, AgentModel, ModelTask, ReasoningEffort } from "@neoread/core";
 import { isResearchACPAgent, isResearchAgent, studyAgent, studyKinds, studyLabels, type StudyKind, type StudyDesktop, type StudyOverview } from "../../../packages/neoread-core/src/research-daily";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@neoread/ui/components/select";
 import { toast } from "sonner";
-import { loadModelCatalog } from "./model-catalog";
 import { catalogRevision, effortLabel, usableModels, efforts, modelDisplayName, selectedAgentModel } from "./ModelSelector";
 import { useReaderStore } from "./store";
 import { ProviderIcon, providerLabel } from "./ProviderIdentity";
@@ -21,7 +22,7 @@ const fields = {
   vision: { models: "visionModels", efforts: "visionEfforts" },
 } as const;
 const noModels: AgentModel[] = [];
-// Keep the last CLI snapshot across settings mounts. API catalogs are profile-specific.
+// API catalogs belong to a profile; Kimi snapshots are invalidated on sign-out.
 const cliSnapshots = new Map<string, AgentModel[]>();
 
 function taskProvider(config: AIConfig, task: Task, dailyAgent = "") {
@@ -64,18 +65,48 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
   const [openProvider, setOpenProvider] = useState("");
   const [dailySaving, setDailySaving] = useState(false);
   useEffect(() => {
+    if (!providers.split(" ").includes("kimi")) return;
+    return subscribeModelCatalog((source, models) => {
+      if (source !== "kimi") return;
+      setCatalogs((values) => ({ ...values, kimi: { models, loading: false } }));
+    });
+  }, [providers]);
+  useEffect(() => {
     const controller = new AbortController();
     for (const provider of (openProvider || providers).split(" ").filter(Boolean)) {
-      setCatalogs(values => ({ ...values, [provider]: { models: values[provider]?.models ?? cliSnapshots.get(provider) ?? noModels, loading: true } }));
-      void loadModelCatalog(provider, controller.signal, !!openProvider, !openProvider).then(models => {
-        if (controller.signal.aborted) return;
-        if (provider === "api") onAPIModelsLoaded?.(models);
-        const named = models.map(model => ({ ...model, name: modelDisplayName(model.id, model.name) }));
-        if (provider !== "api") cliSnapshots.set(provider, named);
-        setCatalogs(values => ({ ...values, [provider]: { loading: false, models: named } }));
-      }).catch(error => {
-        if (!controller.signal.aborted) setCatalogs(values => ({ ...values, [provider]: { models: values[provider]?.models ?? noModels, loading: false, error: (error as Error).message } }));
-      });
+      setCatalogs((values) => ({
+        ...values,
+        [provider]: {
+          models: values[provider]?.models ?? cliSnapshots.get(provider) ?? noModels,
+          loading: true,
+        },
+      }));
+      void loadModelCatalog(provider, controller.signal, !!openProvider, !openProvider)
+        .then((models) => {
+          // Only the shared catalog can publish a current Kimi snapshot.
+          if (controller.signal.aborted || provider === "kimi") return;
+          if (provider === "api") onAPIModelsLoaded?.(models);
+          const named = models.map((model) => ({
+            ...model,
+            name: modelDisplayName(model.id, model.name),
+          }));
+          if (provider !== "api") cliSnapshots.set(provider, named);
+          setCatalogs((values) => ({
+            ...values,
+            [provider]: { loading: false, models: named },
+          }));
+        })
+        .catch((error: Error) => {
+          if (controller.signal.aborted) return;
+          setCatalogs((values) => ({
+            ...values,
+            [provider]: {
+              models: values[provider]?.models ?? noModels,
+              loading: false,
+              error: error.message,
+            },
+          }));
+        });
     }
     return () => controller.abort();
   }, [providers, revision, refreshKey, openProvider, onAPIModelsLoaded]);
@@ -121,13 +152,15 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
       const recommended = selectedAgentModel(usable, "", recommendation);
       const current = model ? selectedAgentModel(models, model, recommendation) : null;
       const notVerified = provider === "api" && !!current && !usable.some(m => m.id === current.id);
-      const untested = models.some(m => !m.capability);
-      const empty = provider === "api" && !loading && !error && !usable.length;
+      const untested = provider === "api" && models.some(m => !m.disabled && !m.capability);
+      const empty = (provider === "api" || provider === "kimi") && !loading && !error && !usable.length;
       const defaultLabel = recommended ? `自动推荐（${recommended.name}）` : loading ? "正在读取推荐模型…" :
-        error ? "无法读取推荐模型" : empty ? (untested ? "等待检测" : "无可用模型") : "Agent 默认模型";
-      const effortInfo = (current ?? recommended)?.effortInfo;
-      const fixedEffort = effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
-      const options = current && provider !== "api" && !models.some(m => m.id === current.id) ? [current, ...usable] : usable;
+        error ? "无法读取推荐模型" : empty ? (untested ? t("等待检测") : t("无可用模型")) : "Agent 默认模型";
+      const effortInfo = (current ?? recommended ?? (provider === "kimi" ? usable[0] : undefined))?.effortInfo;
+      const fixedEffort = (provider === "kimi" && !effortInfo) ||
+        effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
+      const missing = current && !models.includes(current);
+      const options = current && missing && provider !== "api" && provider !== "kimi" ? [current, ...usable] : usable;
       const changeModel = (change: (latest: AIConfig) => AIConfig | Promise<AIConfig>) => save(latest => {
         if (effective(latest, task, scope) !== provider) {
           setAIConfig(latest);
@@ -172,14 +205,16 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
                 }} />
             : !provider ? <span className="settings-agent-model-hint text-xs text-muted-foreground">选择 Agent 后可配置模型</span> : <>
             <Select onOpenChange={open => setOpenProvider(open ? provider : "")}
-              value={model || AUTO} disabled={unavailable}
+              value={current?.id ?? AUTO} disabled={unavailable}
               onValueChange={value => value && void changeModel(latest => {
                 const key = fields[task].models;
                 return { ...latest, [key]: { ...latest[key], [provider]: value === AUTO ? "" : value } };
               })}>
               <SelectTrigger className="min-w-0 w-full" aria-label={`${label}模型`} aria-busy={loading || saving}>
                 {(current ?? recommended) && <ProviderIcon provider={provider} model={current ?? recommended} size={20} />}
-                <SelectValue>{current ? `${current.name}${notVerified ? "（未通过检测）" : ""}` : defaultLabel}</SelectValue>
+                <SelectValue>{current
+                  ? `${current.name}${notVerified ? t("（未通过检测）") : provider === "kimi" && !loading && missing ? t("（不可用）") : ""}`
+                  : defaultLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent align="start" alignItemWithTrigger={false}>
                 {!empty && <SelectItem value={AUTO} label={defaultLabel}>{defaultLabel}</SelectItem>}
@@ -201,7 +236,7 @@ export function TaskModels({ disabled, onAPIModelsLoaded, onChatAgentChange, ref
           </>}
         </div>
         {task === "vision" && !loading && !error && !!models.length && !untested && !usable.length && <p className="mt-1 text-xs text-muted-foreground" role="status">
-          此 API Key 没有通过图片理解检测的模型，公式转换与图片提问不可用。
+          {t("此 API Key 没有通过图片理解检测的模型，公式识别与图片提问不可用。")}
         </p>}
       </div>;
     })}

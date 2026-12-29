@@ -73,6 +73,14 @@ func passModels(c *AIConfig, results map[string]bool) {
 	}
 }
 
+func passDocumentModel(c *AIConfig, model string, vision bool) {
+	passModels(c, map[string]bool{model: vision})
+	key := apiCapabilityKey(model)
+	cap := c.Capabilities[key]
+	cap.Tools, cap.ToolSchemaVersion = "passed", documentToolSchemaVersion
+	c.Capabilities[key] = cap
+}
+
 func TestAPIAgentUsesOnlyCheckedModels(t *testing.T) {
 	s := testServer(t)
 	upstream, calls := fakeAPI(t, func(int, apiCall) string { return "ok" })
@@ -343,14 +351,26 @@ func TestLiveDeepSeekCapabilityCheck(t *testing.T) {
 }
 
 func TestAPIAgentEffortWithoutMetadata(t *testing.T) {
+	s := testServer(t)
 	for _, task := range []modelTask{taskChat, taskTranslation, taskVision} {
 		for _, level := range []string{"low", "medium", "high", "max"} {
 			t.Run(string(task)+"/"+level, func(t *testing.T) {
-				s := testServer(t)
 				upstream, calls := fakeAPI(t, func(int, apiCall) string { return "ok" })
 				config := AIConfig{Primary: "api", API: APIConnection{URL: upstream.URL + "/v1", Key: "sk-test"}, Models: map[string]string{"api": "plain"}, TranslationModels: map[string]string{"api": "plain"}, VisionModels: map[string]string{"api": "plain"}}
-				effort := map[string]map[string]string{"api": {"plain": level}}
-				config.Efforts, config.TranslationEfforts, config.VisionEfforts = effort, effort, effort
+				// Reading another task's setting must change the outgoing effort.
+				effort := func(forTask modelTask) map[string]map[string]string {
+					value := level
+					if forTask != task {
+						value = "low"
+						if level == "low" {
+							value = "medium"
+						}
+					}
+					return map[string]map[string]string{"api": {"plain": value}}
+				}
+				config.Efforts = effort(taskChat)
+				config.TranslationEfforts = effort(taskTranslation)
+				config.VisionEfforts = effort(taskVision)
 				input := AIInput{Prompt: "hi"}
 				if task == taskVision {
 					input.Images = [][]byte{{1}}

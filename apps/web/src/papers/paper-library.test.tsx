@@ -17,6 +17,7 @@ import { useAttachments } from "./attachments";
 import * as attachments from "./attachments";
 import { paper } from "./fixtures";
 import { LibrarySidebarResizer } from "../LibrarySidebarResizer";
+import { clearPanelMemory } from "../panel-memory";
 vi.mock("@neoread/api", () => ({
   randomUUID: () => crypto.randomUUID(),
   api: {
@@ -106,6 +107,7 @@ function Harness({ navOpen = true }: { navOpen?: boolean } = {}) {
   );
 }
 beforeEach(async () => {
+  clearPanelMemory();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("PointerEvent", MouseEvent);
   vi.stubGlobal(
@@ -937,7 +939,6 @@ it("edits authors as capsules", async () => {
   await act(async () => row("Attention Is All You Need").click());
   const detail = host.querySelector(".paper-detail")!;
   expect(detail.textContent).not.toContain("论文详情");
-  expect(detail.querySelector('[aria-label="阅读状态"]')).toBeNull();
   const add = detail.querySelector<HTMLButtonElement>(
     'button[aria-label="添加作者"]',
   )!;
@@ -1209,12 +1210,14 @@ it("shows the reading status and file size under a paper cover", async () => {
         paper({
           id: "read",
           title: "Read paper",
-          percentage: 0.42,
+          readingStatus: "reading",
+          percentage: 1,
           size: 2 * 1024 * 1024,
         }),
         paper({
           id: "new",
           title: "New paper",
+          readingStatus: "done",
           percentage: 0,
           size: 1024 * 1024,
         }),
@@ -1224,10 +1227,10 @@ it("shows the reading status and file size under a paper cover", async () => {
     root.render(<Harness />);
   });
   expect(row("Read paper").querySelector(".book-status")?.textContent).toBe(
-    "已读 42%2.0 MB",
+    "在读 · 100%2.0 MB",
   );
   expect(row("New paper").querySelector(".book-status")?.textContent).toBe(
-    "还未开始阅读1.0 MB",
+    "已读 · 0%1.0 MB",
   );
 });
 const press = (target: Element, type: string, clientX = 0) =>
@@ -1267,6 +1270,79 @@ it("closes the detail panel when pressing empty library space", async () => {
   expect(usePaperUI.getState().selectedId).toBeNull();
   expect(host.querySelector(".paper-detail")).toBeNull();
 });
+
+it.each([924, 564])(
+  "refits a saved %ipx title after returning from trash and toggling details",
+  async (title) => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class extends ResizeObserver {
+        private table?: Element;
+        constructor(private notify: () => void) {
+          super(notify);
+        }
+        observe(node: Element) {
+          if (!node.matches(".paper-table")) return;
+          this.table = node;
+          observers.set(node, this.notify);
+        }
+        disconnect() {
+          if (this.table) observers.delete(this.table);
+        }
+      },
+    );
+    let space = 1000;
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.matches(".paper-table") && this.isConnected ? space : 0;
+      });
+    const table = () => host.querySelector<HTMLElement>(".paper-table")!;
+    const expectFit = () => {
+      const cells = table().querySelectorAll<HTMLElement>("th[data-column]");
+      const used = [...cells].reduce(
+        (sum, cell) => sum + parseFloat(cell.style.width),
+        0,
+      );
+      // Two rounded columns and the trailing 32px menu should fill the list.
+      expect.soft(used + 32).toBeLessThanOrEqual(space);
+      expect.soft(used + 32).toBeGreaterThanOrEqual(space - 1);
+    };
+    try {
+      const columnWidths = { title, authors: 144 };
+      await act(async () =>
+        useReaderStore.setState({
+          libraryPreferences: {
+            papers: { columns: ["authors"], columnWidths },
+          },
+        }),
+      );
+      const previous = table();
+      expectFit();
+      await act(async () => navButton("回收站").click());
+      expect.soft(observers.has(previous)).toBe(false);
+      space = 1100;
+      await act(async () => navButton("全部论文").click());
+      expectFit(); // The replacement must be measured before its first resize.
+      space = 0;
+      await act(async () => observers.get(table())?.());
+      space = 1100;
+      expectFit(); // A hidden table retains its last usable width.
+      for (const next of [740, 1100, 740, 1100]) {
+        await act(async () => row(docs[0]!.title).click());
+        expect(!!host.querySelector(".paper-detail")).toBe(next === 740);
+        space = next;
+        await act(async () => observers.get(table())?.());
+        expectFit();
+      }
+      expect(prefs().columnWidths).toEqual({ title, authors: 144 });
+      expect(api.saveLibraryPreferences).not.toHaveBeenCalled();
+    } finally {
+      width.mockRestore();
+    }
+  },
+);
 
 it("drags the detail panel edge and saves the width once released", async () => {
   const rects = fakeWidths({ detail: 360 });
@@ -2028,6 +2104,49 @@ it("cancels column dragging without saving and supports keyboard moves without s
   expect(usePaperUI.getState().selectedId).toBeNull();
   expect(usePaperUI.getState().picking).toBe(false);
 });
+
+it.each([
+  "th[aria-sort] button span",
+  "th[aria-sort] svg",
+  "thead th:last-child",
+])(
+  "toggles columns from %s without sorting or dismissing the menu",
+  async (selector) => {
+    await act(async () =>
+      savePaperPreferences((p) => ({
+        ...p,
+        layout: "table",
+        columns: ["year"],
+      })),
+    );
+    await act(async () => {
+      usePaperUI.getState().select("a");
+      host
+        .querySelector(selector)!
+        .dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+          }),
+        );
+    });
+    const option = (name: string) =>
+      [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ].find((item) => item.textContent === name)!;
+    expect(option("标题").getAttribute("aria-checked")).toBe("true");
+    expect(option("作者").getAttribute("aria-checked")).toBe("false");
+    await act(async () => option("标题").click());
+    expect(headerColumns()).toEqual(["year"]);
+    expect(option("标题").getAttribute("aria-checked")).toBe("false");
+    await act(async () => option("作者").click());
+    expect(headerColumns()).toEqual(["year", "authors"]);
+    expect(prefs()).toMatchObject({ showTitle: false, sort: "title" });
+    expect(prefs().sortReverse).toBeFalsy();
+    expect(usePaperUI.getState().selectedId).toBe("a");
+  },
+);
 
 it("preserves column positions when hiding before the first reorder", async () => {
   await act(async () =>
@@ -2951,6 +3070,273 @@ it("opens picked papers together in document tabs and exits batch mode", async (
   expect(usePaperUI.getState().picking).toBe(false);
 });
 
+it.each(["table", "card"] as const)(
+  "keeps %s keyboard neighbors and selection across unmounted papers",
+  async (layout) => {
+    const documents = Array.from({ length: 250 }, (_, i) => {
+      const id = String(i).padStart(3, "0");
+      return paper({ id, title: id });
+    });
+    await act(async () => {
+      useReaderStore.setState({
+        documents,
+        libraryPreferences: {
+          mode: "papers",
+          papers: { layout, sort: "title" },
+        },
+      });
+    });
+    expect(row("125")).toBeNull();
+    expect(
+      row("249").getAttribute(
+        layout === "table" ? "aria-rowindex" : "aria-posinset",
+      ),
+    ).toBe(layout === "table" ? "251" : "250");
+    await act(async () => row("249").focus());
+    await act(async () => {
+      row("249").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(row("248"));
+    expect(usePaperUI.getState().selectedId).toBe("248");
+    for (const [id, shiftKey] of [
+      ["000", false],
+      ["249", true],
+    ] as const) {
+      await act(async () => {
+        row(id).dispatchEvent(
+          new MouseEvent("click", { bubbles: true, ctrlKey: true, shiftKey }),
+        );
+      });
+    }
+    expect(usePaperUI.getState().picked.size).toBe(250);
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('.paper-batch-bar [role="checkbox"]')!
+        .click(),
+    );
+    expect(usePaperUI.getState().picked.size).toBe(0);
+    await act(async () => {
+      row("000").dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "a",
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(usePaperUI.getState().picked.has("125")).toBe(true);
+    await act(async () => usePaperUI.getState().setQuery("125"));
+    expect(row("125").dataset.picked).toBe("true");
+    expect(row("249")).toBeNull();
+  },
+);
+
+const rowOptions = ["showAuthors", "showTitle"] as const;
+it.each(rowOptions)("remeasures rows when disabling %s", async (option) => {
+  const pane = host.querySelector<HTMLElement>(".paper-list-pane")!;
+  Object.defineProperty(pane, "clientHeight", { value: 200 });
+  const bounds = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      if (this.matches("tbody"))
+        return new DOMRect(0, -pane.scrollTop, 500, 10040);
+      return new DOMRect(
+        0,
+        0,
+        500,
+        this.getAttribute("data-paper-index") === "6" &&
+          this.querySelector(".paper-row-byline")
+          ? 80
+          : 40,
+      );
+    });
+  try {
+    const documents = Array.from({ length: 250 }, (_, index) => {
+      const id = String(index).padStart(3, "0");
+      return paper({ id, title: id, author: index === 6 ? "Bench" : "" });
+    });
+    await act(async () => useReaderStore.setState({ documents }));
+    await act(async () => row("002").focus());
+    await act(async () => {
+      pane.scrollTop = 5040;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    expect(document.activeElement).toBe(row("002"));
+    expect(row("006")).toBeNull();
+    expect(row("125")).not.toBeNull();
+    const gap = row("003").nextElementSibling;
+    const next = Number(
+      gap?.nextElementSibling?.getAttribute("data-paper-index"),
+    );
+    expect(gap?.getAttribute("style")).toContain(
+      `height: ${(next - 4) * 40 + 40}px`,
+    );
+    const { libraryPreferences } = useReaderStore.getState();
+    await act(async () =>
+      useReaderStore.setState({
+        libraryPreferences: {
+          ...libraryPreferences,
+          papers: { ...libraryPreferences.papers, [option]: false },
+        },
+      }),
+    );
+    expect(row("006")).toBeNull();
+    expect(row("003").nextElementSibling?.getAttribute("style")).toContain(
+      `height: ${(next - 4) * 40}px`,
+    );
+    expect(document.activeElement).toBe(row("002"));
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
+it("keeps the focused paper when passing the window threshold in either direction", async () => {
+  const documents = Array.from({ length: 101 }, (_, i) => {
+    const id = String(i).padStart(3, "0");
+    return paper({ id, title: id });
+  });
+  const small = documents.slice(0, 100);
+  await act(async () => useReaderStore.setState({ documents: small }));
+  const focused = row("060");
+  await act(async () => focused.focus());
+  for (const next of [documents, small]) {
+    await act(async () => useReaderStore.setState({ documents: next }));
+    expect(document.activeElement).toBe(focused);
+  }
+});
+
+it("counts expanded attachment rows even after the parent scrolls out of the window", async () => {
+  vi.mocked(api.paperAttachments).mockResolvedValue([supplement]);
+  const documents = Array.from({ length: 150 }, (_, i) => {
+    const id = String(i).padStart(3, "0");
+    return paper({ id, title: id, attachmentCount: i === 1 ? 1 : 0 });
+  });
+  const pane = host.querySelector<HTMLElement>(".paper-list-pane")!;
+  Object.defineProperty(pane, "clientHeight", { value: 200 });
+  const bounds = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      if (this.matches("tbody"))
+        return new DOMRect(0, -pane.scrollTop, 500, 6080);
+      let top = -pane.scrollTop;
+      for (
+        let prev = this.previousElementSibling;
+        prev;
+        prev = prev.previousElementSibling
+      ) {
+        top +=
+          prev instanceof HTMLElement && prev.matches("[aria-hidden]")
+            ? parseFloat(prev.style.height)
+            : 40;
+      }
+      return new DOMRect(0, this.matches("tr") ? top : 0, 500, 40);
+    });
+  try {
+    await act(async () => useReaderStore.setState({ documents }));
+    await act(async () => button("展开 001 的附件").click());
+    expect(
+      Array.from(host.querySelectorAll("tbody tr"))
+        .slice(0, 5)
+        .map((el) => el.getAttribute("aria-rowindex")),
+    ).toEqual(["2", "3", "4", "5", "6"]);
+    await act(async () => {
+      pane.scrollTop = 4080;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    expect(row("001")).toBeNull();
+    expect(row("100").getBoundingClientRect().top).toBe(0);
+    expect(row("149").getAttribute("aria-rowindex")).toBe("153");
+    expect(host.querySelector("table")?.getAttribute("aria-rowcount")).toBe(
+      "153",
+    );
+    await act(async () => usePaperUI.getState().startPicking());
+    expect(row("149").getAttribute("aria-rowindex")).toBe("151");
+    expect(pane.scrollTop).toBe(4000);
+    expect(row("100").getBoundingClientRect().top).toBe(0);
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
+it.each([13, 45, 205])("restores a %i px paper inset", async (inset) => {
+  const height = (el: Element) => {
+    const id = el.getAttribute("data-paper-id");
+    return id === "100" ? 240 : id === "006" ? 80 : 40;
+  };
+  const pane = host.querySelector<HTMLElement>(".paper-list-pane")!;
+  Object.defineProperty(pane, "clientHeight", { value: 200 });
+  const bounds = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      if (this.matches("tbody,.paper-grid"))
+        return new DOMRect(0, -pane.scrollTop, 500, 9000);
+      if (!this.matches("[data-paper-id]")) return new DOMRect(0, 0, 500, 200);
+      let top = -pane.scrollTop;
+      for (
+        let prev = this.previousElementSibling;
+        prev;
+        prev = prev.previousElementSibling
+      ) {
+        top +=
+          prev instanceof HTMLElement && prev.matches("[aria-hidden]")
+            ? parseFloat(prev.style.height)
+            : height(prev);
+      }
+      return new DOMRect(0, top, 500, height(this));
+    });
+  try {
+    const documents = Array.from({ length: 200 }, (_, i) => {
+      const id = String(i).padStart(3, "0");
+      return paper({ id, title: id });
+    });
+    await act(async () => useReaderStore.setState({ documents }));
+    await act(async () => {
+      pane.scrollTop = 4053;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    // Re-measure with the tall paper mounted, then scroll inside it.
+    await act(async () =>
+      useReaderStore.setState({ documents: [...documents] }),
+    );
+    await act(async () => {
+      pane.scrollTop += inset - 13;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    expect(row("100").getBoundingClientRect().top).toBe(-inset);
+    for (const layout of ["card", "table"] as const) {
+      await act(async () =>
+        useReaderStore.setState({
+          libraryPreferences: {
+            mode: "papers",
+            papers: { sort: "title", layout },
+          },
+        }),
+      );
+    }
+    expect(row("100").getBoundingClientRect().top).toBe(-inset);
+    await act(async () =>
+      useReaderStore.setState({ documents: documents.slice(1) }),
+    );
+    expect(row("100").getBoundingClientRect().top).toBe(-inset);
+    await act(async () => {
+      pane.scrollTop -= inset - 13;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () =>
+      useReaderStore.setState({
+        documents: documents.slice(1).filter((doc) => doc.id !== "100"),
+      }),
+    );
+    expect(row("101").getBoundingClientRect().top).toBe(-13);
+    await act(async () => usePaperUI.getState().setQuery("041"));
+    expect(pane.scrollTop).toBe(0);
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
 it("defaults to the table when no layout is saved", () => {
   expect(host.querySelectorAll(".paper-table-row")).toHaveLength(2);
   expect(button("表格").getAttribute("aria-selected")).toBe("true");
@@ -3153,6 +3539,10 @@ it("does not look up the AI title if applying it fails", async () => {
       )!
       .click(),
   );
+  expect(api.update).toHaveBeenLastCalledWith("a", {
+    title: "Suggested paper title",
+    metadata: { suggestedTitle: "" },
+  });
   expect(api.lookupMetadata).not.toHaveBeenCalled();
 });
 

@@ -8,6 +8,7 @@ import {
   type ChatTransport,
 } from "./chat-session";
 const input: ChatInput = {
+  focusedDocumentId: "doc",
   provider: "codex",
   prompt: "question",
   context: "",
@@ -40,7 +41,7 @@ function setup(
   const wait = deferred<void>();
   let emit!: (event: ChatStreamEvent) => void;
   let signal!: AbortSignal;
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages,
     stream: async (_, __, abort, callback) => {
       signal = abort;
@@ -64,6 +65,55 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 describe("chat request lifecycle", () => {
+  it("rejects stale or misrouted approvals and expires outstanding grants without a mounted panel", async () => {
+    vi.useFakeTimers();
+    const wait = deferred<undefined>();
+    const resolveApproval = vi.fn();
+    let emit!: (event: ChatStreamEvent) => void;
+    const session = new ChatSession({
+      messages: async () => [],
+      resolveApproval,
+      stream: async (documentId, input, _signal, receive, accepted) => {
+        emit = receive;
+        accepted({
+          id: "turn", sessionId: "s", documentId, userMessageId: input.userMessageId!,
+          status: "running", startedAt: "", provider: input.provider,
+        });
+        await wait.promise;
+      },
+    }, "s");
+    try {
+      await session.load();
+      const sending = session.send(input);
+      const request = {
+        id: "current", threadId: "s", turnId: "turn", attemptId: "a", itemId: "tool",
+        name: "bash", args: { command: "ls -R" }, deadline: new Date(Date.now() + 1000).toISOString(),
+      };
+      for (const patch of [
+        { id: "foreign", threadId: "other" },
+        { id: "old", turnId: "previous" },
+        { id: "expired", deadline: new Date(Date.now() - 1).toISOString() },
+      ]) emit({ event: "approval", data: { ...request, ...patch } });
+      emit({ event: "approval", data: request });
+      expect(session.getSnapshot().pending?.approvals?.map(({ request }) => request.id)).toEqual(["current"]);
+      await session.resolveApproval(request, "session");
+      expect(resolveApproval).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(session.getSnapshot().pending?.approvals).toHaveLength(0);
+      await session.resolveApproval(request, "approve");
+      const late = { ...request, id: "late", deadline: new Date(Date.now() + 1000).toISOString() };
+      emit({ event: "approval", data: late });
+      session.cancel();
+      await session.resolveApproval(late, "approve");
+      expect(resolveApproval).not.toHaveBeenCalled();
+      expect(session.getSnapshot().pending?.approvals).toBeUndefined();
+      wait.resolve(undefined);
+      await sending;
+    } finally {
+      session.dispose();
+      vi.useRealTimers();
+    }
+  });
   it("regenerates a failed question with the current provider and replaces all partial output", async () => {
     let history: Message[] = [];
     const requests: ChatInput[] = [];
@@ -74,6 +124,7 @@ describe("chat request lifecycle", () => {
           {
             ...message(request.userMessageId!, "user", request.prompt),
             skill: request.skill,
+            webSearch: request.webSearch,
           },
         ];
         if (requests.length === 1) {
@@ -93,7 +144,7 @@ describe("chat request lifecycle", () => {
         emit({ event: "done", data: { ok: true } });
       },
     );
-    const session = new ChatSession("doc", {
+    const session = new ChatSession({
       messages: async () => history,
       stream,
     });
@@ -102,6 +153,7 @@ describe("chat request lifecycle", () => {
       ...input,
       context: "original selection",
       skill: "review",
+      webSearch: true,
       readingLocation: { type: "pdf", page: 4 },
       attachments: [
         { id: "p4-b1", page: 4, label: "Figure", caption: "original" },
@@ -348,6 +400,59 @@ describe("chat request lifecycle", () => {
       savedId: "a",
     });
   });
+  it.each(["watching", "disconnected"] as const)(
+    "keeps the composer locked until stopping is acknowledged (%s)",
+    async (connection) => {
+      let run: ChatRun | undefined;
+      let history: Message[] = [];
+      const watch = deferred<void>();
+      const stop = deferred<void>();
+      const messages = vi.fn<ChatTransport["messages"]>(async () => history);
+      const latestRun = vi.fn(async () => run);
+      const stream = vi.fn<ChatTransport["stream"]>(async (_, request) => {
+        if (!request.userMessageId) throw new Error("Missing question ID");
+        history = [message(request.userMessageId, "user", request.prompt)];
+        run = {
+          id: "run",
+          documentId: "doc",
+          sessionId: "session",
+          userMessageId: request.userMessageId,
+          provider: request.provider,
+          status: "running",
+          startedAt: "2026-12-07",
+        };
+        if (connection === "watching") await watch.promise;
+      });
+      const session = new ChatSession({
+        stream,
+        messages,
+        latestRun,
+        continueRun: vi.fn(),
+        cancel: async () => {
+          watch.resolve();
+          await stop.promise;
+          if (!run) throw new Error("Missing run");
+          run = { ...run, status: "cancelled", resumable: true };
+        },
+      });
+      await session.load();
+      const sending = session.send(input);
+      if (connection === "disconnected") await sending;
+      messages.mockClear();
+      latestRun.mockClear();
+      session.cancel();
+      await session.send({ ...input, prompt: "next question" });
+      expect(session.getSnapshot().busy).toBe(true);
+      expect(stream).toHaveBeenCalledOnce();
+      expect(latestRun).not.toHaveBeenCalled();
+      expect(messages).not.toHaveBeenCalled();
+      stop.resolve();
+      await sending;
+      await vi.waitFor(() => expect(session.getSnapshot().busy).toBe(false));
+      expect(session.getSnapshot().pending?.run?.status).toBe("cancelled");
+      expect(chatRetryAction(session.getSnapshot())).toBeUndefined();
+    },
+  );
   it("unmount blocks callbacks, finally and stale message queries", async () => {
     const h = setup();
     await h.session.load();
@@ -466,11 +571,12 @@ describe("independent session lifecycle", () => {
       resume,
       cancel: vi.fn().mockResolvedValue(undefined),
     };
-    const session = new ChatSession("doc", io, "a");
+    const session = new ChatSession(io, "a");
     await session.load();
     expect(stream).not.toHaveBeenCalled();
     expect(resume).toHaveBeenCalledOnce();
     expect(session.getSnapshot().pending?.input.skill).toBe("review");
+    expect(session.getSnapshot().pending?.input.webSearch).toBe(false);
     expect(session.getSnapshot().busy).toBe(true);
     await vi.waitFor(() =>
       expect(session.getSnapshot().pending?.draft).toBe("restored"),
@@ -485,7 +591,7 @@ describe("independent session lifecycle", () => {
 
 it("releases the busy flag when checking an existing run fails before regeneration", async () => {
   const stream = vi.fn<ChatTransport["stream"]>();
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => [message("q", "user", "question")],
     stream,
     latestRun: vi
@@ -602,7 +708,7 @@ it("continues a checkpoint with the same question and completed tools without re
       emit({ event: "done", data: { ok: true } });
     },
   );
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => history,
     latestRun: async () => run,
     stream,
@@ -654,7 +760,7 @@ it("manual reconnect attaches an existing running run without a new generation",
       emit({ event: "done", data: { ok: true } });
     },
   );
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => history,
     latestRun: async () => run,
     stream,
@@ -682,7 +788,7 @@ it("does not offer regeneration while checkpoint status cannot be confirmed", as
     .fn<NonNullable<ChatTransport["latestRun"]>>()
     .mockResolvedValueOnce(undefined)
     .mockRejectedValue(new Error("offline"));
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => history,
     latestRun,
     stream,
@@ -724,7 +830,7 @@ it("keeps a definitive continuation rejection even when the old checkpoint remai
         409,
       ),
     );
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => history,
     latestRun: async () => run,
     stream,
@@ -771,7 +877,7 @@ it("keeps continuation available after an ambiguous network failure", async () =
   const continueRun = vi
     .fn<NonNullable<ChatTransport["continueRun"]>>()
     .mockRejectedValue(new TypeError("network unavailable"));
-  const session = new ChatSession("doc", {
+  const session = new ChatSession({
     messages: async () => history,
     latestRun: async () => run,
     stream,

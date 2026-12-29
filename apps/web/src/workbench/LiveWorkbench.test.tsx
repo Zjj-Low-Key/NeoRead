@@ -25,6 +25,7 @@ import { LiveWorkbench } from "./LiveWorkbench";
 import { WorkbenchActivityProvider, WorkbenchTaskList } from "./WorkbenchActivity";
 import { createWorkbenchComposerStore } from "./composer-store";
 
+vi.mock("@lobehub/icons", () => import("../provider-icons.test-fixtures"));
 vi.mock("@neoread/api", async (importOriginal) => {
   const original = await importOriginal<typeof NeoReadAPI>();
   return {
@@ -34,13 +35,17 @@ vi.mock("@neoread/api", async (importOriginal) => {
       aiConfig: vi.fn(),
       agentModels: vi.fn(async () => []),
       chatSessions: vi.fn(),
+      chatSession: vi.fn(),
+      customPromptPreferences: vi.fn(async () => ({ prompts: [] })),
       createChatSession: vi.fn(),
       forkChatSession: vi.fn(),
       updateChatSession: vi.fn(),
       startChatRun: vi.fn(),
       steerChatRun: vi.fn(),
+      resolveChatApproval: vi.fn(),
       sessionMessages: vi.fn(),
       chatWorkspaces: vi.fn(async () => []),
+      defaultChatWorkDirectory: vi.fn(),
       chooseChatWorkDirectory: vi.fn(),
       registerChatWorkspace: vi.fn(),
       renameChatWorkspace: vi.fn(),
@@ -75,11 +80,15 @@ vi.mock("../chat/MessageMarkdown", () => ({
   MessageMarkdown: ({ content }: { content: string }) => <div>{content}</div>,
 }));
 
-function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" | "activity") {
+function workbenchScenario(
+  scenario: "create" | "report" | "resave" | "sidebar" | "activity" | "scope",
+  composerStore = createWorkbenchComposerStore(),
+) {
   vi.clearAllMocks();
   const previousReader = useReaderStore.getState();
   const sessionId = `global-ui-${scenario}`;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("PointerEvent", MouseEvent);
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -113,21 +122,23 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
   });
   vi.mocked(api.aiConfig).mockResolvedValue(config);
   vi.mocked(api.chatSessions).mockImplementation(async () => [...catalog]);
-  vi.mocked(api.sessionMessages).mockImplementation(async () => [
-    ...transcript,
-  ]);
+  vi.mocked(api.chatSession).mockImplementation(async (id) => catalog.find((item) => item.id === id)!);
+  vi.mocked(api.sessionMessages).mockImplementation(async (_doc, id) =>
+    transcript.filter((message) => message.sessionId === id),
+  );
   vi.mocked(api.createChatSession).mockImplementation(
     async (_id, _provider, _title, workspaceId) => {
       const item: DocumentChatSession = {
         id: sessionId,
         documentId: "",
         title: "新会话",
+        hasMessages: false,
         provider: "api",
         createdAt: "",
         updatedAt: "",
         workDirectory:
           workspaceId === "research" ? "/tmp/research" : "/tmp/default-workspace",
-        workPermission: "read-only",
+        workPermission: "default",
       };
       catalog.push(item);
       return item;
@@ -242,8 +253,9 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
   vi.mocked(api.updateChatSession).mockImplementation(
     async (_id, sessionId, patch) => updateCatalogSession(sessionId, (current) => ({
       ...current,
+      workPermission: patch.workPermission ?? current.workPermission,
+      workExtensions: patch.workPermission === "default" ? false : patch.workExtensions ?? current.workExtensions,
       pinned: patch.pinned ?? current.pinned,
-      archived: patch.archived ?? current.archived,
     })),
   );
   let run: ChatRun;
@@ -276,6 +288,7 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
       updateCatalogSession(sessionId, (current) => ({
         ...current,
         title: current.latestRun ? current.title : input.prompt,
+        hasMessages: true,
         latestRun: run,
       }));
       transcript.push({
@@ -285,6 +298,8 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
         role: "user",
         content: input.prompt,
         libraries: input.libraries,
+        documentIds: input.documentIds,
+        skill: input.skill,
         createdAt: "",
       });
       return run;
@@ -299,8 +314,9 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
       const content = drafted || revision ? "请审阅报告。" : "读取了工作区文件";
       emit({ event: "delta", data: { text: content } });
       transcript.push({
-        id: revision ? "revised-report" : drafted ? "initial-report" : "global-answer",
-        documentId: "",
+        id: revision ? "revised-report" : drafted ? "initial-report" :
+          transcript.some((message) => message.id === "global-answer") ? `answer-${run.id}` : "global-answer",
+        documentId: run.documentId,
         sessionId: run.sessionId,
         role: "assistant",
         content,
@@ -395,7 +411,7 @@ function workbenchScenario(scenario: "create" | "report" | "resave" | "sidebar" 
         <TooltipProvider>
           <LiveWorkbench
             active
-            composerStore={createWorkbenchComposerStore()}
+            composerStore={composerStore}
             onSettings={openSettings}
             onAbout={openAbout}
             onQuickFind={() => {}}
@@ -423,6 +439,98 @@ it("keeps a cross-paper draft until the reader selects a library-capable model",
   await act(async () => useReaderStore.setState({ aiConfig: config }));
   expect(composerInput().value).toBe("对比这两篇论文的评测方法");
   expect(send().disabled).toBe(false);
+});
+
+it("keeps history without runs, drafts and live tasks while hiding renamed empty sessions", async () => {
+  const store = createWorkbenchComposerStore();
+  const { catalog, mount, host } = workbenchScenario("sidebar", store);
+  const history = catalog[0]!;
+  const run = history.latestRun!;
+  history.title = "默认会话";
+  history.hasMessages = true;
+  history.latestRun = undefined;
+  const empty = { ...history, id: "empty-reader", documentId: "paper", title: "已改名", hasMessages: false };
+  catalog.push(
+    empty,
+    { ...empty, id: "empty-new", title: "新会话", documentId: "" },
+    { ...empty, id: "draft", title: "保留草稿" },
+    { ...empty, id: "running", title: "执行中", latestRun: { ...run, sessionId: "running", status: "running" } },
+    { ...empty, id: "finished", title: "无消息的已结束任务", latestRun: { ...run, sessionId: "finished" } },
+  );
+  store.setState({ drafts: { draft: { prompt: "待发送" } } });
+  await mount();
+  const rows = host.querySelector('[aria-label="工作区会话"]')!;
+  expect(rows.textContent).toContain("默认会话");
+  expect(rows.textContent).not.toContain("已改名");
+  expect(rows.textContent).not.toContain("新会话");
+  expect(rows.textContent).not.toContain("无消息的已结束任务");
+  expect(rows.textContent).toContain("执行中");
+  expect(rows.textContent).toContain("保留草稿");
+  await act(async () => store.setState({ drafts: {} }));
+  expect(rows.textContent).not.toContain("保留草稿");
+});
+
+it("mentions a document without limiting tools or changing sessions when filtering history", async () => {
+  const { catalog, sessionId, mount, click, button, send, typeMessage, composerInput } =
+    workbenchScenario("scope");
+  const first = paper({ id: "focus-a", title: "论文 A" });
+  const second = paper({ id: "focus-b", title: "论文 B" });
+  catalog[0]!.relatedDocumentIds = [first.id];
+  catalog.push({
+    ...catalog[0]!, id: "secondary", title: "论文 B 的相关会话",
+    latestRun: undefined, relatedDocumentIds: [second.id],
+  });
+  useReaderStore.setState({ documents: [first, second] });
+  await mount();
+  expect(button("只看已归档会话")).toBeUndefined();
+  expect(button("论文 B 的相关会话")).toBeDefined();
+  await click("查看工作区");
+  await typeMessage("对比");
+  await click("提及文档");
+  await act(async () => document.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')!.click());
+  expect(composerInput().value).toBe("对比@《论文 A》 ");
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  await click("按文档筛选会话");
+  await click(second.title);
+  expect(button("查看工作区")).toBeUndefined();
+  expect(button("论文 B 的相关会话")).toBeDefined();
+  await click("工作区操作：research");
+  const menu = document.querySelector<HTMLElement>('[role="menu"][data-open]')!;
+  const bulk = [...menu.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === "删除全部会话");
+  expect(bulk?.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(composerInput().value).toBe("对比@《论文 A》 ");
+  await click("发送");
+  expect(api.startChatRun).toHaveBeenLastCalledWith("", sessionId, expect.objectContaining({ prompt: "对比@《论文 A》" }));
+  await send("再搜索论文 B");
+  for (const [, , input] of vi.mocked(api.startChatRun).mock.calls) {
+    expect(input.focusedDocumentId).toBeFalsy();
+    expect(input.libraries).toBeUndefined();
+    expect(input.documentIds).toBeUndefined();
+  }
+  expect(api.createChatSession).not.toHaveBeenCalled();
+});
+
+it("keeps independent unsent drafts when opening a search from another view", async () => {
+  const store = createWorkbenchComposerStore();
+  const { mount, click, clickMenuItem, composerInput, typeMessage } =
+    workbenchScenario("create", store);
+  await mount();
+  await typeMessage("整理批注");
+  await click("产出");
+  await act(async () => store.getState().requestDraft("搜索论文 A"));
+  expect(composerInput().value).toBe("搜索论文 A");
+  await typeMessage("搜索论文 A 的修订版");
+  await act(async () => store.getState().requestDraft("搜索论文 B"));
+  expect(composerInput().value).toBe("搜索论文 B");
+  await click("其他草稿");
+  await clickMenuItem("整理批注");
+  expect(composerInput().value).toBe("整理批注");
+  await click("其他草稿");
+  await clickMenuItem("搜索论文 A 的修订版");
+  expect(composerInput().value).toBe("搜索论文 A 的修订版");
+  expect(api.createChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
 });
 
 it("acknowledges only visible saved turns after sidebar scroll and a historical task jump", async () => {
@@ -574,6 +682,170 @@ it("acknowledges only visible saved turns after sidebar scroll and a historical 
   expect(host.querySelector('button[title="third"]')).not.toBeNull();
 });
 
+async function selectFullAccess(click: (name: string) => Promise<void>) {
+  await click("工作区权限，当前为默认权限");
+  const item = document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="完全权限"]')!;
+  await act(async () => item.click());
+}
+
+it("resolves the full access directory on send, keeps a denied draft and sends with default permissions without a grant", async () => {
+  const { mount, click, send, composerInput, button } = workbenchScenario("create");
+  vi.mocked(api.chatWorkspaces).mockResolvedValue([]);
+  vi.mocked(api.defaultChatWorkDirectory).mockResolvedValue({ directory: "/tmp/default-workspace" });
+  await mount();
+  expect(button("工作区权限，当前为默认权限")?.textContent).toContain("默认权限");
+  await selectFullAccess(click);
+  expect(api.defaultChatWorkDirectory).not.toHaveBeenCalled();
+  await send("保留这条草稿");
+  const dialog = document.querySelector('[role="alertdialog"]');
+  expect(dialog?.textContent).toContain("/tmp/default-workspace");
+  expect(dialog?.textContent).toContain("工作区外的文件");
+  await click("取消");
+  expect(api.createChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  expect(composerInput().value).toBe("保留这条草稿");
+  await click("工作区权限，当前为完全权限");
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="默认权限"]')!.click());
+  expect(button("工作区权限，当前为默认权限")).toBeDefined();
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  await click("发送");
+  expect(api.startChatRun).toHaveBeenCalledWith("", expect.any(String), expect.objectContaining({ prompt: "保留这条草稿" }));
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+});
+
+it("does not send or grant access when a workspace is missing or changes after confirmation", async () => {
+  const { mount, click, send, composerInput } = workbenchScenario("create");
+  vi.mocked(api.chatWorkspaces).mockResolvedValue([]);
+  vi.mocked(api.defaultChatWorkDirectory)
+    .mockRejectedValueOnce(new Error("默认工作区不可用"))
+    .mockResolvedValueOnce({ directory: "/tmp/old" });
+  await mount();
+  await selectFullAccess(click);
+  await send("检查文件");
+  expect(toast.error).toHaveBeenCalledWith("默认工作区不可用");
+  expect(api.createChatSession).not.toHaveBeenCalled();
+  await click("发送");
+  await click("信任并发送");
+  expect(toast.error).toHaveBeenCalledWith("工作区或权限已变化，请重新确认。");
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  expect(composerInput().value).toBe("检查文件");
+});
+
+it("keeps the first turn local if the created session has no workspace", async () => {
+  const { mount, send, composerInput } = workbenchScenario("create");
+  vi.mocked(api.createChatSession).mockResolvedValueOnce({
+    id: "unassigned", documentId: "", title: "新会话", provider: "api",
+    createdAt: "", updatedAt: "", workPermission: "default",
+  });
+  await mount();
+  await send("检查论文");
+  expect(toast.error).toHaveBeenCalledWith("工作区已不可用，请选择其他工作区。");
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  expect(composerInput().value).toBe("检查论文");
+});
+it.each(["permission", "directory"])("resumes the same draft after %s failure and catalog polling", async (failure) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { mount, send, click, button, composerInput, catalog } = workbenchScenario("create");
+  const id = `unfinished-${failure}`;
+  const directory = failure === "permission" ? "/tmp/default-workspace" : "/tmp/actual";
+  vi.mocked(api.createChatSession).mockImplementationOnce(async () => {
+    const session: DocumentChatSession = {
+      id, documentId: "", title: "新会话", provider: "api", createdAt: "", updatedAt: "",
+      workDirectory: directory, workPermission: "default",
+    };
+    catalog.push(session);
+    return session;
+  });
+  if (failure === "permission")
+    vi.mocked(api.updateChatSession).mockRejectedValueOnce(new Error("权限未保存"));
+  await mount();
+  await selectFullAccess(click);
+  await send("检查工作区");
+  await click("信任并发送");
+  expect(toast.error).toHaveBeenCalledWith(failure === "permission" ? "权限未保存" : "工作区或权限已变化，请重新确认。");
+  const polls = vi.mocked(api.chatSessions).mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(vi.mocked(api.chatSessions).mock.calls.length).toBeGreaterThan(polls);
+  expect(composerInput().value).toBe("检查工作区");
+  expect(button("工作区权限，当前为完全权限")).toBeDefined();
+  await click("发送");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(directory);
+  await click("取消");
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  expect(api.updateChatSession).toHaveBeenCalledTimes(failure === "permission" ? 1 : 0);
+  expect(composerInput().value).toBe("检查工作区");
+  await click("发送");
+  await click("信任并发送");
+  expect(api.createChatSession).toHaveBeenCalledTimes(1);
+  expect(api.deleteChatSession).not.toHaveBeenCalled();
+  expect(api.updateChatSession).toHaveBeenLastCalledWith("", id, {
+    workPermission: "full-access",
+    workExtensions: false,
+    trustedDirectory: directory,
+  });
+  expect(api.startChatRun).toHaveBeenCalledExactlyOnceWith("", id, expect.objectContaining({ prompt: "检查工作区" }));
+  expect(vi.mocked(api.updateChatSession).mock.invocationCallOrder.at(-1))
+    .toBeLessThan(vi.mocked(api.startChatRun).mock.invocationCallOrder[0]!);
+});
+
+it("does not mistake a lost permission response for permission to send after a downgrade", async () => {
+  const { mount, send, click, catalog } = workbenchScenario("create");
+  vi.mocked(api.updateChatSession).mockImplementationOnce(async () => {
+    catalog[0] = { ...catalog[0]!, workPermission: "full-access", workExtensions: true };
+    throw new Error("响应丢失");
+  });
+  await mount();
+  await selectFullAccess(click);
+  await send("降权后再发");
+  await act(async () => document.querySelector<HTMLElement>('[role="checkbox"][aria-label="信任项目扩展和 MCP"]')!.click());
+  await click("信任并发送");
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  await click("工作区权限，当前为完全权限");
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="默认权限"]')!.click());
+  await click("发送");
+  expect(api.createChatSession).toHaveBeenCalledTimes(1);
+  expect(api.updateChatSession).toHaveBeenLastCalledWith("", catalog[0]!.id, { workPermission: "default" });
+  expect(catalog[0]).toMatchObject({ workPermission: "default", workExtensions: false });
+  expect(api.startChatRun).toHaveBeenCalledTimes(1);
+});
+
+it("starts a default task without granting full access and approves only its pending command", async () => {
+  const { host, button, click, mount, send, sessionId } = workbenchScenario("create");
+  const finish = vi.mocked(watchChatRun).getMockImplementation()!;
+  let resume!: () => void;
+  vi.mocked(watchChatRun).mockImplementationOnce(async (doc, threadId, turnId, signal, emit) => {
+    emit({ event: "approval", data: {
+      id: "shell", threadId, turnId, attemptId: "a", itemId: "item",
+      name: "bash", args: { command: "printf '%s' '<script>hello</script>'" },
+      deadline: new Date(Date.now() + 30_000).toISOString(),
+    } });
+    await new Promise<void>((resolve) => { resume = resolve; });
+    emit({ event: "approval_end", data: { id: "shell", decision: "approve" } });
+    await finish(doc, threadId, turnId, signal, emit);
+  });
+  vi.mocked(api.resolveChatApproval).mockImplementationOnce(async () => {
+    resume();
+    return { ok: true as const };
+  });
+  await mount();
+  await send("检查命令");
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+  expect(vi.mocked(api.startChatRun).mock.calls[0]![2].approvalPolicy).toBeUndefined();
+  expect(host.textContent).toContain("printf '%s' '<script>hello</script>'");
+  expect(host.querySelector("script")).toBeNull();
+  expect(button("本会话记住此操作")).toBeUndefined();
+  await click("允许一次");
+  expect(api.resolveChatApproval).toHaveBeenCalledExactlyOnceWith(
+    "", sessionId, "global-run-0", "shell", "approve", expect.any(AbortSignal),
+  );
+  expect(button("允许一次")).toBeUndefined();
+  expect(host.textContent).toContain("读取了工作区文件");
+});
+
 it("registers a workspace independently and sends a global task in its group", async () => {
   const { host, button, click, clickMenuItem, activeDraftRow, send, openSettings, openAbout, sessionId, mount } = workbenchScenario("create");
   await mount();
@@ -619,7 +891,21 @@ it("registers a workspace independently and sends a global task in its group", a
   expect(api.createChatSession).not.toHaveBeenCalled();
   expect(button("research")?.getAttribute("aria-current")).toBe("location");
   expect(activeDraftRow()).toBeDefined();
+  await selectFullAccess(click);
   await send("查看工作区");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("/tmp/research");
+  expect(api.updateChatSession).not.toHaveBeenCalled();
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  const extensions = document.querySelector<HTMLElement>('[role="checkbox"][aria-label="信任项目扩展和 MCP"]')!;
+  expect(extensions.getAttribute("aria-checked")).toBe("false");
+  await act(async () => extensions.click());
+  await click("信任并发送");
+  expect(api.updateChatSession).toHaveBeenCalledExactlyOnceWith("", sessionId, {
+    workPermission: "full-access",
+    workExtensions: true,
+    trustedDirectory: "/tmp/research",
+  });
+  expect(api.updateChatSession).toHaveBeenCalledBefore(vi.mocked(api.startChatRun));
   expect(api.createChatSession).toHaveBeenCalledExactlyOnceWith(
     "",
     "api",
@@ -631,8 +917,6 @@ it("registers a workspace independently and sends a global task in its group", a
     sessionId,
     expect.objectContaining({
       prompt: "查看工作区",
-      libraries: ["papers"],
-      documentIds: undefined,
     }),
   );
   await vi.waitFor(
@@ -645,7 +929,8 @@ it("registers a workspace independently and sends a global task in its group", a
 });
 
 it("steers an active report revision and only saves the latest approved draft", async () => {
-  const { host, button, click, openArtifacts, typeMessage, composerInput, enter, send, review, approval, catalog, initialDraft, revisedDraft, finishSave, finishRevision, confirmInstruction, sessionId, mount } = workbenchScenario("report");
+  const store = createWorkbenchComposerStore();
+  const { host, button, click, openArtifacts, typeMessage, composerInput, enter, send, review, approval, catalog, initialDraft, revisedDraft, finishSave, finishRevision, confirmInstruction, sessionId, mount } = workbenchScenario("report", store);
   await mount();
   await click("查看工作区");
   await send("起草检查报告");
@@ -658,7 +943,7 @@ it("steers an active report revision and only saves the latest approved draft", 
   await click("查看工作区");
   expect(button("继续修改")).toBeUndefined();
 
-  // The task reads the library the user was last in.
+  // Changing library tabs must not silently narrow the conversation.
   await act(async () =>
     useReaderStore.setState({ libraryPreferences: { mode: "books" } }),
   );
@@ -667,12 +952,21 @@ it("steers an active report revision and only saves the latest approved draft", 
   expect(api.startChatRun).toHaveBeenLastCalledWith(
     "",
     sessionId,
-    expect.objectContaining({ prompt: "补充检查结果", libraries: ["books"] }),
+    expect.objectContaining({ prompt: "补充检查结果" }),
   );
+  const revisionInput = vi.mocked(api.startChatRun).mock.calls.at(-1)?.[2];
+  expect(revisionInput?.libraries).toBeUndefined();
+  expect(revisionInput?.documentIds).toBeUndefined();
   expect(button("停止生成")).toBeDefined();
   expect(button("发送")).toBeUndefined();
-  const watches = vi.mocked(watchChatRun).mock.calls.length;
   await typeMessage("  请核对第二项  ");
+  await act(async () => store.getState().requestDraft("查找另一篇论文"));
+  expect(composerInput().value).toBe("查找另一篇论文");
+  expect(button("停止生成")).toBeUndefined();
+  await click("查看工作区");
+  expect(button("停止生成")).toBeDefined();
+  expect(composerInput().value).toBe("  请核对第二项  ");
+  const watches = vi.mocked(watchChatRun).mock.calls.length;
   await enter({ isComposing: true });
   await enter({ shiftKey: true });
   expect(api.steerChatRun).not.toHaveBeenCalled();
@@ -837,6 +1131,7 @@ it("preserves workspace navigation and report provenance through deleting all wo
     "研究资料",
   );
   expect(button("研究资料")).toBeDefined();
+  vi.mocked(api.updateChatSession).mockClear();
   await click("工作区操作：研究资料");
   await clickMenuItem("删除全部会话");
   const dialog = document.querySelector('[role="alertdialog"]');
@@ -846,11 +1141,7 @@ it("preserves workspace navigation and report provenance through deleting all wo
   expect(api.deleteChatWorkspaceSessions).toHaveBeenCalledExactlyOnceWith(
     "research",
   );
-  expect(api.updateChatSession).not.toHaveBeenCalledWith(
-    "",
-    sessionId,
-    expect.objectContaining({ archived: expect.anything() }),
-  );
+  expect(api.updateChatSession).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(button("查看工作区")).toBeUndefined());
   expect(host.querySelector('[data-message-id="global-answer"]')).toBeNull();
   expect(activeDraftRow()).toBeUndefined();
@@ -862,6 +1153,79 @@ it("preserves workspace navigation and report provenance through deleting all wo
   expect(host.querySelector('[data-message-id="global-answer"]')).toBeNull();
 });
 
+it.each([true, false])("recovers a pending draft after workspace deletion (deleted: %s)", async (deleted) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { mount, click, clickMenuItem, send, composerInput, button, catalog } = workbenchScenario("sidebar");
+  const history = catalog[0]!;
+  let next = 0;
+  vi.mocked(api.createChatSession).mockImplementation(async (_doc, provider, _title, workspaceId) => {
+    const session: DocumentChatSession = {
+      id: `draft-${deleted}-${++next}`, documentId: "", title: "新会话", provider,
+      createdAt: "", updatedAt: "", workPermission: "default",
+      workDirectory: workspaceId === "research" ? "/tmp/research" : "/tmp/default-workspace",
+    };
+    catalog.push(session);
+    return session;
+  });
+  vi.mocked(api.updateChatSession)
+    .mockRejectedValueOnce(new Error("权限未保存"))
+    .mockRejectedValueOnce(new Error("权限未保存"));
+  await mount();
+  await selectFullAccess(click);
+  await send("默认工作区的草稿");
+  await click("信任并发送");
+  const other = catalog[1]!;
+  await click("在research新建会话");
+  await selectFullAccess(click);
+  await send("研究草稿");
+  await click("信任并发送");
+  const pending = catalog[2]!;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await click("工作区操作：research");
+  await clickMenuItem("删除全部会话");
+  if (!deleted) vi.mocked(api.deleteChatWorkspaceSessions).mockRejectedValueOnce(new Error("删除失败"));
+  vi.mocked(api.chatSessions).mockRejectedValueOnce(new Error("列表暂不可用"));
+  await click("删除全部会话");
+  if (!deleted) {
+    expect(toast.error).toHaveBeenCalledWith("删除失败");
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await click("发送");
+  }
+  expect(toast.error).toHaveBeenCalledWith("列表暂不可用");
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  expect(api.createChatSession).toHaveBeenCalledTimes(2);
+  await click("在默认工作区新建会话");
+  expect(composerInput().value).toBe("默认工作区的草稿");
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await click("在research新建会话");
+  expect(composerInput().value).toBe("研究草稿");
+  expect(button("工作区权限，当前为完全权限")).toBeDefined();
+  await click("发送");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("/tmp/research");
+  await click("取消");
+  expect(api.createChatSession).toHaveBeenCalledTimes(2);
+  expect(api.startChatRun).not.toHaveBeenCalled();
+  await click("发送");
+  await click("信任并发送");
+  const target = deleted ? `draft-${deleted}-3` : pending.id;
+  expect(api.createChatSession).toHaveBeenCalledTimes(deleted ? 3 : 2);
+  expect(api.updateChatSession).toHaveBeenLastCalledWith("", target, {
+    workPermission: "full-access", trustedDirectory: "/tmp/research", workExtensions: false,
+  });
+  expect(api.startChatRun).toHaveBeenCalledExactlyOnceWith("", target, expect.objectContaining({ prompt: "研究草稿" }));
+  expect(catalog.includes(history)).toBe(!deleted);
+  expect(catalog).toContain(other);
+  expect(api.deleteChatSession).not.toHaveBeenCalled();
+  await click("在默认工作区新建会话");
+  expect(composerInput().value).toBe("默认工作区的草稿");
+  await click("发送");
+  await click("信任并发送");
+  expect(api.startChatRun).toHaveBeenLastCalledWith("", other.id, expect.objectContaining({ prompt: "默认工作区的草稿" }));
+  expect(api.createChatSession).toHaveBeenCalledTimes(deleted ? 3 : 2);
+});
 it("copies, forks and permanently deletes sessions after confirmation", async () => {
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -900,6 +1264,7 @@ it("copies, forks and permanently deletes sessions after confirmation", async ()
   vi.mocked(api.aiConfig).mockResolvedValue({ primary: "api", models: {}, capabilities: {} } as AIConfig);
   vi.mocked(api.chatWorkspaces).mockResolvedValue([workspace]);
   vi.mocked(api.chatSessions).mockImplementation(async () => [...catalog]);
+  vi.mocked(api.chatSession).mockImplementation(async (id) => catalog.find((item) => item.id === id)!);
   vi.mocked(api.sessionMessages).mockResolvedValue([]);
   vi.mocked(api.forkChatSession)
     .mockRejectedValueOnce(new Error("此会话尚无已完成的回复"))
@@ -937,12 +1302,12 @@ it("copies, forks and permanently deletes sessions after confirmation", async ()
       </TooltipProvider>,
     ));
     expect(host.querySelector(".workbench-trash-nav")).toBeNull();
-    const archivedButton = await vi.waitFor(() => {
+    const originalButton = await vi.waitFor(() => {
       const item = button(original.title);
       expect(item).toBeDefined();
       return item!;
     }, { timeout: 4500 });
-    await act(async () => archivedButton.dispatchEvent(new MouseEvent("contextmenu", {
+    await act(async () => originalButton.dispatchEvent(new MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
       button: 2,
@@ -951,6 +1316,7 @@ it("copies, forks and permanently deletes sessions after confirmation", async ()
     })));
     const contextPopup = document.querySelector('[data-slot="context-menu-content"]');
     expect(contextPopup).not.toBeNull();
+    expect(contextPopup!.textContent).not.toContain("归档");
     const copy = [...contextPopup!.querySelectorAll<HTMLElement>('[role="menuitem"]')]
       .find((el) => el.textContent.trim() === "复制 Session ID");
     await click(copy);
@@ -983,6 +1349,7 @@ it("copies, forks and permanently deletes sessions after confirmation", async ()
 
     await openOriginalActions();
     expect(menuItem("删除")).toBeDefined();
+    expect(menuItem("归档")).toBeUndefined();
     expect(menuItem("移到回收站")).toBeUndefined();
     await act(async () => menu().dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
@@ -1090,6 +1457,7 @@ it("keeps an unsent automation draft after a rejected save and opens the exact h
   });
   const history: WorkbenchAutomationRun[] = [];
   vi.mocked(api.chatSessions).mockImplementation(async () => history.length ? [session] : []);
+  vi.mocked(api.chatSession).mockResolvedValue(session);
   vi.mocked(api.workbenchAutomations).mockImplementation(async () => [...tasks]);
   vi.mocked(api.workbenchAutomationRuns).mockImplementation(async () => [...history]);
   vi.mocked(api.workbenchAutomationRunsForSession).mockImplementation(async () => [...history]);
@@ -1324,6 +1692,7 @@ it("restores unsent new-task and thread drafts after either workbench close", as
   vi.mocked(api.aiConfig).mockResolvedValue(config);
   vi.mocked(api.chatWorkspaces).mockResolvedValue([]);
   vi.mocked(api.chatSessions).mockResolvedValue([thread]);
+  vi.mocked(api.chatSession).mockResolvedValue(thread);
   vi.mocked(api.sessionMessages).mockResolvedValue([]);
   vi.mocked(api.workbenchArtifacts).mockResolvedValue([]);
   vi.mocked(api.workbenchAutomationRunsForSession).mockResolvedValue([]);
@@ -1356,13 +1725,13 @@ it("restores unsent new-task and thread drafts after either workbench close", as
         .set!.call(prompt(), text);
       prompt().dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click("指定文档");
-    await click(documentTitle, document.querySelector('[aria-label="可选文档"]')!);
-    await click("指定文档");
+    await click("提及文档");
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((item) => item.textContent.includes(documentTitle))!;
+    await act(async () => option.click());
   };
   const expectDraft = (text: string, documentTitle: string) => {
-    expect(prompt().value).toBe(text);
-    expect(button(`移除《${documentTitle}》`)).toBeDefined();
+    expect(prompt().value).toBe(`${text}@《${documentTitle}》 `);
   };
   const reopen = () => click("打开工作台");
   const expectClosed = () => {
@@ -1411,16 +1780,14 @@ it("restores unsent new-task and thread drafts after either workbench close", as
       "",
       thread.id,
       expect.objectContaining({
-        prompt: "继续现有任务",
-        libraries: ["papers"],
-        documentIds: ["draft-book"],
+        prompt: "继续现有任务@《Draft Book》",
       }),
     );
     await click("关闭工作台");
     await reopen();
     expectDraft("整理新任务", "Draft Paper");
     await click(thread.title);
-    expectDraft("", "Draft Book");
+    expect(prompt().value).toBe("");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -1484,6 +1851,7 @@ it.each(["folders", "paper trash"] as const)("only applies the reviewed Workbenc
   vi.mocked(api.aiConfig).mockResolvedValue(config);
   vi.mocked(api.chatWorkspaces).mockResolvedValue([]);
   vi.mocked(api.chatSessions).mockResolvedValue([thread]);
+  vi.mocked(api.chatSession).mockResolvedValue(thread);
   vi.mocked(api.workbenchArtifacts).mockResolvedValue([]);
   vi.mocked(api.workbenchAutomationRunsForSession).mockResolvedValue([]);
   vi.mocked(api.sessionMessages).mockImplementation(async () => [

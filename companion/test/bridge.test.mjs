@@ -31,8 +31,19 @@ test('paired bridge reads only PDFs, submits to desktop Agent, streams before co
     const base = `/api/documents/${doc}`, sessions = `${base}/chat-sessions`, runs = `${sessions}/${session}/runs/${run}`;
     if (req.url === '/api/documents') return json(res, [{ id: doc, title: '测试论文', type: 'pdf', library: 'papers', favorite: true, readingStatus: 'reading', folders: ['机器学习/视觉'], metadata: { translatedTitle: '测试', privateKey: 'not-shared' } }, { id: excluded, type: 'pdf', library: 'books' }]);
     if (req.url === '/api/preferences/library') return json(res, { papers: { categories: ['空目录', '机器学习/视觉'], subcategoryItems: false } });
-    if (req.url === `${base}/blocks`) return json(res, [{ id: 'p1-b1', page: 1, label: 'image', image: 'private/path.png', text: 'A figure' }]);
-    if (req.url === `${base}/translations`) return json(res, [{ blockId: 'p1-b1', status: 'complete', sentences: [{ source: 'A figure', target: '图一' }] }]);
+    if (req.url === `${base}/blocks`) return json(res, [
+      { id: 'p1-b1', page: 1, label: 'image', image: 'private/path.png', text: 'A figure' },
+      { id: 'p1-b2', page: 1, label: 'text', text: 'Equation', mathText: 'Equation¹' },
+      { id: 'p2-b1', page: 2, label: 'text', text: 'one.' }
+    ]);
+    if (req.url === `${base}/translations`) return json(res, [
+      { blockId: 'p1-b1', status: 'complete', sentences: [{ source: 'A figure', target: '图一' }] },
+      { blockId: 'p1-b2', status: 'complete', group: { members: ['p1-b2', 'p2-b1'], generation: 'not-shared' },
+        sentences: [{ source: 'Equation one.', target: '公式一。', paragraphStart: true, parts: [
+          { blockId: 'p1-b2', page: 1, start: 0, end: 8, sourceHash: 'not-shared' },
+          { blockId: 'p2-b1', page: 2, start: 0, end: 4 }
+        ] }] }
+    ]);
     if (req.url === `${base}/original-integrity`) {
       originalChecks++;
       return json(res, { changed: true, deferred: true, hash: 'not-shared', detachedMarks: ['not-shared'] }, originalStatus);
@@ -102,6 +113,12 @@ test('paired bridge reads only PDFs, submits to desktop Agent, streams before co
   const paper = await (await fetchVia(path, auth)).json();
   assert.equal(paper.blocks[0].image, true);
   assert.equal(paper.blocks[0].translation.sentences[0].target, '图一');
+  const continuation = paper.blocks[1];
+  assert.equal(continuation.mathText, 'Equation¹');
+  assert.deepEqual(continuation.translation.group.members, ['p1-b2', 'p2-b1']);
+  assert.equal(continuation.translation.sentences[0].paragraphStart, true);
+  assert.deepEqual(continuation.translation.sentences[0].parts[1], { blockId: 'p2-b1', page: 2, start: 0, end: 4 });
+  assert.doesNotMatch(JSON.stringify(paper), /not-shared|private\/path/);
   assert.equal(originalChecks, 0, 'ordinary refresh must not check the original');
   assert.equal((await fetchVia(`${path}/edition`)).status, 401);
   assert.equal((await fetchVia(`/v1/papers/${excluded}/edition`, auth)).status, 404);

@@ -1,10 +1,12 @@
 import { FormulaRow } from "./FormulaRow";
+import type { FootnoteGroup } from "./pdf-footnotes";
 import type { PDFBlock, TranslationBlock } from "@neoread/core";
 import { blockImageURL } from "@neoread/api";
 import { Button } from "@neoread/ui/components/button";
 import { BlockActions } from "../BlockActions";
 import { paragraphTools, preservedLabels } from "./paragraph-tools";
 import {
+  Fragment,
   lazy,
   Suspense,
   useEffect,
@@ -116,7 +118,7 @@ export function TranslationText({
     : [];
   return (
     <ErrorBoundary
-      resetKey={props.translation}
+      resetKey={props.preview ?? props.translation}
       fallback={<p className="translation-warning">{t("此段无法显示")}</p>}
     >
       {tools.length > 0 && (
@@ -197,12 +199,118 @@ function sourceText(
     ),
   );
 }
+type Footnotes = {
+  groups: FootnoteGroup[];
+  ranges?: ReadonlyMap<number, PDFBlock>;
+  control: (
+    note: PDFBlock,
+    index: number,
+    side: "source" | "target",
+  ) => ReactNode;
+  open: ReadonlySet<string>;
+  toggle: (notes: PDFBlock[], expanded: boolean) => void;
+};
+
+// Keep the original sentence indices for search, selection and annotations.
+function foldSentences(
+  nodes: ReactNode[],
+  side: "source" | "target",
+  notes?: Footnotes,
+) {
+  if (!notes?.ranges) return nodes;
+  const seen = new Set<string>();
+  const result: ReactNode[] = [];
+  for (let i = 0; i < nodes.length;) {
+    const note = notes.ranges.get(i);
+    if (!note) {
+      result.push(nodes[i++]);
+      continue;
+    }
+    const start = i++;
+    while (notes.ranges.get(i) === note) i++;
+    const button = !seen.has(note.id) && notes.control(note, start, side);
+    seen.add(note.id);
+    const expanded = notes.open.has(note.id);
+    // Both source and target annotations use paragraph-relative offsets.
+    // Keep every original sentence in the text stream while it is hidden.
+    const Tag = side === "source" ? "span" : "div";
+    result.push(
+      <Tag
+        key={"note-" + start}
+        className="pdf-footnote"
+        hidden={!expanded && !button}
+        style={expanded || button ? { display: "block" } : undefined}
+        data-footnote={button ? note.id : undefined}
+      >
+        {button}
+        <Tag hidden={!expanded} className={expanded ? "block me-7" : undefined}>
+          {nodes.slice(start, i)}
+        </Tag>
+      </Tag>,
+    );
+  }
+  return result;
+}
+
+function renderSentence(
+  text: string,
+  sentence: number,
+  side: "source" | "target",
+  footnotes: Footnotes | undefined,
+  render: (text: string) => ReactNode,
+) {
+  if (!footnotes) return render(text);
+  const markers = footnotes.groups
+    .flatMap((group) => {
+      const mark = group[side];
+      return mark?.sentence === sentence
+        ? [{ ...mark, notes: group.notes }]
+        : [];
+    })
+    .sort((a, b) => a.start - b.start);
+  if (!markers.length) return render(text);
+  const content: ReactNode[] = [];
+  let offset = 0;
+  for (const { start, end, label, notes } of markers) {
+    const expanded = notes.every((note) => footnotes.open.has(note.id));
+    content.push(
+      <Fragment key={start}>
+        {render(text.slice(offset, start))}
+        <Button
+          variant="ghost"
+          className="pdf-footnote-ref"
+          data-footnote={notes.find((note) => footnotes.open.has(note.id))?.id}
+          data-footnote-marker={text.slice(start, end)}
+          aria-label={t("脚注 {{number}}", { number: label })}
+          aria-expanded={expanded}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ")
+              event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            footnotes.toggle(notes, !expanded);
+          }}
+        >
+          {label}
+        </Button>
+      </Fragment>,
+    );
+    offset = end;
+  }
+  if (offset < text.length)
+    content.push(<Fragment key="end">{render(text.slice(offset))}</Fragment>);
+  return content;
+}
+
 /** A reflowed source paragraph whose sentences hover with their translation. */
 export function ReflowSource({
   block,
   translation,
   onCitation,
+  footnotes,
 }: {
+  footnotes?: Footnotes;
   block: DisplayBlock;
   translation?: TranslationBlock;
   /** Citation and figure links preview on hover and jump on click. */
@@ -212,25 +320,36 @@ export function ReflowSource({
   if (!text.trim()) return null;
   return (
     <div className="reflow-source" data-reflow-source={block.id}>
-      {reflowSourceParts(text, translation).map(
-        ({ text: part, display }, i) => (
-          <span
-            key={i}
-            className="reflow-sentence"
-            data-source-sentence={i}
-            data-anchor={display ? part : undefined}
-          >
-            {sourceText(display ?? part, block.id, onCitation)}
-          </span>
+      {foldSentences(
+        reflowSourceParts(text, translation).map(
+          ({ text: part, display }, i) => (
+            <span
+              key={i}
+              className="reflow-sentence"
+              data-source-sentence={i}
+              data-paragraph-start={
+                translation?.sentences[i]?.paragraphStart || undefined
+              }
+              data-anchor={display ? part : undefined}
+            >
+              {renderSentence(display ?? part, i, "source", footnotes, (text) =>
+                sourceText(text, block.id, onCitation),
+              )}
+            </span>
+          ),
         ),
+        "source",
+        footnotes,
       )}
     </div>
   );
 }
 
 function TranslationContent({
+  footnotes,
   block,
   translation,
+  preview,
   documentId,
   paused = false,
   linked = [],
@@ -245,9 +364,12 @@ function TranslationContent({
   formulaOriginal = false,
   tableOriginal = false,
 }: {
+  footnotes?: Footnotes;
   // PDF blocks and EPUB paragraphs share these fields.
   block: DisplayBlock;
   translation?: TranslationBlock;
+  /** Display only: no sentence anchors for selection, annotation or AI context. */
+  preview?: TranslationBlock["sentences"];
   documentId: string;
   /**
    * Explicitly requests this one block, replacing any finished translation;
@@ -391,6 +513,11 @@ function TranslationContent({
     );
   const preserve =
     preservedLabels.includes(block.label) || (asset && !block.caption);
+  const sentences =
+    preview ??
+    (translation?.status === "complete" || preservedFailure
+      ? translation?.sentences
+      : undefined);
   return (
     <>
       {table}
@@ -404,29 +531,44 @@ function TranslationContent({
             onCitation={onCitation}
           />
         )
-      ) : translation &&
-        (translation.status === "complete" || preservedFailure) ? (
-        <div className="translation-complete">
+      ) : sentences ? (
+        <div
+          className="translation-complete"
+          data-preview={preview ? true : undefined}
+        >
           <div
             className="translation-sentences"
             data-translation-block={markTranslation ? block.id : undefined}
           >
-            {translation.sentences.map((sentence, i) => (
-              <div
-                key={i}
-                className="translation-sentence"
-                data-sentence={i}
-                data-linked={linked.includes(i) || undefined}
-              >
-                <MessageMarkdown
-                  content={sentence.target}
-                  blockId={block.id}
-                  onCitation={onCitation}
-                />
-              </div>
-            ))}
+            {foldSentences(
+              sentences.map((sentence, i) => (
+                <div
+                  key={i}
+                  className="translation-sentence"
+                  data-sentence={preview ? undefined : i}
+                  data-paragraph-start={sentence.paragraphStart || undefined}
+                  data-linked={(!preview && linked.includes(i)) || undefined}
+                >
+                  {renderSentence(
+                    sentence.target,
+                    i,
+                    "target",
+                    footnotes,
+                    (content) => (
+                      <MessageMarkdown
+                        content={content}
+                        blockId={block.id}
+                        onCitation={onCitation}
+                      />
+                    ),
+                  )}
+                </div>
+              )),
+              "target",
+              footnotes,
+            )}
           </div>
-          {preservedFailure}
+          {!preview && preservedFailure}
         </div>
       ) : (
         <div className="translation-pending" role="status">

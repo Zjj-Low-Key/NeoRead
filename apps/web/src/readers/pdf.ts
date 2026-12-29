@@ -43,6 +43,7 @@ import { selectSentence } from "./sentence-selection";
 import { installPDFExternalLinks } from "./pdf-external-links";
 import { resolvePDFCitation } from "./pdf-citations";
 import { pdfObjectColors } from "./pdf-dark-mode";
+import { PDFPaperProbe } from "./pdf-paper";
 import { defaultTheme, installPDFMathFontText } from "@neoread/core";
 import { pdfCanvasDocument } from "../pdf-canvas-options";
 import { t } from "../i18n";
@@ -141,6 +142,7 @@ export class PDFReaderAdapter implements ReaderAdapter {
   private textScale: PDFTextLayerScale;
   private figureLinks: PDFFigureLinks;
   private ocrText: PDFOCRText;
+  private paper = new PDFPaperProbe(() => this.theme.mode === "dark");
   constructor(
     private container: HTMLElement,
     private events: ReaderEvents,
@@ -219,6 +221,7 @@ export class PDFReaderAdapter implements ReaderAdapter {
     );
     this.bus.on("scalechanging", () => {
       if (this.disposed) return;
+      this.announceZoom();
       this.textScale.update();
       if (!this.resizingViewport) this.viewport.scaleChanged();
     });
@@ -260,6 +263,7 @@ export class PDFReaderAdapter implements ReaderAdapter {
     this.bus.on(
       "pagerendered",
       (event: {
+        cssTransform?: boolean;
         error?: unknown;
         isDetailView?: boolean;
         source?: { div?: HTMLElement };
@@ -276,6 +280,9 @@ export class PDFReaderAdapter implements ReaderAdapter {
         // A detail canvas sharpens part of a page already laid out; overlays
         // are positioned relative to the page and need no repaint.
         if (event?.isDetailView) return;
+        // A CSS-only rescale (zoom steps) redraws nothing: keep the sample.
+        if (event.source?.div && !event.error && !event.cssTransform)
+          this.paper.sample(event.source.div);
         this.paintHighlights();
         this.locationHighlight.paint();
         this.navigation.repaint();
@@ -393,15 +400,25 @@ export class PDFReaderAdapter implements ReaderAdapter {
     return this.pdf?.numPages ?? 0;
   }
   getLocation(): PDFLocation {
-    const page = this.viewer.getPageView(this.location.page - 1)?.div as
-      HTMLElement | undefined;
-    const bounds = page?.getBoundingClientRect();
-    if (!bounds?.height || !bounds.width)
-      return { type: "pdf", page: this.location.page };
     const viewport = this.container.getBoundingClientRect();
+    let page = this.location.page;
+    const node = this.viewer.getPageView(page - 1)?.div as HTMLElement | undefined;
+    let bounds = node?.getBoundingClientRect();
+    // A completed outline jump can still name the previous page after the
+    // viewport has moved. Save the page under the top edge for link history.
+    if (bounds && (bounds.bottom <= viewport.top || bounds.top > viewport.top)) {
+      const visible = this.container.ownerDocument
+        .elementFromPoint(viewport.left + viewport.width / 2, viewport.top + 1)
+        ?.closest<HTMLElement>(".page[data-page-number]");
+      if (visible && this.container.contains(visible)) {
+        page = Number(visible.dataset.pageNumber);
+        bounds = visible.getBoundingClientRect();
+      }
+    }
+    if (!bounds?.height || !bounds.width) return { type: "pdf", page };
     return {
       type: "pdf",
-      page: this.location.page,
+      page,
       x: Math.max(0, Math.min(1, (viewport.left - bounds.left) / bounds.width)),
       y: Math.max(0, Math.min(1, (viewport.top - bounds.top) / bounds.height)),
     };
@@ -640,6 +657,7 @@ export class PDFReaderAdapter implements ReaderAdapter {
     if (!Number.isFinite(target)) return;
     let page: HTMLElement | undefined;
     if (!this.zoomPreview.active) {
+      this.announceZoom();
       this.navigation.stop();
       this.clearSelection();
       this.fitWidth = false;
@@ -660,6 +678,14 @@ export class PDFReaderAdapter implements ReaderAdapter {
     );
     clearTimeout(this.zoomSettling);
     this.zoomSettling = setTimeout(this.settleZoom, zoomSettle);
+  }
+  /**
+   * Tells overlays placed in client coordinates (the sentence hover) that the
+   * pages are about to move under them: at a gesture's first step and at
+   * every layout scale change.
+   */
+  private announceZoom() {
+    this.container.dispatchEvent(new Event("neoread:zoom", { bubbles: true }));
   }
   private pageAt(x: number, y: number) {
     const hit = document
@@ -822,6 +848,9 @@ export class PDFReaderAdapter implements ReaderAdapter {
   getSelection() {
     return this.selection;
   }
+  setInkTool(tool?: Parameters<NonNullable<ReaderAdapter["setInkTool"]>>[0]) {
+    this.annotationLayer.ink.setTool(tool);
+  }
   async highlight(annotations: Annotation[]) {
     this.annotationLayer.setAnnotations(annotations);
   }
@@ -855,6 +884,7 @@ export class PDFReaderAdapter implements ReaderAdapter {
     }
     this.container.dataset.theme = theme.mode;
     this.container.dataset.darkContrast = theme.pdfDarkContrast ?? "soft";
+    if (theme.mode !== "dark") this.paper.clear(this.container);
     if (this.pdf && colorsChanged) {
       // PDF.js keeps completed canvases until the recolored render is ready.
       this.viewer.refresh(false, { pageColors } as Parameters<

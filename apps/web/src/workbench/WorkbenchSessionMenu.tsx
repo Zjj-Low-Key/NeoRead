@@ -115,7 +115,7 @@ export function WorkbenchSessionMenuItems({
         </K.Sub>
       )}
       <K.Separator />
-      <K.Item variant="destructive" onClick={() => actions.onDelete(session)}>
+      <K.Item disabled={busy} variant="destructive" onClick={() => actions.onDelete(session)}>
         <Trash2 />
         {t("删除")}
       </K.Item>

@@ -1,17 +1,59 @@
 import MarkdownIt from 'markdown-it';
 import { katex } from '@mdit/plugin-katex';
+import { renderToString } from 'katex';
 import { pdfWraps } from './pdf-wrap.mjs';
-import { isDecoration, illustrationLabels } from './translation-state.mjs';
+import { isDecoration, illustrationLabels, paragraphRows } from './translation-state.mjs';
+import { footnoteOrder, isFootnote, locateMarker, noteNumber } from './footnotes.mjs';
 
-const markdown = new MarkdownIt({ html: false, linkify: false, maxNesting: 16 }).use(katex, {
-  delimiters: 'all', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 200, maxSize: 25,
-}).use(pdfWraps);
+const mathOptions = { trust: false, throwOnError: false, strict: 'ignore', maxExpand: 200, maxSize: 25 };
+const markdown = new MarkdownIt({ html: false, linkify: false, maxNesting: 16 })
+  .use(katex, { ...mathOptions, delimiters: 'all' }).use(pdfWraps);
 // Only figures identified by the desktop block API can load. Model output and paper text may not load URLs.
 markdown.renderer.rules.image = (tokens, i) => markdown.utils.escapeHtml(tokens[i].content);
 markdown.renderer.rules.link_open = () => '<span class="paper-link">';
 markdown.renderer.rules.link_close = () => '</span>';
 export const formatMarkdown = text => markdown.render(String(text || ''));
-const inline = text => markdown.renderInline(String(text || ''));
+const inline = text => markdown.renderInline(String(text || ''), { reading: true });
+const esc = markdown.utils.escapeHtml;
+
+// Restored citations can directly follow a word, where the normal dollar
+// delimiter rule deliberately refuses to start math. Keep them out of KaTeX
+// (and therefore also out of zoom, clipboard and formula selection).
+const raisedLabel = /^(?:\{\})?\^(?:\{(?:\\(?:text|mathrm)\{([^{}]+)\}|([^{}]+))\}|([\d*†‡]))$/u;
+function citation(tex) {
+  const match = raisedLabel.exec(tex.trim());
+  if (!match) return;
+  const label = (match[1] || match[2] || match[3]).replaceAll('\\,', ' ')
+    .replaceAll('\\ddagger', '‡').replaceAll('\\dagger', '†').replaceAll('\\ast', '∗').trim();
+  if (/^[\d\s,，;；.()（）[\]–—\-*†‡§∗]+$/u.test(label)) return label;
+}
+markdown.inline.ruler.before('escape', 'raised_reference', (state, silent) => {
+  if (state.src[state.pos] !== '$' || state.src[state.pos + 1] !== '^') return false;
+  const end = state.src.indexOf('$', state.pos + 2);
+  if (end < 0 || end >= state.posMax) return false;
+  const tex = state.src.slice(state.pos + 1, end);
+  if (!citation(tex)) return false;
+  if (!silent) state.push('math_inline', 'math', 0).content = tex;
+  state.pos = end + 1;
+  return true;
+});
+const renderText = markdown.renderer.rules.text;
+markdown.renderer.rules.text = (tokens, i, options, env, renderer) => {
+  const html = renderText(tokens, i, options, env, renderer);
+  return env.reading ? html.replace(/\^\{([\d,，–\-]+)\}/gu, '<sup>$1</sup>') : html;
+};
+const renderMath = markdown.renderer.rules.math_inline;
+markdown.renderer.rules.math_inline = (tokens, i, options, env, renderer) => {
+  const tex = tokens[i].content.trim();
+  const label = citation(tex), before = tokens[i - 1];
+  if (label && !(before?.type === 'text' && /(?:\d|\b[a-zA-Z])$/.test(before.content))) return `<sup>${esc(label)}</sup>`;
+  // KaTeX only accepts equation tags in display mode, even when a model
+  // put the formula between single dollar signs.
+  if (/\\tag\*?\s*\{/.test(tex)) return renderToString(tex, { ...mathOptions, displayMode: true });
+  const html = renderMath(tokens, i, options, env, renderer);
+  if (!env.reading || !tex || html.includes('katex-error') || /^\[\d+(?:[,–-]\d+)*\]$/u.test(tex)) return html;
+  return `<span class="inline-math" role="button" tabindex="0" aria-label="复制 LaTeX" data-tex="${esc(tex)}">${html}</span>`;
+};
 
 // The desktop stores the verified equation number in a trailing \tag*{…}
 // for Markdown export. Keep it out of KaTeX's absolutely positioned tag slot.
@@ -20,7 +62,6 @@ function splitFormulaTag(markdown) {
   return tag ? { markdown: `${markdown.slice(0, tag.index)}\n$$\n`, number: tag[1].replace(/\\([{}])/g, '$1') } : { markdown };
 }
 
-const esc = markdown.utils.escapeHtml;
 export function readingOrder(blocks) {
   const paired = new Set(), numbers = new Map();
   const formulas = blocks.filter(b => b.label === 'display_formula' && b.bounds);
@@ -39,14 +80,30 @@ export function readingOrder(blocks) {
     numbers.set(matches[0].id, b.text.trim());
     paired.add(b.id);
   }
-  return blocks.filter(b => !isDecoration(b) && !paired.has(b.id)).map(b => ({ ...b, number: numbers.get(b.id) }));
+  const groups = paragraphRows(blocks);
+  const rows = blocks.filter(b => !isDecoration(b) && !paired.has(b.id)).map(b => ({
+    ...b, number: numbers.get(b.id) ?? b.number,
+    translation: b.translation?.group ? groups.get(b.id) : b.translation,
+  }));
+  return footnoteOrder(rows);
 }
 
 // A saved translation record is not a paragraph. Merge prose, but render real
 // Markdown structures (tables, lists, display math, etc.) as their own blocks.
-function fragment(text, pdfSource = false) {
-  const env = { pdfSource }, tokens = markdown.parse(text, env);
+function fragment(text, pdfSource = false, refs) {
+  const env = { pdfSource, reading: true }, tokens = markdown.parse(text, env);
   const prose = tokens.length === 3 && tokens[0].type === 'paragraph_open' && tokens[2].type === 'paragraph_close';
+  if (prose && refs?.length) {
+    let html = '', offset = 0;
+    for (const { numbers, ids } of refs) {
+      const mark = locateMarker(text, numbers);
+      if (!mark || mark.start < offset) continue;
+      html += inline(text.slice(offset, mark.start));
+      html += `<button type="button" class="footnote-ref" data-notes="${esc(ids.join(' '))}" aria-label="脚注 ${esc(numbers)}" aria-expanded="true">${esc(numbers)}</button>`;
+      offset = mark.end;
+    }
+    if (offset) return { text, prose, html: html + inline(text.slice(offset)) };
+  }
   const html = prose ? markdown.renderer.renderInline(tokens[1].children, markdown.options, env) : markdown.renderer.render(tokens, markdown.options, env);
   return { text, html, prose };
 }
@@ -66,6 +123,7 @@ function translatedParagraph(parts) {
     run = [];
   };
   for (const part of parts) {
+    if (part.paragraphStart) flush();
     if (part.prose) run.push(part);
     else { flush(); body += part.html; }
   }
@@ -97,8 +155,8 @@ const translationDiv = html => `<div class="translation">${html}</div>`;
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
 
 const sentenceTag = (html,index) => `<span data-sentence="${index}">${html}</span>`;
-function sourceSentences(parts,start,full) {
-  const chunks=parts.map(({display})=>fragment(display,true));
+function sourceSentences(parts,start,full,refs) {
+  const chunks=parts.map(({display})=>fragment(display,true,refs));
   if (!chunks.every(c=>c.prose)) return full;
   const render=tagged=>chunks.map(({html},i)=>(i ? parts[i].gap : '')+(tagged ? sentenceTag(html,start+i) : html)).join('');
   // Avoid breaking emphasis, math, or links spanning multiple sentences.
@@ -130,6 +188,13 @@ function pairedParagraphs(source, aligned, targets, link) {
 }
 
 export function blockHTML(b, doc, mode, revision, linkSentences=false) {
+  const body = blockContent(b, doc, mode, revision, linkSentences);
+  if (!isFootnote(b) || b.translation?.sharedNote) return body;
+  const number = noteNumber(b);
+  return `<details class="paper-footnote" data-note="${esc(b.id || '')}" open><summary>脚注${number ? ` ${number}` : ''}</summary>${body}</details>`;
+}
+
+function blockContent(b, doc, mode, revision, linkSentences) {
   const t = b.translation;
   const translated = t?.status === 'complete' || t?.status === 'failed';
   const src = b.caption || b.text || '';
@@ -139,38 +204,59 @@ export function blockHTML(b, doc, mode, revision, linkSentences=false) {
   if (b.label === 'display_formula' || b.label === 'inline_formula') {
     const tex = translated && t.formulaMarkdown;
     const tagged = tex && splitFormulaTag(tex);
-    const math = tagged && formatMarkdown(tagged.markdown);
     const number = tagged?.number || b.number;
+    const single = tagged && !number && b.label === 'inline_formula' && /^\s*\$\$([^$]+)\$\$\s*$/.exec(tagged.markdown);
+    const math = single ? inline(`\\(${single[1].trim()}\\)`) :
+      tagged && formatMarkdown(tagged.markdown.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) => `\n$$\n${expr.trim()}\n$$\n`));
     return `<div class="formula"><div class="formula-body">${math && (!asset || !math.includes('katex-error')) ? math : asset || formatMarkdown(src)}</div>${number ? `<span class="formula-number">${esc(number)}</span>` : ''}</div>`;
   }
-  const preserve = ['reference', 'reference_content', 'formula_number'].includes(b.label) || ((hasImage || illustrationLabels.has(b.label)) && !b.caption);
-  if (preserve) return asset || formatMarkdown(src);
+  // Do not turn numbered bibliography entries into lists or swallow a
+  // “[1]: …” entry as a Markdown reference definition.
+  if (['reference', 'reference_content', 'formula_number'].includes(b.label)) return asset || `<p>${markdown.renderInline(src)}</p>`;
+  if ((hasImage || illustrationLabels.has(b.label)) && !b.caption) return asset || formatMarkdown(src);
   const sentences = t?.sentences || [];
-  const aligned = t?.status === 'complete' ? alignedSources(src, sentences) : undefined;
+  const aligned = translated ? alignedSources(src, sentences) : undefined;
   const restored = aligned ? shownSource(aligned) : src;
   const heading = b.label === 'doc_title' || b.label === 'paragraph_title';
   const stripHeading = text => text.trim().replace(/^#{1,6}\s+/, '');
   // Keep saved sentence anchors against the extracted text; repair only the rendered copy.
   const pdfSource = !b.caption && (!b.label || ['text', 'abstract', 'content', 'vertical_text'].includes(b.label));
+  const breaks = aligned && sentences.some((s, i) => i > 0 && s.paragraphStart);
   const renderSource = () => {
     if (heading) return `<h2>${inline(stripHeading(restored))}</h2>`;
-    if (linkSentences && aligned && pdfSource) {
-      const full=fragment(restored,true);
-      if (full.prose) return `<p>${sourceSentences(aligned,0,full.html)}</p>`;
-      return full.html;
+    if (b.footnotes || breaks || (linkSentences && aligned && pdfSource)) {
+      const paragraph = (parts, start) => {
+        const full = fragment(parts ? shownSource(parts, true) : restored, pdfSource, b.footnotes);
+        if (!full.prose) return full.html;
+        const html = linkSentences && parts ? sourceSentences(parts, start, full.html, b.footnotes) : full.html;
+        return `<p>${html}</p>`;
+      };
+      if (!breaks) return paragraph(aligned, 0);
+      let start = 0, body = '';
+      for (let i = 1; i <= aligned.length; i++) {
+        if (i !== aligned.length && !sentences[i].paragraphStart) continue;
+        body += paragraph(aligned.slice(start, i), start);
+        start = i;
+      }
+      return body;
     }
-    return markdown.render(restored, { pdfSource });
+    return markdown.render(restored, { pdfSource, reading: true });
   };
   if (mode === 'source') return asset + renderSource();
 
   const targets = [];
-  if (translated) sentences.forEach(({target},i)=>{
+  if (translated) sentences.forEach(({target, continuedFrom, paragraphStart},i)=>{
     if (typeof target !== 'string' || !target.trim()) return;
-    const part=heading ? { text: stripHeading(target), html: inline(stripHeading(target)) } : fragment(target);
+    const refs = b.footnotes?.filter(ref => aligned && locateMarker(aligned[i].display, ref.numbers));
+    const part = Number.isSafeInteger(continuedFrom) && continuedFrom > 0 ? {
+      text: '', prose: true,
+      html: `<small class="continuation">译文见${continuedFrom === b.page ? '前段' : `第 ${continuedFrom} 页`}</small>`,
+    } : heading ? { text: stripHeading(target), html: inline(stripHeading(target)) } : fragment(target, false, refs);
+    part.paragraphStart = paragraphStart;
     if (linkSentences && (part.prose || heading)) part.html=sentenceTag(part.html,i);
     targets.push(part);
   });
-  if (mode === 'both' && !asset && !b.caption && (!b.label || b.label === 'text')) {
+  if (mode === 'both' && !asset && !b.caption && !breaks && !b.footnotes && (!b.label || b.label === 'text')) {
     const paired = pairedParagraphs(src, aligned, targets, linkSentences);
     if (paired) return paired;
   }

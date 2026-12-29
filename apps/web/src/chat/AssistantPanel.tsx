@@ -1,8 +1,7 @@
-import {
-  LibraryResourceScope,
-  withEarlierResources,
-} from "./LibraryResourceLinks";
+import { LibraryResourceScope } from "./LibraryResourceLinks";
+import { withEarlierResources } from "./citations";
 import { ToolActivities } from "./ToolActivities";
+import { ToolApprovalCard } from "./ToolApprovalCard";
 import {
   Fragment,
   lazy,
@@ -44,6 +43,7 @@ const MessageMarkdown = lazy(() =>
   })),
 );
 import { useChatScroll } from "./useChatScroll";
+import { ChatRail } from "./rail/ChatRail";
 export type ChatRow = {
   key: string;
   message?: Message;
@@ -137,7 +137,9 @@ export function chatRows(state: ChatSnapshot): ChatRow[] {
         key: `${pending.key}-user`,
         message: {
           id: `${pending.key}-user`,
-          documentId: "",
+          documentId: pending.input.focusedDocumentId ?? "",
+          libraries: pending.input.libraries,
+          documentIds: pending.input.documentIds,
           role: "user",
           content: pending.input.prompt,
           skill: pending.input.skill,
@@ -186,7 +188,6 @@ export function AssistantPanel({
   references,
   onRegenerate,
   regenerateDisabled = false,
-  libraryResourcesFromTurnOnly = false,
   answerAnnotation,
   renderAnswer = (_message, content) => content,
   renderPendingAnswer = (_answer, content) => content,
@@ -197,7 +198,6 @@ export function AssistantPanel({
   references: (message: Message) => ReactNode;
   onRegenerate: () => void;
   regenerateDisabled?: boolean;
-  libraryResourcesFromTurnOnly?: boolean;
   /** Offers to save a saved answer and its question as a note, when the question allows it. */
   answerAnnotation?: (
     question: Message,
@@ -215,7 +215,8 @@ export function AssistantPanel({
 }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const showUsage = useReaderStore((s) => s.theme.showAgentTokenUsage === true);
-  const scroll = useChatScroll(state.pending?.key);
+  const scroll = useChatScroll(state.pending?.key, session);
+  const rows = chatRows(state);
   const pending = state.pending;
   const retryAction = chatRetryAction(state);
   const regenerable = retryAction === "regenerate";
@@ -248,13 +249,13 @@ export function AssistantPanel({
     <div className="chat-thread">
       <ScrollArea className="chat-scroll" viewportRef={scroll.viewportRef}>
         <div className="chat-messages" ref={scroll.contentRef}>
-          {!state.loaded && (
+          {session.sessionId && !state.loaded && (
             <p className="chat-status">
               {state.loadError || t("正在加载对话…")}
             </p>
           )}
-          {!state.messages.length && !pending && state.loaded && empty}
-          {chatRows(state).map((row) => {
+          {!state.messages.length && !pending && (state.loaded || !session.sessionId) && empty}
+          {rows.map((row) => {
             const { key, message, pending: answer, run, stoppedOutput } = row;
             const assistant =
               !message || answer || message.role === "assistant";
@@ -291,11 +292,7 @@ export function AssistantPanel({
               "";
             const allTools =
               answer?.tools ?? message?.tools ?? stoppedOutput?.tools;
-            if (!libraryResourcesFromTurnOnly)
-              resourceTools = withEarlierResources(resourceTools, allTools);
-            const scopedTools = libraryResourcesFromTurnOnly
-              ? allTools
-              : resourceTools;
+            resourceTools = withEarlierResources(resourceTools, allTools);
             let timeline =
               answer?.workTimeline?.filter((part) => part.kind !== "draft") ??
               message?.workTimeline ??
@@ -338,6 +335,7 @@ export function AssistantPanel({
             const reasoning = (tail?.reasoning ?? fullReasoning).trim();
             const tools = tail ? tail.tools : allTools;
             if (tail) timeline = tail.timeline;
+            const approvals = answer === pending ? answer?.approvals : undefined;
             const waiting =
               answer?.phase === "generating" &&
               !content &&
@@ -361,7 +359,7 @@ export function AssistantPanel({
               <Suspense
                 fallback={<div style={{ whiteSpace: "pre-wrap" }}>{text}</div>}
               >
-                <LibraryResourceScope tools={scopedTools}>
+                <LibraryResourceScope tools={resourceTools}>
                   <MessageMarkdown
                     content={text}
                     generating={answer?.phase === "generating"}
@@ -372,6 +370,7 @@ export function AssistantPanel({
             const messageRow = (
               <div
                 data-message-id={message?.id}
+                data-prompt-key={message?.role === "user" ? key : undefined}
                 className={`chat-message ${assistant ? "assistant" : "user"}`}
               >
                 <ToolActivities
@@ -395,7 +394,7 @@ export function AssistantPanel({
                       : undefined
                   }
                 />
-                {(waiting || answer?.activity) && (
+                {!approvals?.length && (waiting || answer?.activity) && (
                   <Trace className="mb-2" role="status">
                     <TraceLine status="running">
                       <TraceIcon>
@@ -449,7 +448,14 @@ export function AssistantPanel({
                 {answer?.fallback && (
                   <p className="chat-status">{answer.fallback}</p>
                 )}
-                {showNotice && (
+                {approvals?.map((approval) => (
+                  <ToolApprovalCard
+                    key={approval.request.id}
+                    session={session}
+                    approval={approval}
+                  />
+                ))}
+                {!approvals?.length && showNotice && (
                   <p className="chat-status">
                     <span role="status">{status}</span>
                     {noticeRetry && answer === pending && (
@@ -474,6 +480,7 @@ export function AssistantPanel({
                     annotation={
                       question &&
                       message?.role === "assistant" &&
+                      question.documentId === message.documentId &&
                       answer?.phase !== "generating" &&
                       fullContent.trim()
                         ? answerAnnotation?.(question, {
@@ -544,6 +551,11 @@ export function AssistantPanel({
           )}
         </div>
       </ScrollArea>
+      <ChatRail
+        key={session.sessionId}
+        rows={rows}
+        scroll={scroll}
+      />
       {!scroll.following && (
         <Button
           className="chat-follow"

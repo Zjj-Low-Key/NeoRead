@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestForkWorkbenchChatSessionCopiesCompletedPrefix(t *testing.T) {
 	path := workspaceGlobalChatsPath + "/" + source.ID
 	title := strings.Repeat("会", 80)
 	source = decodeBody[ChatSession](t, workspaceRequest(t, s, "PATCH", path,
-		jsonText(map[string]any{"title": title, "workPermission": workWorkspaceWrite, "pinned": true, "archived": true}), 200))
+		jsonText(map[string]any{"title": title, "workPermission": workWorkspaceWrite, "pinned": true}), 200))
 	prefix := []Message{
 		{ID: "question-1", Role: "user", Content: "先问", Context: "上下文", Libraries: []string{"library"}, WebSearch: true},
 		{ID: "answer-1", Role: "assistant", Content: "先答", Reasoning: "推理", WebSources: []WebSource{{ID: "source", Title: "来源", URL: "https://example.org"}}},
@@ -45,8 +46,9 @@ func TestForkWorkbenchChatSessionCopiesCompletedPrefix(t *testing.T) {
 	if err := s.Store.saveMessage(pending); err != nil {
 		t.Fatal(err)
 	}
-	// A document-owned answer with a matching body session ID is not in scope.
-	foreign := Message{ID: "foreign", DocumentID: "doc", SessionID: source.ID, Role: "assistant", Content: "别的文档"}
+	// A later answer from a different session cannot move the boundary.
+	other := createWorkspaceSessionTest(t, s, workspaceDocChatsPath, workspace.ID)
+	foreign := Message{ID: "foreign", DocumentID: "doc", SessionID: other.ID, Role: "assistant", Content: "别的会话"}
 	if err := s.Store.saveMessage(foreign); err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +63,10 @@ func TestForkWorkbenchChatSessionCopiesCompletedPrefix(t *testing.T) {
 	fork := decodeBody[ChatSession](t, workspaceRequest(t, s, "POST", path+"/fork", "", 201))
 	if fork.ID == "" || fork.ID == source.ID || fork.DocumentID != "" || fork.Title != strings.Repeat("会", 76)+"（分叉）" ||
 		fork.Provider != source.Provider || fork.WorkDirectory != workspace.Directory || fork.WorkPermission != workWorkspaceWrite ||
-		fork.Pinned || fork.Archived || fork.Automation || fork.LatestRun != nil {
+		fork.Pinned || fork.Automation || !fork.HasMessages || fork.LatestRun != nil {
 		t.Fatalf("unexpected fork metadata: %+v", fork)
 	}
-	if saved, err := s.Store.chatSession("", fork.ID); err != nil || saved != fork {
+	if saved, err := s.Store.chatSession("", fork.ID); err != nil || !reflect.DeepEqual(saved, fork) {
 		t.Fatal(saved, err)
 	}
 	forkPath := workspaceGlobalChatsPath + "/" + fork.ID
@@ -108,7 +110,8 @@ func TestForkWorkbenchChatSessionCopiesCompletedPrefix(t *testing.T) {
 		t.Fatalf("fork retained source execution or provenance: count=%d, err=%v", inherited, err)
 	}
 	source.Automation = true
-	if saved, err := s.Store.chatSession("", source.ID); err != nil || saved != source {
+	source.HasMessages = true
+	if saved, err := s.Store.chatSession("", source.ID); err != nil || !reflect.DeepEqual(saved, source) {
 		t.Fatal("fork changed source metadata", saved, err)
 	}
 	if got := getMessages(path); len(got) != len(prefix)+1 || !reflect.DeepEqual(got[:len(prefix)], prefix) ||
@@ -116,7 +119,7 @@ func TestForkWorkbenchChatSessionCopiesCompletedPrefix(t *testing.T) {
 		t.Fatalf("fork changed source history: %+v", got)
 	}
 	delete(s.chatRuns, source.ID)
-	workspaceRequest(t, s, "PATCH", path, `{"archived":false}`, 200)
+	workspaceRequest(t, s, "DELETE", path, "", 200)
 	if got := getMessages(forkPath); !reflect.DeepEqual(got, copied) {
 		t.Fatalf("fork history depends on the source: %+v", got)
 	}
@@ -223,27 +226,80 @@ func TestForkWorkbenchChatSessionReplaysAppliedSteering(t *testing.T) {
 	}
 }
 
-func TestForkWorkbenchChatSessionRejectsMissingCompletedAnswerAndDocumentScope(t *testing.T) {
+func TestForkWorkbenchChatSessionDoesNotInheritTrust(t *testing.T) {
+	s := testServer(t)
+	workspace := registerWorkspaceTest(t, s, t.TempDir())
+	source := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, workspace.ID)
+	path := workspaceGlobalChatsPath + "/" + source.ID
+	if err := s.Store.saveMessage(Message{ID: "answer", SessionID: source.ID, Role: "assistant", Content: "回答"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB.Exec(`DELETE FROM chat_work_permissions WHERE session_id=?`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, want string }{{"", workReadOnly}, {workDefault, workDefault}, {workFullAccess, workReadOnly}} {
+		if tc.mode != "" {
+			workspaceRequest(t, s, "PATCH", path, jsonText(map[string]any{
+				"workPermission": tc.mode, "trustedDirectory": workspace.Directory, "workExtensions": tc.mode == workFullAccess,
+			}), 200)
+		}
+		fork := decodeBody[ChatSession](t, workspaceRequest(t, s, "POST", path+"/fork", "", 201))
+		if fork.WorkPermission != tc.want || fork.WorkExtensions || fork.WorkDirectory != workspace.Directory {
+			t.Fatalf("fork must keep the directory without inherited grants: %+v", fork)
+		}
+		if saved, err := s.Store.chatSession("", fork.ID); err != nil || !reflect.DeepEqual(saved, fork) {
+			t.Fatalf("unexpected saved fork: %+v, %v", saved, err)
+		}
+	}
+}
+
+func TestForkChatSessionCopiesOnlyCompletedAssociations(t *testing.T) {
 	s, _ := prepareConversationFixture(t)
 	t.Setenv("NEOREAD_DOCUMENTS_DIRECTORY", t.TempDir())
+	if _, err := s.Store.DB.Exec(`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at)
+		VALUES('later','epub','later','',0,'c','u'),('scope','epub','scope','',0,'c','u'),('removed','epub','removed','',0,'c','u')`); err != nil {
+		t.Fatal(err)
+	}
 	global := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, "")
 	doc := createSessionTest(t, s)
+	refs := []byte(`[{"sourceId":"S1","contentHash":"same"}]`)
 	for _, m := range []Message{
 		{ID: "pending", SessionID: global.ID, Role: "user", Content: "待回答"},
-		{ID: "foreign", SessionID: global.ID, DocumentID: "doc", Role: "assistant", Content: "不属于此会话"},
-		{ID: "doc-answer", SessionID: doc.ID, DocumentID: "doc", Role: "assistant", Content: "文档回答"},
+		{ID: "doc-question", SessionID: doc.ID, DocumentID: "doc", Role: "user", Content: "文档提问"},
+		{ID: "doc-answer", SessionID: doc.ID, DocumentID: "doc", Role: "assistant", Content: "文档回答", References: refs},
+		{ID: "scope-question", SessionID: doc.ID, DocumentIDs: []string{"scope", "removed"}, Role: "user"},
+		{ID: "scope-answer", SessionID: doc.ID, Role: "assistant"},
+		{ID: "later-question", SessionID: doc.ID, DocumentID: "later", Role: "user"},
 	} {
 		if err := s.Store.saveMessage(m); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if _, err := s.Store.DB.Exec(`DELETE FROM documents WHERE id='removed';
+		INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at)
+		VALUES('removed','epub','reimported','',0,'c','u')`); err != nil {
+		t.Fatal(err)
+	}
 	s.chatRuns = map[string]*chatRun{global.ID: {record: chatRunRecord{ChatRun: ChatRun{Status: "running"}}}}
+	sessions := func() []ChatSession {
+		return decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath, "", 200))
+	}
+	before := sessions()
 	workspaceRequest(t, s, "POST", workspaceGlobalChatsPath+"/"+global.ID+"/fork", "", 409)
-	workspaceRequest(t, s, "POST", workspaceGlobalChatsPath+"/"+doc.ID+"/fork", "", 404)
 	workspaceRequest(t, s, "POST", workspaceGlobalChatsPath+"/missing/fork", "", 404)
 	workspaceRequest(t, s, "POST", workspaceDocChatsPath+"/"+doc.ID+"/fork", "", 404)
-	if sessions := decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath, "", 200)); len(sessions) != 1 || sessions[0].ID != global.ID {
-		t.Fatalf("a rejected fork persisted a session: %+v", sessions)
+	if got := sessions(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("a rejected fork changed the pool: %+v", got)
+	}
+	fork := decodeBody[ChatSession](t, workspaceRequest(t, s, "POST", workspaceGlobalChatsPath+"/"+doc.ID+"/fork", "", 201))
+	if fork.DocumentID != "doc" || fork.ID == doc.ID || !slices.Equal(fork.RelatedDocumentIDs, []string{"doc", "scope"}) {
+		t.Fatal("fork inherited a pending focus or lost historical associations", fork)
+	}
+	workspaceRequest(t, s, "DELETE", workspaceGlobalChatsPath+"/"+doc.ID, "", 200)
+	messages := decodeBody[[]Message](t, workspaceRequest(t, s, "GET", workspaceDocChatsPath+"/"+fork.ID+"/messages", "", 200))
+	if len(messages) != 4 || messages[1].DocumentID != "doc" || string(messages[1].References) != string(refs) ||
+		messages[2].DocumentID != "" || !slices.Equal(messages[2].DocumentIDs, []string{"scope", "removed"}) {
+		t.Fatal("copied transcript lost focus, reference or scope", messages)
 	}
 }
 

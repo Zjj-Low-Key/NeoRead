@@ -282,6 +282,7 @@ func (s *Server) loginPiProvider(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			committed = true
 			if hadOld {
+				s.clearPiCatalog(old.pi)
 				_ = os.RemoveAll(filepath.Dir(old.pi.AuthPath))
 			}
 			_ = send(map[string]string{"type": "complete"})
@@ -351,27 +352,67 @@ func (s *Server) logoutPiProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ok {
+		s.clearPiCatalog(old.pi)
 		_ = os.RemoveAll(filepath.Dir(old.pi.AuthPath))
 	}
 	w.WriteHeader(204)
 }
 
 func (s *Server) piModelCatalog(ctx context.Context, c APIConnection, provider string) ([]AgentModel, error) {
-	return s.cachedCatalog(ctx, "pi:"+c.pi.AuthPath, func(ctx context.Context) ([]AgentModel, error) {
+	var policy kimiCatalogPolicy
+	if provider == "kimi" {
+		ctx = context.WithValue(ctx, kimiCatalogKey{}, &policy)
+	}
+	models, err := s.cachedCatalog(ctx, "pi:"+c.pi.AuthPath, func(ctx context.Context) ([]AgentModel, error) {
+		if provider == "kimi" {
+			active, ok := s.piAPIConnection(provider)
+			if !ok || active.pi.AuthPath != c.pi.AuthPath {
+				return nil, generationError(ErrorAuthentication, "Kimi Code 连接已改变")
+			}
+		}
 		runID := id()
 		result, err := runPiOperation(ctx, s.Store.Root, "catalog", runID, map[string]any{
 			"runId": runID, "connection": c.pi,
 		}, false, nil, nil)
+		if provider == "kimi" {
+			result.Models, err = s.kimiCatalogSnapshot(ctx, c.pi, result, err)
+			policy.fallback = result.CatalogFallback
+		}
 		if err != nil {
 			return nil, err
 		}
 		models := make([]AgentModel, 0, len(result.Models))
 		for _, entry := range result.Models {
 			entry.AgentModel.SupportedEfforts = entry.Efforts
+			if provider == "kimi" {
+				entry.reasoning, entry.imageInput = entry.Reasoning, entry.ImageInput
+				if len(entry.Efforts) == 0 {
+					entry.EffortInfo = apiReasoningRule{Mode: "fixed"}.info()
+				} else {
+					entry.EffortInfo = apiReasoningRule{Mode: "levels", Levels: entry.Efforts, Source: "catalog"}.info()
+				}
+			}
 			models = append(models, entry.AgentModel)
 		}
 		return taskRecommendations(provider, models), nil
 	})
+	if provider == "kimi" && err == nil {
+		active, ok := s.piAPIConnection(provider)
+		if !ok || active.pi.AuthPath != c.pi.AuthPath {
+			return nil, generationError(ErrorAuthentication, "Kimi Code 连接已改变")
+		}
+		// Pi can clear a rejected credential without removing auth.json.
+		// Do not serve a warm snapshot for an empty or non-OAuth store.
+		var stored map[string]struct {
+			Type string `json:"type"`
+		}
+		data, readErr := os.ReadFile(c.pi.AuthPath)
+		if readErr != nil || json.Unmarshal(data, &stored) != nil || stored[c.pi.Provider].Type != "oauth" {
+			s.clearPiCatalog(c.pi)
+			return nil, generationError(ErrorAuthentication, "请重新连接 Kimi Code")
+		}
+	}
+	return models, err
 }
 
 type piProviderAdapter struct {
@@ -388,6 +429,9 @@ func (a piProviderAdapter) resolve(ctx context.Context, vision bool) (APIConnect
 	}
 	models, err := a.server.piModelCatalog(ctx, c, a.provider)
 	if err != nil {
+		if a.provider == "kimi" {
+			return c, completionRequest{}, err
+		}
 		return c, completionRequest{}, generationError(ErrorModel, "无法读取已连接账号的模型")
 	}
 	task := a.task
@@ -404,6 +448,13 @@ func (a piProviderAdapter) resolve(ctx context.Context, vision bool) (APIConnect
 	}
 	for _, model := range models {
 		if model.ID == selected {
+			canSee := a.config.Capabilities[a.provider].Vision
+			if model.imageInput != nil {
+				canSee = *model.imageInput
+				if vision && !canSee {
+					return c, completionRequest{}, generationError(ErrorModel, "当前模型不支持图片，请重新选择")
+				}
+			}
 			effort := efforts[selected]
 			if effort == "" {
 				effort = "medium"
@@ -411,7 +462,7 @@ func (a piProviderAdapter) resolve(ctx context.Context, vision bool) (APIConnect
 			return c, completionRequest{
 				Model: selected, Effort: effort, ContextWindow: model.ContextWindow,
 				MaxOutput: model.MaxOutputTokens, SupportedEfforts: model.SupportedEfforts,
-				Tools: true, Vision: a.config.Capabilities[a.provider].Vision,
+				Tools: true, Vision: canSee, Reasoning: model.reasoning,
 			}, nil
 		}
 	}
@@ -423,10 +474,17 @@ func (a piProviderAdapter) Stream(ctx context.Context, req GenerateRequest, emit
 	if err != nil {
 		return GenerateResult{}, err
 	}
+	var result GenerateResult
 	if req.Input.Chat != nil {
-		return streamPiChat(ctx, c, completion, req.Input, emit)
+		result, err = streamPiChat(ctx, c, completion, req.Input, emit)
+	} else {
+		result, err = a.server.streamPiPrompt(ctx, c, completion, req.Input, a.task, emit)
 	}
-	return a.server.streamPiPrompt(ctx, c, completion, req.Input, emit)
+	if a.provider == "kimi" && err != nil && (errorKind(err) == ErrorAuthentication || errorKind(err) == ErrorPermission) {
+		_, _ = a.server.kimiCatalogSnapshot(ctx, c.pi, piEvent{}, err)
+		a.server.clearPiCatalog(c.pi)
+	}
+	return result, err
 }
 
 type piAPIAdapter struct {
@@ -435,12 +493,21 @@ type piAPIAdapter struct {
 }
 
 func (a piAPIAdapter) Stream(ctx context.Context, req GenerateRequest, emit func(ProviderEvent) error) (GenerateResult, error) {
+	turn := cliTurn(ctx)
+	if turn != nil && !turn.catalog {
+		ctx = context.WithValue(ctx, cachedModelsOnlyKey{}, true)
+	}
 	completion, err := a.resolve(ctx, len(req.Input.images()) > 0)
 	if err != nil {
 		return GenerateResult{}, err
 	}
 	if chat := req.Input.Chat; chat != nil {
-		if chat.Agent != nil || chat.SessionID != "" {
+		if turn != nil {
+			// CLI capabilities are scoped to the selected model and invocation.
+			// No background probe or write to a desktop connection.
+			completion.Tools = turn.tools
+			completion.Vision = apiCapable(turn.config, taskChat, true)
+		} else if chat.Agent != nil || chat.SessionID != "" || chat.WebSearch && chat.DocumentID == "" {
 			server := chat.server
 			var activity func(string, string, string) error
 			if agent := chat.Agent; agent != nil {
@@ -455,12 +522,13 @@ func (a piAPIAdapter) Stream(ctx context.Context, req GenerateRequest, emit func
 		}
 		return streamPiChat(ctx, a.conn, completion, req.Input, emit)
 	}
-	return a.server.streamPiPrompt(ctx, a.conn, completion, req.Input, emit)
+	return a.server.streamPiPrompt(ctx, a.conn, completion, req.Input, a.task, emit)
 }
 
 type piFallbackAdapter struct {
 	server *Server
 	conn   APIConnection
+	task   modelTask
 }
 
 func (a piFallbackAdapter) Stream(ctx context.Context, req GenerateRequest, emit func(ProviderEvent) error) (GenerateResult, error) {
@@ -471,5 +539,5 @@ func (a piFallbackAdapter) Stream(ctx context.Context, req GenerateRequest, emit
 	if req.Input.Chat != nil {
 		return streamPiChat(ctx, a.conn, completion, req.Input, emit)
 	}
-	return a.server.streamPiPrompt(ctx, a.conn, completion, req.Input, emit)
+	return a.server.streamPiPrompt(ctx, a.conn, completion, req.Input, a.task, emit)
 }

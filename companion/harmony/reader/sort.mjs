@@ -1,6 +1,21 @@
 export const sortFields = new Map([
   ['title','标题'], ['author','作者'], ['createdAt','添加时间'], ['opened','最近打开'], ['status','状态'],
 ]);
+// An unset date column follows the compact layout until explicitly changed.
+export function listColumns(preferences,narrow) {
+  const widths={
+    title:narrow ? 'minmax(0,2fr)' : 'minmax(0,3fr)',
+    author:narrow ? 'minmax(0,1fr)' : 'minmax(0,1.4fr)',
+    createdAt:'90px',opened:'90px',status:'64px',
+  };
+  const visible=new Map();
+  for (const key of sortFields.keys()) {
+    const compactDate=narrow && (key==='createdAt' || key==='opened');
+    if (key==='title' || (preferences[key] ?? !compactDate)) visible.set(key,widths[key]);
+  }
+  return visible;
+}
+
 const text = new Intl.Collator('zh-CN', { numeric:true, sensitivity:'base' });
 const status = new Map([['unread',0], ['reading',1], ['done',2]]);
 

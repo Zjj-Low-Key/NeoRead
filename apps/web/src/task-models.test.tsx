@@ -7,6 +7,7 @@ import type { AIConfig, AgentModel } from "@neoread/core";
 import type { StudyDesktop, StudyOverview } from "../../../packages/neoread-core/src/research-daily";
 import { TaskModels, taskChoice } from "./TaskModels";
 import { useReaderStore } from "./store";
+vi.mock("@lobehub/icons", () => import("./provider-icons.test-fixtures"));
 vi.mock("@neoread/api", () => ({
   api: { agentModels: vi.fn(), aiConfig: vi.fn(), saveAIConfig: vi.fn() },
 }));
@@ -287,6 +288,48 @@ it("disables effort for fixed models and keeps tunable models selectable", async
   expect(trigger("问答思考强度").textContent).toContain("固定／自动");
   expect(trigger("翻译思考强度").disabled).toBe(false);
 });
+it.each(["问答", "翻译"])(
+  "replaces a removed Kimi choice for %s using the catalog ID",
+  async (label) => {
+    config = {
+      ...config,
+      primary: "kimi",
+      models: { kimi: "retired" },
+      translationModels: { kimi: "retired" },
+    };
+    useReaderStore.setState({ aiConfig: config });
+    vi.mocked(api.agentModels).mockResolvedValue([
+      {
+        id: "new-ID",
+        name: "Fresh",
+        description: "",
+        isDefault: false,
+        effortInfo: { mode: "fixed", note: "" },
+      },
+    ]);
+    await act(async () => root.render(<TaskModels disabled={false} />));
+    const picker = trigger(label + "模型");
+    expect(picker.textContent).toContain("retired（不可用）");
+    await act(async () => picker.click());
+    const options = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    );
+    expect(options.map((item) => item.textContent)).not.toContain("retired");
+    const fresh = options.find(
+      (item) => item.getAttribute("aria-label") === "Fresh",
+    )!;
+    await act(async () => {
+      fresh.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      fresh.click();
+    });
+    expect(config.models.kimi).toBe(label === "问答" ? "new-ID" : "retired");
+    expect(config.translationModels?.kimi).toBe(
+      label === "翻译" ? "new-ID" : "retired",
+    );
+    expect(trigger(label + "思考强度").disabled).toBe(true);
+  },
+);
+
 it.each(["codex", "claude", "kimi"])(
   "checks expiry only when the settings picker opens for %s",
   async (provider) => {

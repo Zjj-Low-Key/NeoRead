@@ -37,7 +37,7 @@ function blockRect(area,b) {
     top:area.top+b.y*area.height,bottom:area.top+(b.y+b.height)*area.height};
 }
 
-export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerPair) {
+export function sentenceFocus(panes,ink,prefs,blocks,pages,counterpart,partner,centerPair) {
   let marked=[], layers=[], timer, frame, selecting=false, generation=0;
   // Hover never mounts a peer, scrolls a pane or replaces an explicit selection.
   let hoverFrame, hovered=[], hoverLayer, hoverKey;
@@ -57,7 +57,7 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
     const spread=source.closest('.spread');
     if (!spread?.isConnected || !ink.acceptTouch() || panes.querySelector('.pinching,.gliding') ||
         !window.getSelection().isCollapsed) return leave();
-    const peer=counterpart(spread);
+    const peer=prefs.linkedHover ? counterpart(spread) : null;
     const original=source.closest('.original');
     const doc=original || peer?.querySelector('.original');
     const area=doc?.getBoundingClientRect();
@@ -97,18 +97,24 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
         else rect=blockRect(area,block.bounds);
       }
     }
+    // Untagged bilingual paragraphs share a row. With linking off, keep
+    // the hover on just the language under the pointer.
+    if (!prefs.linkedHover && !span && spread.matches('.both')) {
+      span=source.closest('.source,.translation');
+      if (!span) return leave();
+    }
     const key=pair || span || block;
     if (key===hoverKey) return;
     leave();
     if (marked.includes(span || row)) return;
     hoverKey=key;
-    if (span && spread.matches('.both')) {
+    if (prefs.linkedHover && span && spread.matches('.both')) {
       row.querySelectorAll(`[data-sentence="${span.dataset.sentence}"]`).forEach(highlight);
     } else if (span || row) highlight(span || row);
     if (pair || rect) hoverLayer=paint(doc,area,pair ? boxes(pair) : [rect],'hover-layer');
   }
   function move({pointerType,buttons,clientX:x,clientY:y}) {
-    if (pointerType!=='mouse' || buttons) return leave();
+    if (pointerType!=='mouse' || buttons || panes.classList.contains('middle-scrolling')) return leave();
     cancelAnimationFrame(hoverFrame);
     hoverFrame=requestAnimationFrame(()=>{
       hoverFrame=0;
@@ -195,7 +201,7 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
   async function focus(source,point,range) {
     const spread=source?.closest('.spread:is(.split,.both)');
     clear();
-    if (!spread || !panes.contains(spread)) return;
+    if (!prefs.linkedFocus || !spread || !panes.contains(spread)) return;
     const ticket=generation;
     const fromPDF=!!source.closest('.original');
     const stack=spread.parentElement;
@@ -221,6 +227,7 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
     if (first) timer=setTimeout(()=>follow(first),range ? 280 : 0);
   }
   function selection() {
+    if (!prefs.linkedFocus) return;
     const sel=window.getSelection();
     if (!sel?.rangeCount || sel.isCollapsed) {
       if (selecting) clear();
@@ -234,7 +241,8 @@ export function sentenceFocus(panes,ink,blocks,pages,counterpart,partner,centerP
     frame=requestAnimationFrame(()=>focus(range.startContainer.parentElement,null,range));
   }
   function click(event) {
-    if (ink.acceptTouch() && !panes.querySelector('.pinching') && window.getSelection().isCollapsed) {
+    if (event.target.closest('summary,button,[role="button"]')) return;
+    if (event.button===0 && prefs.linkedFocus && ink.acceptTouch() && !panes.querySelector('.pinching') && window.getSelection().isCollapsed) {
       // ArkWeb can report the old selection's collapse after this click.
       // The pending selectionchange must not erase the new tap's focus.
       selecting=false;

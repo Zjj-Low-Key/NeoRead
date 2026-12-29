@@ -56,6 +56,20 @@ func TestACPIndexedPaper(t *testing.T) {
 	}
 }
 
+func TestACPScopedHistoryDoesNotGrantWorkspaceAccess(t *testing.T) {
+	s, doc := prepareConversationFixture(t)
+	chat := &chatInput{server: s, Agent: doc, SessionID: "shared", DocumentID: "doc", DocumentIDs: []string{"doc"},
+		WorkDirectory: "workspace", WorkPermission: workFullAccess, History: []Message{
+			{Role: "user", Content: "original question", DocumentIDs: []string{"other"}},
+			{Role: "assistant", Content: "private answer from another scope", DocumentID: "other"},
+		}}
+	doc.chat = chat
+	prompt, err := (acpAdapter{provider: "omp"}).readingPrompt(t.Context(), AIInput{Chat: chat})
+	if err != nil || !strings.Contains(prompt, "original question") || strings.Contains(prompt, "private answer") || strings.Contains(prompt, "工作区是默认操作位置") {
+		t.Fatal("ACP replay exposed unavailable resources", err)
+	}
+}
+
 func TestACPContinuationOnlyCreditsReturnedText(t *testing.T) {
 	s, _, _ := bookFixture(t)
 	corpus, err := s.documentCorpus(t.Context(), "doc", nil)
@@ -122,7 +136,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 	}
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
-	http.DefaultTransport = webRoundTrip(func(r *http.Request) (*http.Response, error) {
+	http.DefaultTransport = fallbackOnlyTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "search.example" || r.Header.Get("Authorization") != "Bearer test-search-secret" {
 			return nil, fmt.Errorf("unexpected destination")
 		}

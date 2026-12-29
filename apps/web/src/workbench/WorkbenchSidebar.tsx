@@ -85,7 +85,7 @@ type WorkbenchSidebarProps = {
   forking: boolean;
   onAddWorkspace: () => void;
   onRenameWorkspace: (group: WorkbenchWorkspaceGroup) => void;
-  onDeleteWorkspaceSessions: (group: WorkbenchWorkspaceGroup) => void;
+  onDeleteWorkspaceSessions?: (group: WorkbenchWorkspaceGroup) => void;
   onRemoveWorkspace: (group: WorkbenchWorkspaceGroup) => void;
   onNew: (key: string) => void;
   onOpen: (session: DocumentChatSession) => void;
@@ -231,6 +231,7 @@ function SessionRow({
                   action: t("删除"),
                   title: session.title,
                 })}
+                disabled={busy}
                 onClick={() => actions.onDelete(session)}
               />
             }
@@ -469,9 +470,9 @@ export function WorkbenchSidebar({
                           <DropdownMenuItem
                             variant="destructive"
                             disabled={
-                              !canDeleteWorkspaceSessions(group.sessions)
+                              !onDeleteWorkspaceSessions || !canDeleteWorkspaceSessions(group.sessions)
                             }
-                            onClick={() => onDeleteWorkspaceSessions(group)}
+                            onClick={() => onDeleteWorkspaceSessions?.(group)}
                           >
                             <Trash2 />
                             {t("删除全部会话")}

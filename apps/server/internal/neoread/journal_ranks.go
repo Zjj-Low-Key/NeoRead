@@ -485,7 +485,7 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, journalRankResult{Status: "notApplicable", Badges: []journalRankBadge{}})
 		return
 	}
-	publicationName := strings.Join(strings.Fields(doc.Metadata.Venue), " ")
+	publicationName := strings.Join(strings.Fields(unescapeHTMLEntities(doc.Metadata.Venue)), " ")
 	if publicationName == "" {
 		queryStatus = "noVenue"
 		respond(w, 200, journalRankResult{Status: "noVenue", Badges: []journalRankBadge{}})
@@ -494,7 +494,7 @@ func (s *Server) documentJournalRank(w http.ResponseWriter, r *http.Request) {
 	queries := []string{publicationName}
 	name := journalName(publicationName)
 	strategy := ""
-	short := strings.Join(strings.Fields(doc.Metadata.VenueShort), " ")
+	short := strings.Join(strings.Fields(unescapeHTMLEntities(doc.Metadata.VenueShort)), " ")
 	conference, known := matchConference(publicationName)
 	cvpr := cvprRankUnrelated
 	if known && conference.Abbreviation == "CVPR" {

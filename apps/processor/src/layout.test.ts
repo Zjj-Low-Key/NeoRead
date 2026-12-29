@@ -1,5 +1,40 @@
 import { describe, expect, it } from "vitest";
-import { assignText, decodeRegions, isAsset } from "./layout";
+import { assignText, decodeRegions as decodeQuads, isAsset } from "./layout";
+
+// Rectangular fixtures specify opposite corners and the intended rank.
+function decodeRegions(
+  data: number[],
+  width: number,
+  height: number,
+  panelConfidence?: number,
+) {
+  const quads: number[] = [];
+  for (let i = 0; i < data.length; i += 7) {
+    for (const offset of [0, 1, 2, 3, 4, 3, 4, 5, 2, 5])
+      quads.push(Number(data[i + offset]));
+  }
+  return decodeQuads(
+    quads,
+    width,
+    height,
+    (rows) => rows.map((i) => Number(data[i * 7 + 6])),
+    panelConfidence,
+  );
+}
+
+it("uses all corners of a skewed box and ranks only retained rows", () => {
+  const boxes = decodeQuads(
+    [
+      22, 0.1, 0, 0, 10, 0, 10, 10, 0, 10, 22, 0.9, 20, 10, 90, 30, 80, 70, 10,
+      50,
+    ],
+    100,
+    100,
+    (rows) => rows,
+  );
+  expect(boxes[0]?.order).toBe(1);
+  expect(boxes[0]?.bounds).toEqual({ x: 0.1, y: 0.1, width: 0.8, height: 0.6 });
+});
 describe("layout boundary", () => {
   it("rejects invalid boxes, clips coordinates and retains logical reading order", () => {
     const regions = decodeRegions(
@@ -67,6 +102,144 @@ describe("layout boundary", () => {
 });
 
 import { readingRegions } from "./layout";
+
+it("keeps both columns of the caption below a slightly oversized image", () => {
+  const regions = decodeRegions(
+    [
+      14, 0.31, 5, 5, 95, 83, 0, 22, 0.66, 5, 82, 48, 87, 1, 22, 0.94, 51, 82,
+      95, 86, 2,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(regions, [
+    {
+      text: "Extended Data Fig. 4",
+      bounds: { x: 0.06, y: 0.821, width: 0.35, height: 0.008 },
+    },
+    {
+      text: "Green stars",
+      bounds: { x: 0.52, y: 0.821, width: 0.32, height: 0.008 },
+    },
+  ]);
+  expect(blocks.map((b) => b.text)).toEqual([
+    "",
+    "Extended Data Fig. 4",
+    "Green stars",
+  ]);
+  expect(blocks[0]?.bounds.height).toBeCloseTo(0.77);
+});
+
+it("keeps unbulleted contents at the cutoff without lowering the prose cutoff", () => {
+  const regions = decodeRegions(
+    [
+      4, 0.3, 10, 10, 90, 30, 0, 4, 0.299, 10, 40, 90, 50, 1, 22, 0.35, 10, 60,
+      90, 70, 2,
+    ],
+    100,
+    100,
+  );
+  expect(regions.map((r) => r.label)).toEqual(["content"]);
+  const spans = ["Methods", "Cell lines"].map((text, i) => ({
+    text,
+    bounds: { x: 0.12, y: 0.15 + i * 0.05, width: 0.2, height: 0.02 },
+  }));
+  expect(readingRegions(regions, spans).blocks.map((b) => b.text)).toEqual([
+    "Methods",
+    "Cell lines",
+  ]);
+});
+
+it("extracts a stacked matrix without losing the surrounding prose", () => {
+  const regions = decodeRegions(
+    [22, 0.95, 5, 10, 95, 20, 0, 15, 0.88, 30, 10, 70, 20, 1],
+    100,
+    100,
+  );
+  const glyph = (text: string, x: number, y: number) => ({
+    text,
+    bounds: { x, y, width: 0.02, height: 0.015 },
+  });
+  const { blocks } = readingRegions(regions, [
+    glyph("where", 0.1, 0.15),
+    glyph("⎡", 0.31, 0.11),
+    glyph("⎣", 0.31, 0.18),
+    glyph("⎤", 0.66, 0.11),
+    glyph("⎦", 0.66, 0.18),
+    glyph("and", 0.8, 0.15),
+  ]);
+  expect(blocks.map((b) => b.label)).toEqual([
+    "text",
+    "display_formula",
+    "text",
+  ]);
+  expect([blocks[0]?.text, blocks[2]?.text]).toEqual(["where", "and"]);
+  expect(blocks[1]?.text).toContain("⎦");
+});
+
+it("retains long questionnaire answers and their labels in a weak table", () => {
+  const rows = [0.2, 0.3, 0.4];
+  const table = {
+    label: "table",
+    confidence: 0.42,
+    order: 0,
+    bounds: { x: 0.05, y: 0.18, width: 0.9, height: 0.3 },
+  };
+  const fields = rows.flatMap((y, i) => [
+    {
+      label: "paragraph_title",
+      confidence: 0.8,
+      order: 1 + i * 2,
+      bounds: { x: 0.06, y, width: 0.12, height: 0.02 },
+    },
+    {
+      label: "text",
+      confidence: 0.7,
+      order: 2 + i * 2,
+      bounds: { x: 0.2, y, width: 0.73, height: 0.05 },
+    },
+  ]);
+  const spans = fields.map(({ bounds }, i) => ({
+    bounds,
+    text:
+      [
+        "Sample size",
+        "Nine subjects",
+        "Blinding",
+        "Single blind",
+        "Replication",
+        "Three trials",
+      ][i] ?? "",
+  }));
+  expect(
+    readingRegions([table, ...fields], spans).blocks.map((b) => b.text),
+  ).toEqual([
+    "Sample size Nine subjects",
+    "Blinding Single blind",
+    "Replication Three trials",
+  ]);
+  expect(
+    readingRegions([{ ...table, confidence: 0.9 }, ...fields], spans).blocks[0]
+      ?.label,
+  ).toBe("table");
+});
+
+it("lets a margin notice claim its text without adding it to prose", () => {
+  const regions = decodeRegions(
+    [2, 0.9, 1, 15, 4, 85, 0, 22, 0.95, 7, 15, 45, 80, 1],
+    100,
+    100,
+  );
+  const { blocks, unmatched } = readingRegions(
+    regions,
+    regions.map(({ bounds }, i) => ({
+      bounds,
+      text: i === 0 ? "Side note" : "Body",
+    })),
+  );
+  expect(blocks.map((b) => b.text)).toEqual(["Body"]);
+  expect(unmatched).toBe("");
+});
 it("keeps inline symbols in prose and groups panels under their shared numbered caption", () => {
   const r = decodeRegions(
     [
@@ -292,6 +465,30 @@ it("merges irregular figure and table blocks with no text between them", () => {
   expect(blocks[0]?.bounds.height).toBeCloseTo(0.5);
 });
 
+it("keeps a faint plot without splitting its caption at a duplicate title box", () => {
+  const regions = decodeRegions(
+    [
+      3, 0.203, 10, 10, 90, 54, 0, 7, 0.203, 10, 56, 89, 59, 1, 7, 0.965, 10,
+      56, 90, 70, 2,
+    ],
+    100,
+    100,
+  );
+  const { blocks } = readingRegions(regions, [
+    {
+      text: "Fig. 4 | Joint weighted KDE",
+      bounds: { x: 0.11, y: 0.565, width: 0.7, height: 0.02 },
+    },
+    {
+      text: "contour plots of the four articulators.",
+      bounds: { x: 0.11, y: 0.6, width: 0.7, height: 0.02 },
+    },
+  ]);
+  expect(blocks.map((b) => b.label)).toEqual(["chart", "figure_title"]);
+  expect(blocks[1]?.text).toBe(
+    "Fig. 4 | Joint weighted KDE contour plots of the four articulators.",
+  );
+});
 it("keeps a weak numbered caption with its legend lines and drops weak panel letters", () => {
   const r = decodeRegions(
     [
@@ -818,6 +1015,252 @@ it("marks scripts in content blocks, which are split per line", () => {
   );
   expect(blocks[1].mathText).toBeUndefined();
 });
+describe("contents entries", () => {
+  const span = (
+    text: string,
+    x: number,
+    y: number,
+    width: number,
+    height = 0.012,
+  ) => ({
+    text,
+    bounds: { x, y, width, height },
+  });
+  const blocks = (
+    spans: ReturnType<typeof span>[],
+    ocr?: ReadonlySet<ReturnType<typeof span>>,
+  ) =>
+    readingRegions(
+      [
+        {
+          label: "content",
+          confidence: 1,
+          order: 0,
+          bounds: { x: 0.05, y: 0.05, width: 0.9, height: 0.9 },
+        },
+      ],
+      spans,
+      ocr,
+    ).blocks;
+  const contents = (
+    spans: ReturnType<typeof span>[],
+    ocr?: ReadonlySet<ReturnType<typeof span>>,
+  ) => blocks(spans, ocr).map((b) => b.text);
+
+  it("merges wrapped entries up to their leader and page number", () => {
+    expect(
+      contents([
+        span("List of Figures", 0.4, 0.1, 0.2),
+        span("Figure 1—Short caption ........ 3", 0.1, 0.13, 0.8),
+        span("Figure 10—A caption long enough to wrap onto", 0.1, 0.16, 0.7),
+        span("a second line ................ 12", 0.12, 0.18, 0.78),
+        span("Figure 11—A caption that wraps across three", 0.1, 0.21, 0.7),
+        span("visual lines before it finally reaches", 0.12, 0.23, 0.68),
+        span("its page ............ 14", 0.12, 0.25, 0.78),
+      ]),
+    ).toEqual([
+      "List of Figures",
+      "Figure 1—Short caption ........ 3",
+      "Figure 10—A caption long enough to wrap onto a second line ................ 12",
+      "Figure 11—A caption that wraps across three visual lines before it finally reaches its page ............ 14",
+    ]);
+  });
+
+  it("keeps unnumbered group titles and accepts roman or prefixed pages", () => {
+    expect(
+      contents([
+        span("Foreword ............ iv", 0.1, 0.1, 0.8),
+        span("Part I", 0.1, 0.13, 0.1),
+        span("1 Scope of this standard and the terms that", 0.1, 0.16, 0.7),
+        span("follow ............ 1", 0.12, 0.18, 0.78),
+        span("Annex A", 0.1, 0.21, 0.12),
+        span("A.1 Test vectors .......... A-1", 0.1, 0.24, 0.8),
+        span("Supplement ........ S2", 0.1, 0.27, 0.8),
+      ]),
+    ).toEqual([
+      "Foreword ............ iv",
+      "Part I",
+      "1 Scope of this standard and the terms that follow ............ 1",
+      "Annex A",
+      "A.1 Test vectors .......... A-1",
+      "Supplement ........ S2",
+    ]);
+  });
+
+  it("ends an entry at a page number set apart without a leader", () => {
+    // LaTeX book contents: chapters have no leader, sections do.
+    expect(
+      contents([
+        span("1 Introduction", 0.1, 0.1, 0.2),
+        span("1", 0.88, 0.1, 0.01),
+        span("1.1 Background of the problem we study in", 0.12, 0.13, 0.68),
+        span("depth . . . . . . . . 2", 0.15, 0.15, 0.74),
+        span("1.2 Outline . . . . . . . 5", 0.12, 0.18, 0.77),
+      ]),
+    ).toEqual([
+      "1 Introduction 1",
+      "1.1 Background of the problem we study in depth . . . . . . . . 2",
+      "1.2 Outline . . . . . . . 5",
+    ]);
+  });
+
+  it("accepts ellipsis leaders, Chinese ones included", () => {
+    expect(
+      contents([
+        span("第一章 绪论 ⋯⋯⋯⋯⋯⋯ 1", 0.1, 0.1, 0.8),
+        span("第二章 方法 ……………… 9", 0.1, 0.13, 0.8),
+        span("Appendix … 12", 0.1, 0.16, 0.8),
+      ]),
+    ).toEqual([
+      "第一章 绪论 ⋯⋯⋯⋯⋯⋯ 1",
+      "第二章 方法 ……………… 9",
+      "Appendix … 12",
+    ]);
+  });
+
+  it("runs Chinese entries on across a line break without a space", () => {
+    const result = blocks([
+      span("1.1 这是一个很长的中文目录条目标题需要折", 0.1, 0.1, 0.7),
+      span("行显示 ⋯⋯⋯⋯⋯⋯ 12", 0.12, 0.12, 0.78),
+      span("1.2 Latin entries still wrap onto a", 0.1, 0.15, 0.7),
+      span("second line ........ 14", 0.12, 0.17, 0.78),
+    ]);
+    expect(result.map((b) => b.text)).toEqual([
+      "1.1 这是一个很长的中文目录条目标题需要折行显示 ⋯⋯⋯⋯⋯⋯ 12",
+      "1.2 Latin entries still wrap onto a second line ........ 14",
+    ]);
+    expect(result[0]!.mathText).toBeUndefined();
+  });
+
+  it("ends an entry at a right-aligned page number inside a single span", () => {
+    // OCR reads each row as one span and collapses the gap to one space.
+    const rows = [
+      span("1 Introduction 1", 0.1, 0.1, 0.8),
+      span("1.1 A background section that wraps onto the", 0.12, 0.13, 0.7),
+      span("next line 3", 0.15, 0.15, 0.75),
+      span("1.2 Results we compare against those of part I", 0.12, 0.18, 0.78),
+      span("and more 12", 0.15, 0.2, 0.75),
+      span("2 方法 25", 0.1, 0.23, 0.8),
+    ];
+    expect(contents(rows, new Set(rows))).toEqual([
+      "1 Introduction 1",
+      "1.1 A background section that wraps onto the next line 3",
+      "1.2 Results we compare against those of part I and more 12",
+      "2 方法 25",
+    ]);
+  });
+
+  it("does not take numbers ending justified prose for page numbers", () => {
+    expect(
+      contents([
+        span("Contents ....... 1", 0.1, 0.1, 0.8),
+        span("The method was first proposed by Smith in", 0.1, 0.13, 0.8),
+        span("the late nineties and refined over time in", 0.1, 0.15, 0.8),
+        span("several studies that were published in 2019", 0.1, 0.17, 0.8),
+        span("and later extended to the general setting", 0.1, 0.19, 0.8),
+      ]),
+    ).toEqual([
+      "Contents ....... 1",
+      "The method was first proposed by Smith in",
+      "the late nineties and refined over time in",
+      "several studies that were published in 2019",
+      "and later extended to the general setting",
+    ]);
+  });
+
+  it("keeps a full-width group title set larger than or apart from its entry", () => {
+    expect(
+      contents([
+        span("A.1 Scope ........ A-1", 0.1, 0.1, 0.8),
+        span(
+          "Annex B (informative) Bibliography of related standards",
+          0.1,
+          0.13,
+          0.75,
+          0.015,
+        ),
+        span("B.1 Drafts ........ B-1", 0.1, 0.16, 0.8),
+        span("B.2 Notes ........ B-2", 0.1, 0.19, 0.8),
+        span(
+          "Annex C (normative) Conformance requirements for devices",
+          0.1,
+          0.22,
+          0.75,
+        ),
+        // Space below the title, not only above it.
+        span("C.1 Tests ........ C-1", 0.1, 0.28, 0.8),
+      ]),
+    ).toEqual([
+      "A.1 Scope ........ A-1",
+      "Annex B (informative) Bibliography of related standards",
+      "B.1 Drafts ........ B-1",
+      "B.2 Notes ........ B-2",
+      "Annex C (normative) Conformance requirements for devices",
+      "C.1 Tests ........ C-1",
+    ]);
+  });
+
+  it("merges a wrapped chapter entry set larger and apart from sections", () => {
+    expect(
+      contents([
+        span("1.1 Scope ........ 1", 0.1, 0.1, 0.8),
+        span("1.2 Terms ........ 2", 0.1, 0.13, 0.8),
+        span(
+          "2 A chapter title long enough that it wraps",
+          0.1,
+          0.18,
+          0.75,
+          0.0144,
+        ),
+        span("onto a second line ........ 5", 0.1, 0.2, 0.8, 0.0144),
+        span("2.1 Method ........ 6", 0.1, 0.23, 0.8),
+        span("2.2 Results ........ 9", 0.1, 0.26, 0.8),
+        span("Index ........ xl", 0.1, 0.29, 0.8),
+      ]),
+    ).toEqual([
+      "1.1 Scope ........ 1",
+      "1.2 Terms ........ 2",
+      "2 A chapter title long enough that it wraps onto a second line ........ 5",
+      "2.1 Method ........ 6",
+      "2.2 Results ........ 9",
+      "Index ........ xl",
+    ]);
+  });
+
+  it("still merges OCR rows whose box heights vary", () => {
+    const rows = [
+      span("1.1 Scope ........ 1", 0.1, 0.1, 0.8, 0.011),
+      span(
+        "1.2 An entry long enough that it wraps onto",
+        0.1,
+        0.13,
+        0.7,
+        0.0138,
+      ),
+      span("a second line ........ 2", 0.12, 0.15, 0.78, 0.0105),
+      span("1.3 Terms ........ 4", 0.1, 0.18, 0.8, 0.012),
+    ];
+    expect(contents(rows, new Set(rows))).toEqual([
+      "1.1 Scope ........ 1",
+      "1.2 An entry long enough that it wraps onto a second line ........ 2",
+      "1.3 Terms ........ 4",
+    ]);
+  });
+
+  it("keeps one block per line without leaders or set-apart pages", () => {
+    expect(
+      contents([
+        span("1 Introduction", 0.1, 0.1, 0.8),
+        span("2 Methods and the materials they rely on", 0.1, 0.13, 0.8),
+        span("3 Results", 0.1, 0.16, 0.2),
+      ]),
+    ).toEqual([
+      "1 Introduction",
+      "2 Methods and the materials they rely on",
+      "3 Results",
+    ]);
+  });
+});
 describe("reference lists", () => {
   const line = (text: string, x: number, y: number) => ({
     text,
@@ -986,4 +1429,139 @@ it("keeps inline scripts in a line where scripts outnumber prose spans", () => {
   expect(blocks[0]?.mathText).toBe(
     "becomes ˆ x^{(−)}_{k} and C ( x^{(+)}_{k−1} ) becomes C ( x^{(−)}_{k} ), as shown below:",
   );
+});
+
+describe("subfigure labels and bare captions", () => {
+  it("absorbs panel letters inside or straddling a captionless figure and expands its bounds", () => {
+    const regions = decodeRegions(
+      [
+        // Full-page chart with no same-page caption ("legend on next page").
+        3, 0.5, 15, 13.6, 86, 89, 0,
+        // Panel A straddling top edge (~50% overlap), B and C inside.
+        7, 0.61, 16, 13.0, 17.7, 14.4, 1,
+        7, 0.58, 31, 13.7, 32.5, 15.0, 2,
+        7, 0.59, 54, 13.7, 55.6, 15.1, 3,
+      ],
+      100,
+      100,
+    );
+    const { blocks } = readingRegions(regions, [
+      { text: "A", bounds: { x: 0.161, y: 0.131, width: 0.014, height: 0.012 } },
+      { text: "B", bounds: { x: 0.311, y: 0.138, width: 0.013, height: 0.011 } },
+      { text: "C", bounds: { x: 0.541, y: 0.138, width: 0.014, height: 0.012 } },
+    ]);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.label).toBe("chart");
+    expect(blocks[0]?.bounds.y).toBeCloseTo(0.13);
+  });
+
+  it("absorbs subfigure captions sitting just above the main caption instead of treating them as continuations", () => {
+    const regions = decodeRegions(
+      [
+        3, 0.94, 10, 10.8, 88.8, 37.3, 0,
+        7, 0.82, 14, 38.5, 26.7, 39.7, 1,
+        7, 0.84, 34, 38.5, 46.1, 39.7, 2,
+        7, 0.92, 8.4, 40.2, 91.6, 43.2, 3,
+      ],
+      100,
+      100,
+    );
+    const { blocks } = readingRegions(regions, [
+      {
+        text: "(d) Nat. lang. inference",
+        bounds: { x: 0.141, y: 0.386, width: 0.124, height: 0.01 },
+      },
+      {
+        text: "(e) Sentiment analysis",
+        bounds: { x: 0.341, y: 0.386, width: 0.118, height: 0.01 },
+      },
+      {
+        text: "Figure 2: ASV of different attacks.",
+        bounds: { x: 0.085, y: 0.404, width: 0.8, height: 0.024 },
+      },
+    ]);
+    expect(blocks.map((b) => b.label)).toEqual(["chart", "figure_title"]);
+    expect(blocks[1]?.text).toBe("Figure 2: ASV of different attacks.");
+  });
+
+  it("absorbs narrow single-line subfigure labels sitting directly above a figure", () => {
+    const regions = decodeRegions(
+      [
+        7, 0.72, 26.6, 65.3, 28.8, 66.8, 0,
+        7, 0.69, 54.2, 65.3, 56.5, 66.8, 1,
+        14, 0.9, 17, 67.3, 66.2, 84, 2,
+        7, 0.88, 11.4, 85.3, 72.1, 87.9, 3,
+      ],
+      100,
+      100,
+    );
+    const { blocks } = readingRegions(regions, [
+      { text: "(a)", bounds: { x: 0.267, y: 0.654, width: 0.02, height: 0.012 } },
+      { text: "(b)", bounds: { x: 0.543, y: 0.654, width: 0.02, height: 0.012 } },
+      {
+        text: "Fig. 1. Setting for the test problem.",
+        bounds: { x: 0.116, y: 0.855, width: 0.6, height: 0.02 },
+      },
+    ]);
+    expect(blocks.map((b) => b.label)).toEqual(["image", "figure_title"]);
+    expect(blocks[0]?.bounds.y).toBeCloseTo(0.653);
+  });
+
+  it("merges a two-line bare table label with its title line and drops a truly bare label", () => {
+    const regions = decodeRegions(
+      [
+        // Two-line IEEE caption: "Table I" directly above its description.
+        7, 0.74, 26.4, 10.0, 30.7, 11.1, 0,
+        7, 0.81, 11.7, 11.0, 45.2, 12.3, 1,
+        21, 0.95, 8.4, 13.0, 47.9, 30.0, 2,
+        // Truly bare "Table 2" with no title line below it.
+        7, 0.6, 6.0, 50.0, 10.5, 51.2, 3,
+        3, 0.9, 6.0, 52.0, 93.0, 80.0, 4,
+      ],
+      100,
+      100,
+    );
+    const { blocks } = readingRegions(regions, [
+      { text: "Table I", bounds: { x: 0.265, y: 0.101, width: 0.04, height: 0.009 } },
+      {
+        text: "INITIAL AND TARGET CONFIGURATIONS",
+        bounds: { x: 0.118, y: 0.111, width: 0.33, height: 0.01 },
+      },
+      { text: "Table 2", bounds: { x: 0.061, y: 0.501, width: 0.042, height: 0.01 } },
+    ]);
+    const titles = blocks.filter((b) => b.label === "figure_title");
+    expect(titles).toHaveLength(1);
+    expect(titles[0]?.text).toBe("Table I INITIAL AND TARGET CONFIGURATIONS");
+  });
+
+  it("keeps short Chinese captions and does not swallow a caption continuation inside a table", () => {
+    const regions = decodeRegions(
+      [
+        14, 0.9, 10, 10, 50, 30, 0,
+        7, 0.84, 15, 31, 35, 32.5, 1,
+        7, 0.91, 8.5, 50, 91.5, 53, 2,
+        21, 0.95, 11, 54, 88.8, 88, 3,
+        7, 0.91, 8.4, 70, 48.6, 77, 4,
+      ],
+      100,
+      100,
+    );
+    const { blocks } = readingRegions(regions, [
+      { text: "图 1 结构框架图", bounds: { x: 0.16, y: 0.312, width: 0.18, height: 0.012 } },
+      {
+        text: "Table 5: Results of Combined Attack.",
+        bounds: { x: 0.09, y: 0.505, width: 0.8, height: 0.02 },
+      },
+      {
+        text: "averaged over the 7 injected tasks and 10 LLMs.",
+        bounds: { x: 0.09, y: 0.71, width: 0.39, height: 0.05 },
+      },
+    ]);
+    const titles = blocks.filter((b) => b.label === "figure_title").map((b) => b.text);
+    expect(titles).toEqual([
+      "图 1 结构框架图",
+      "Table 5: Results of Combined Attack.",
+      "averaged over the 7 injected tasks and 10 LLMs.",
+    ]);
+  });
 });

@@ -11,14 +11,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
 import {
   runAgent,
+  runTranslation,
   closeKeptSession,
-  modelFetchScope,
   AgentRunError,
   type AgentSteering,
-  type AgentRequest,
-  type ToolResult,
+  type WorkSlot,
 } from "./runtime";
 
+import { Frame, type AgentRequest } from "./protocol";
+import { Channel, capabilities, writeFrame } from "./rpc";
 import { RunDiagnostics } from "./run-diagnostics";
 
 function upstreamError(status: number) {
@@ -48,26 +49,23 @@ type Send = (
 const resident = process.argv.includes("--resident");
 // A Work process serves one Work session and keeps its Pi session between runs.
 const work = resident && process.argv.includes("--work");
+const workSlot: WorkSlot | undefined = work ? {} : undefined;
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const nativeFetch = globalThis.fetch;
-const fetchScope = new AsyncLocalStorage<{ request?: typeof fetch }>();
+// OAuth refresh does not use the provider fetch option. Apply redirect
+// protection only to the active connection's authorization endpoint.
+const authScope = new AsyncLocalStorage<string | undefined>();
 globalThis.fetch = (url, init) => {
-  const scope = fetchScope.getStore();
-  if (!scope || (work && !scope.request && !modelFetchScope.getStore()))
-    return nativeFetch(url, init);
-  if (!scope.request) return Promise.reject(new Error("运行已结束"));
-  return scope.request(url, init);
+  const auth = authScope.getStore();
+  if (
+    auth &&
+    new URL(url instanceof Request ? url.url : String(url)).origin === auth
+  )
+    return nativeFetch(url, { ...init, redirect: "error" });
+  return nativeFetch(url, init);
 };
 
-const writeFrame = process.stdout.write.bind(process.stdout);
-// Keep extension output out of the worker protocol pipe.
 if (work) process.stdout.write = process.stderr.write.bind(process.stderr);
-
-function sender(runId: string): Send {
-  return (event, flushed) => {
-    writeFrame(JSON.stringify({ version: 1, runId, ...event }) + "\n", flushed);
-  };
-}
 
 function runAccountOperation(
   operationType: "login" | "catalog" | "quota",
@@ -86,6 +84,16 @@ function runAccountOperation(
       const request = diagnostics
         ? diagnostics.fetch.bind(diagnostics, fetch)
         : fetch;
+      if (input.connection.provider === "kimi-coding") {
+        const target = new URL(url instanceof Request ? url.url : String(url));
+        if (target.origin === authOrigin(input.connection))
+          options = { ...options, redirect: "error" };
+        else if (
+          operationType !== "catalog" ||
+          target.href !== "https://api.kimi.com/coding/v1/models"
+        )
+          throw new Error("授权地址无效");
+      }
       const response = await request(
         url,
         operationType === "quota" ? { ...options, redirect: "error" } : options,
@@ -102,9 +110,7 @@ function runAccountOperation(
     operationType === "quota"
       ? connectionQuota(input.connection, signal).then((quota) => ({ quota }))
       : operationType === "catalog"
-        ? connectionModels(input.connection, signal).then((models) => ({
-            models,
-          }))
+        ? connectionModels(input.connection, signal)
         : loginConnection(
             input.connection,
             input.deviceId,
@@ -136,43 +142,22 @@ function runAccountOperation(
   );
 }
 
-type RunControl =
-  | { type: "steer"; id: string; text: string }
-  | { type: "checkpointAck"; id: string; error?: string }
-  | { type: "toolResult"; id: string; content: ToolResult["content"] }
-  | { type: "cancel" };
-
-type Run = {
-  id: string;
-  receive: (message: RunControl) => void;
-  cancel: () => void;
-  done: Promise<void>;
-};
-
 function startAgent(
   input: AgentRequest,
-  workDir: string,
+  workDir: string | undefined,
+  channel: Channel,
   finish: (event: WireEvent) => void,
-): Run {
+) {
   const controller = new AbortController();
-  const pending = new Map<
-    string,
-    { resolve: (value: ToolResult) => void; reject: (error: Error) => void }
-  >();
-  const checkpointAcks = new Map<
-    string,
-    { resolve: () => void; reject: (error: Error) => void }
-  >();
-  let checkpointCounter = 0;
   const steering: AgentSteering = {};
-  const send = sender(input.runId);
+  const send = channel.send;
+  const awaitHostAck = async (method: string, details: WireEvent) => {
+    controller.signal.throwIfAborted();
+    await channel.call(method, details);
+  };
   const cancel = () => {
     controller.abort();
-    const error = new Error("运行已取消");
-    for (const entry of pending.values()) entry.reject(error);
-    pending.clear();
-    for (const ack of checkpointAcks.values()) ack.reject(error);
-    checkpointAcks.clear();
+    channel.cancel();
   };
 
   // API keys must never follow redirects or escape the configured origin.
@@ -180,22 +165,13 @@ function startAgent(
   if (input.endpoint && new URL(input.endpoint).origin !== upstream.origin)
     throw new Error("模型端点不匹配");
   const fetch = nativeFetch;
-  const cwd = `\n<cwd>\n${workDir}\n</cwd>`;
   const diagnostics = new RunDiagnostics();
   let errorCode = "";
   const fetchModel: typeof fetch = async (url, init) => {
     const target = new URL(url instanceof Request ? url.url : String(url));
-    const auth = authOrigin(input.connection);
-    if (input.workspace && !modelFetchScope.getStore()) {
-      return fetch(
-        url,
-        target.origin === auth ? { ...init, redirect: "error" } : init,
-      );
-    }
-    if (target.origin !== upstream.origin && target.origin !== auth)
-      throw new Error("模型请求目标不匹配");
+    controller.signal.throwIfAborted();
     if (target.origin !== upstream.origin)
-      return fetch(url, { ...init, redirect: "error" });
+      throw new Error("模型请求目标不匹配");
     const headers = new Headers(
       init?.headers ?? (url instanceof Request ? url.headers : undefined),
     );
@@ -204,109 +180,12 @@ function startAgent(
       headers.delete("x-api-key");
       headers.delete("x-goog-api-key");
     }
-    let body = init?.body;
-    if (input.payload && typeof body === "string") {
-      const payload = JSON.parse(body);
-      if (typeof payload.instructions === "string")
-        payload.instructions = payload.instructions.replace(cwd, "").trimEnd();
-      for (const item of payload.messages ?? payload.input ?? []) {
-        if (item.role !== "system" && item.role !== "developer") continue;
-        if (typeof item.content === "string")
-          item.content = item.content.replace(cwd, "").trimEnd();
-        else
-          for (const part of item.content ?? []) {
-            if (typeof part.text === "string")
-              part.text = part.text.replace(cwd, "").trimEnd();
-          }
-      }
-      for (const part of Array.isArray(payload.system) ? payload.system : []) {
-        if (typeof part.text === "string")
-          part.text = part.text.replace(cwd, "").trimEnd();
-      }
-      for (const part of Array.isArray(payload.systemInstruction?.parts)
-        ? payload.systemInstruction.parts
-        : []) {
-        if (typeof part.text === "string")
-          part.text = part.text.replace(cwd, "").trimEnd();
-      }
-      for (const field of [
-        "reasoning_effort",
-        "reasoning",
-        "thinking",
-        "output_config",
-        "reasoning_split",
-        "max_tokens",
-        "max_completion_tokens",
-        "max_output_tokens",
-      ])
-        delete payload[field];
-      if (input.model.api === "google-generative-ai") {
-        const generationConfig =
-          payload.generationConfig &&
-          typeof payload.generationConfig === "object"
-            ? payload.generationConfig
-            : {};
-        delete generationConfig.thinkingConfig;
-        delete generationConfig.maxOutputTokens;
-        Object.assign(payload, input.payload);
-        const overrides = input.payload.generationConfig;
-        if (overrides && typeof overrides === "object")
-          Object.assign(generationConfig, overrides);
-        if (Object.keys(generationConfig).length > 0)
-          payload.generationConfig = generationConfig;
-        else delete payload.generationConfig;
-      } else {
-        Object.assign(payload, input.payload);
-      }
-      if (
-        !input.connection &&
-        input.model.api === "openai-completions" &&
-        Array.isArray(payload.messages)
-      ) {
-        for (const message of payload.messages) {
-          if (
-            message.role !== "user" ||
-            !Array.isArray(message.content) ||
-            message.content.length !== 1
-          )
-            continue;
-          const [part] = message.content;
-          if (part.type === "text" && typeof part.text === "string")
-            message.content = part.text;
-        }
-      }
-      if (input.connection?.provider === "openai") {
-        payload.store = false;
-        payload.stream = true;
-        for (const field of [
-          "background",
-          "conversation",
-          "max_output_tokens",
-          "max_tool_calls",
-          "metadata",
-          "moderation",
-          "multi_agent",
-          "prompt",
-          "prompt_cache_retention",
-          "safety_identifier",
-          "temperature",
-          "top_logprobs",
-          "top_p",
-          "truncation",
-          "user",
-          "previous_response_id",
-        ])
-          delete payload[field];
-      }
-      body = JSON.stringify(payload);
-    }
     if (diagnostics.rejected) throw new Error("模型已拒绝请求");
     diagnostics.request(input.model.api);
     let response: Response;
     try {
       response = await fetch(input.endpoint || url, {
         ...init,
-        body,
         headers,
         redirect: "error",
       });
@@ -319,43 +198,85 @@ function startAgent(
     return diagnostics.observe(response);
   };
   async function execute(): Promise<WireEvent> {
-    const scope: { request?: typeof fetch } = { request: fetchModel };
     try {
-      const result = await fetchScope.run(scope, () =>
-        runAgent(
-          input,
-          send,
-          async (name, args, signal, id) => {
-            signal?.throwIfAborted();
-            if (!id || pending.has(id)) throw new Error("工具调用编号无效");
-            return new Promise<ToolResult>((resolve, reject) => {
-              pending.set(id, { resolve, reject });
-              send({ type: "tool", id, name, args });
-            });
-          },
-          controller.signal,
-          input.durableCheckpoints
-            ? async (checkpoint) => {
+      const result = await authScope.run(authOrigin(input.connection), () =>
+        workDir === undefined
+          ? runTranslation(
+              input,
+              send,
+              controller.signal,
+              diagnostics,
+              fetchModel,
+            )
+          : runAgent(
+              input,
+              send,
+              async (name, args, signal, id) => {
+                signal?.throwIfAborted();
                 controller.signal.throwIfAborted();
-                const id = `checkpoint-${++checkpointCounter}`;
-                await new Promise<void>((resolve, reject) => {
-                  checkpointAcks.set(id, { resolve, reject });
-                  send({ type: "checkpoint", id, ...checkpoint });
+                if (!id) throw new Error("工具调用编号无效");
+                const kind = name === "present_artifact" ? "artifact" : "tool";
+                send({ type: "started", kind, id, name });
+                const result = await channel.call("item/tool", {
+                  kind,
+                  id,
+                  name,
+                  args,
                 });
-              }
-            : undefined,
-          diagnostics,
-          workDir,
-          work,
-          steering,
-        ),
+                if (!result.content) throw new Error("工具结果无效");
+                send({ type: "completed", kind, id, name });
+                return { content: result.content, details: undefined };
+              },
+              controller.signal,
+              input.durableCheckpoints
+                ? (checkpoint) =>
+                    awaitHostAck("thread/checkpoint", { ...checkpoint })
+                : undefined,
+              diagnostics,
+              workDir,
+              workSlot,
+              steering,
+              input.approvalPolicy === "each" ||
+                input.workspace?.permission === "default"
+                ? async (id, name, args, parentToolCallId) => {
+                    controller.signal.throwIfAborted();
+                    send({ type: "started", kind: "approval", id, name });
+                    const { decision } = await channel.call("item/approval", {
+                      kind: "approval",
+                      id,
+                      name,
+                      args,
+                      parentToolCallId,
+                    });
+                    send({
+                      type: "completed",
+                      kind: "approval",
+                      id,
+                      name,
+                      status: decision,
+                    });
+                    if (decision !== "approve")
+                      throw new Error("工具执行未获批准");
+                  }
+                : undefined,
+              async (args, signal) => {
+                signal?.throwIfAborted();
+                controller.signal.throwIfAborted();
+                const result = await channel.call("workspace/operation", {
+                  args,
+                });
+                const value = result.content?.[0];
+                if (value?.type !== "text")
+                  throw new Error("工作区文件响应无效");
+                return value.text;
+              },
+              fetchModel,
+            ),
       );
       return {
         type: "complete",
         ...result,
-        ...(diagnostics.unknownEventCount && {
-          diagnostics: diagnostics.snapshot(),
-        }),
+        diagnostics: diagnostics.snapshot(),
       };
     } catch (error) {
       const text = error instanceof Error ? error.message : "Agent 运行失败";
@@ -367,128 +288,186 @@ function startAgent(
         message: input.key ? text.split(input.key).join("[redacted]") : text,
       };
     } finally {
-      // Late callbacks must neither retain credentials nor use the next run's transport.
-      scope.request = undefined;
       cancel();
     }
   }
 
   const done = execute().then(finish);
   return {
-    id: input.runId,
+    channel,
     cancel,
     done,
-    receive(message) {
-      if (message.type === "steer") {
-        if (!message.text.trim() || !steering.receive) {
-          send({ type: "steer", id: message.id, status: "not-applied" });
-        } else {
-          steering.receive(message.id, message.text);
-        }
-      } else if (message.type === "checkpointAck") {
-        const ack = checkpointAcks.get(message.id);
-        if (!ack) throw new Error("进度确认编号不匹配");
-        checkpointAcks.delete(message.id);
-        if (message.error) ack.reject(new Error("会话进度保存失败"));
-        else ack.resolve();
-      } else if (message.type === "toolResult") {
-        const entry = pending.get(message.id);
-        if (!entry) throw new Error("工具结果编号不匹配");
-        pending.delete(message.id);
-        entry.resolve({ content: message.content, details: undefined });
-      } else if (message.type === "cancel") {
-        cancel();
-      } else {
-        throw new Error("不兼容的 Agent 消息");
-      }
+    steer(id: string, text: string) {
+      if (!text.trim() || !steering.receive)
+        send({ type: "steer", id, status: "not-applied" });
+      else steering.receive(id, text);
     },
   };
 }
 
-let active: Run | undefined;
+interface Run {
+  channel: Channel;
+  cancel: () => void;
+  done: Promise<void>;
+  steer: (id: string, text: string) => void;
+}
+const active = new Map<string, Run>();
 let account: AbortController | undefined;
 let closing = false;
-const close = () => {
+let initialized = false;
+let translations = false;
+let workThread: string | undefined;
+function close() {
   if (closing) return;
   closing = true;
-  const running = active;
-  running?.cancel();
+  for (const run of active.values()) run.cancel();
   account?.abort();
   if (!resident) return;
   const exit = () => process.exit(process.exitCode ?? 0);
-  if (!work) exit();
-  // Let the kept Pi session close its MCP servers; the host kills what remains.
-  setTimeout(exit, 2000);
-  void Promise.resolve(running?.done).then(closeKeptSession).finally(exit);
-};
+  setTimeout(exit, 2000).unref();
+  void Promise.allSettled([...active.values()].map((r) => r.done))
+    .then(() => workSlot && closeKeptSession(workSlot))
+    .finally(exit);
+}
 process.on("SIGINT", close);
 process.on("SIGTERM", close);
 lines.on("close", close);
 lines.on("line", (line) => {
   if (closing) return;
+  let raw: unknown;
   try {
-    const message = JSON.parse(line);
-    if (message.type === "steer") {
-      // A late instruction must not settle or terminate a newer resident run.
-      if (active && message.runId === active.id) {
-        if (
-          typeof message.id !== "string" ||
-          !message.id ||
-          typeof message.text !== "string"
-        )
-          throw new Error("无效的补充指令");
-        active.receive(message);
-      }
-    } else if (active) {
-      if (message.runId !== active.id) throw new Error("运行编号不匹配");
-      active.receive(message);
-    } else if (!account && message.type === "start") {
-      const input = message.input as AgentRequest;
-      const workDir = resident ? message.workDir : process.cwd();
-      if (!input?.runId || typeof workDir !== "string" || !workDir)
-        throw new Error("不兼容的 Agent 请求");
-      if (input.workspace ? resident && !work : work)
-        throw new Error("Work 需要独立的 Agent 进程");
-      if (input.workspace && !work)
-        // Keep extension output out of the worker protocol pipe.
-        process.stdout.write = process.stderr.write.bind(process.stderr);
-      active = startAgent(input, workDir, (event) => {
+    raw = JSON.parse(line);
+  } catch {
+    raw = null;
+  }
+  const parsed = Frame.safeParse(raw);
+  if (!parsed.success) {
+    const id =
+      raw &&
+      typeof raw === "object" &&
+      "id" in raw &&
+      typeof raw.id === "string"
+        ? raw.id
+        : null;
+    writeFrame({ id, error: { code: "invalid_frame" } });
+    if (!resident || !initialized) {
+      process.exitCode = 1;
+      lines.close();
+      process.stdin.destroy();
+    }
+    return;
+  }
+  const m = parsed.data;
+  if (
+    !("method" in m) ||
+    m.method === "turn/steer" ||
+    m.method === "turn/interrupt"
+  ) {
+    const route = "params" in m ? m.params : "result" in m ? m.result : m.error;
+    const run = active.get(route.attemptId);
+    if (
+      !run ||
+      run.channel.route.threadId !== route.threadId ||
+      run.channel.route.turnId !== route.turnId
+    )
+      return;
+    if (!("method" in m)) run.channel.reply(m);
+    else if (m.method === "turn/interrupt") run.cancel();
+    else run.steer(m.params.id, m.params.text);
+    return;
+  }
+  if (m.method === "initialize") {
+    if (
+      initialized ||
+      !m.params.versions.includes(2) ||
+      !capabilities.every((c) => m.params.capabilities.includes(c))
+    ) {
+      writeFrame({ id: m.id, error: { code: "incompatible_protocol" } });
+      return;
+    }
+    initialized = true;
+    translations = m.params.capabilities.includes("translation");
+    writeFrame({
+      id: m.id,
+      result: {
+        version: 2,
+        capabilities: translations
+          ? [...capabilities, "translation"]
+          : capabilities,
+      },
+    });
+    return;
+  }
+  const channel = new Channel(m);
+  const fail = (code: string) => {
+    channel.send({ type: "error", code });
+    if (!resident) {
+      process.exitCode = 1;
+      lines.close();
+      process.stdin.destroy();
+    }
+  };
+  if (!initialized) return fail("initialize_required");
+  if (account || (!resident && active.size)) return fail("busy");
+  if (m.method !== "turn/start" && m.method !== "translation/start") {
+    if (resident) return fail("account_isolation_required");
+    account = new AbortController();
+    const operation =
+      m.method === "account/login"
+        ? "login"
+        : m.method === "account/catalog"
+          ? "catalog"
+          : "quota";
+    const input = m.params.input;
+    runAccountOperation(
+      operation,
+      { ...input, deviceId: "deviceId" in input ? input.deviceId : "" },
+      account.signal,
+      channel.send,
+    );
+    return;
+  }
+  const { threadId, input } = m.params;
+  if (m.method === "translation/start" && !translations)
+    return fail("incompatible_protocol");
+  const workDir =
+    m.method === "turn/start"
+      ? resident
+        ? m.params.workDir
+        : process.cwd()
+      : undefined;
+  if (
+    (m.method === "turn/start" && !workDir) ||
+    (resident &&
+      (input.workspace?.permission === "default" ||
+        input.workspace?.permission === "full-access") !== work) ||
+    (workThread && workThread !== threadId)
+  )
+    return fail("workspace_isolation_required");
+  if (
+    active.has(m.id) ||
+    [...active.values()].some((r) => r.channel.route.threadId === threadId)
+  )
+    return fail("busy");
+  if (work) workThread = threadId;
+  if (input.workspace && !resident)
+    process.stdout.write = process.stderr.write.bind(process.stderr);
+  if (!channel.prepare()) return;
+  try {
+    active.set(
+      m.id,
+      startAgent(input, workDir, channel, (event) => {
+        active.delete(m.id);
         if (closing) return;
-        active = undefined;
-        sender(input.runId)(event);
+        channel.send(event);
         if (!resident) {
           process.exitCode = event.type === "complete" ? 0 : 1;
           lines.close();
           process.stdin.destroy();
         }
-      });
-    } else if (
-      !resident &&
-      !account &&
-      (message.type === "login" ||
-        message.type === "catalog" ||
-        message.type === "quota")
-    ) {
-      account = new AbortController();
-      runAccountOperation(
-        message.type,
-        message.input,
-        account.signal,
-        sender(message.input.runId),
-      );
-    } else {
-      throw new Error("不兼容的 Agent 消息");
-    }
+      }),
+    );
   } catch {
-    if (!resident)
-      sender(active?.id ?? "")({
-        type: "error",
-        message: "Agent 消息格式无效",
-      });
-    process.exitCode = 1;
-    lines.close();
-    process.stdin.destroy();
+    fail("invalid_start");
   }
 });
-
-if (resident) sender("")({ type: "ready" });

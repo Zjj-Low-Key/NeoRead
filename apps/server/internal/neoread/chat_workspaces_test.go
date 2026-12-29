@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,7 +53,7 @@ func TestRegisterChatWorkspaceAndCreateSession(t *testing.T) {
 	send("POST", sessions, `{"provider":"api","workspaceId":"missing"}`, 404)
 	selected := decodeBody[ChatSession](t, send("POST", sessions, jsonText(map[string]string{"provider": "api", "workspaceId": first.ID}), 201))
 	saved, err := s.Store.chatSession("", selected.ID)
-	if err != nil || selected.WorkDirectory != canonical || saved.WorkDirectory != canonical || saved.WorkPermission != workReadOnly {
+	if err != nil || selected.WorkDirectory != canonical || saved.WorkDirectory != canonical || saved.WorkPermission != workDefault || saved.WorkExtensions {
 		t.Fatal(selected, saved, err)
 	}
 	if got := decodeBody[[]chatWorkspace](t, send("GET", registry, "", 200)); len(got) != 1 || got[0] != first {
@@ -62,7 +64,7 @@ func TestRegisterChatWorkspaceAndCreateSession(t *testing.T) {
 	}
 	fallback := decodeBody[ChatSession](t, send("POST", sessions, `{"provider":"api"}`, 201))
 	got := decodeBody[[]chatWorkspace](t, send("GET", registry, "", 200))
-	if len(got) != 2 || !got[0].IsDefault || got[1] != first || fallback.WorkDirectory != got[0].Directory || fallback.WorkPermission != workReadOnly {
+	if len(got) != 2 || !got[0].IsDefault || got[1] != first || fallback.WorkDirectory != got[0].Directory || fallback.WorkPermission != workDefault {
 		t.Fatal(got, fallback)
 	}
 	if duplicate := register(got[0].Directory); duplicate != got[0] {
@@ -76,11 +78,46 @@ func TestRegisterChatWorkspaceAndCreateSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	unavailable := decodeBody[ChatSession](t, send("POST", sessions, `{"provider":"api"}`, 201))
-	if unavailable.WorkDirectory != "" || unavailable.WorkPermission != workReadOnly {
+	if unavailable.WorkDirectory != "" || unavailable.WorkPermission != workDefault || unavailable.WorkExtensions {
 		t.Fatal(unavailable)
 	}
 	if got := decodeBody[[]ChatSession](t, send("GET", sessions, "", 200)); len(got) != 3 {
 		t.Fatalf("unknown and stale workspace IDs must not create sessions: %+v", got)
+	}
+	if err := os.Mkdir(got[0].Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.chatMu.Lock()
+	status, err := s.ensureSessionWorkspace(t.Context(), &unavailable)
+	s.chatMu.Unlock()
+	if err != nil || status != 200 || unavailable.WorkDirectory != got[0].Directory || unavailable.WorkPermission != workDefault {
+		t.Fatal("late assignment changed the permission", unavailable, status, err)
+	}
+}
+
+func TestDefaultDirectoryBeforeWorkbenchConsent(t *testing.T) {
+	s, _ := prepareConversationFixture(t)
+	root := t.TempDir()
+	t.Setenv("NEOREAD_DOCUMENTS_DIRECTORY", root)
+	const path = "/api/chat-workspaces/default-directory"
+	var preview struct{ Directory string }
+	res := request(t, s, "POST", path, nil)
+	want, err := filepath.EvalSymlinks(filepath.Join(root, "NeoRead", "default-workspace"))
+	if err != nil || res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &preview) != nil || preview.Directory != want {
+		t.Fatal(res.Code, res.Body.String(), err)
+	}
+	var count int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM chat_sessions WHERE document_id IS NULL").Scan(&count); err != nil || count != 0 {
+		t.Fatal("directory preview created a session", count, err)
+	}
+	if err := os.Remove(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(t, s, "POST", path, nil); got.Code != 409 {
+		t.Fatal(got.Code, got.Body.String())
 	}
 }
 
@@ -103,25 +140,16 @@ func TestChatWorkspaceDefaultAndReusableSelection(t *testing.T) {
 		return request(t, s, "PATCH", "/api/documents/doc/chat-sessions/"+session.ID, strings.NewReader(jsonText(fields)))
 	}
 	first, second := createSessionTest(t, s), createSessionTest(t, s)
-	if len(list()) != 0 {
-		t.Fatal("Chat created a workspace")
-	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatal("Chat touched the Documents directory", err)
-	}
-
-	// Both sessions may activate Work from the same empty list.
-	for _, session := range []ChatSession{first, second} {
-		out := patch(session, map[string]string{"mode": "work"})
-		if out.Code != 200 {
-			t.Fatal(out.Code, out.Body.String())
-		}
-	}
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	directory := filepath.Join(root, "NeoRead", "default-workspace")
+	for _, session := range []ChatSession{first, second} {
+		if session.WorkDirectory != directory || session.WorkPermission != workDefault || session.WorkExtensions {
+			t.Fatal(session)
+		}
+	}
 	workspaces := list()
 	if len(workspaces) != 1 || !workspaces[0].IsDefault || workspaces[0].Directory != directory ||
 		workspaces[0].Name != "默认工作区" || workspaces[0].ID == "" {
@@ -133,17 +161,17 @@ func TestChatWorkspaceDefaultAndReusableSelection(t *testing.T) {
 	defaultID := workspaces[0].ID
 
 	project := t.TempDir()
-	if out := patch(first, map[string]string{"mode": "work", "workDirectory": project}); out.Code != 200 {
+	if out := patch(first, map[string]string{"workDirectory": project}); out.Code != 200 {
 		t.Fatal(out.Code, out.Body.String())
 	}
-	if out := patch(first, map[string]string{"mode": "chat"}); out.Code != 200 {
+	if out := patch(first, map[string]string{"workspaceId": defaultID, "workDirectory": project}); out.Code != 400 {
 		t.Fatal(out.Code, out.Body.String())
 	}
 	workspaces = list()
 	if len(workspaces) != 2 || workspaces[0].ID != defaultID || workspaces[1].IsDefault {
 		t.Fatal(workspaces)
 	}
-	if out := patch(second, map[string]string{"mode": "work", "workspaceId": workspaces[1].ID}); out.Code != 200 {
+	if out := patch(second, map[string]string{"workspaceId": workspaces[1].ID}); out.Code != 200 {
 		t.Fatal(out.Code, out.Body.String())
 	}
 	project, err = filepath.EvalSymlinks(project)
@@ -151,7 +179,7 @@ func TestChatWorkspaceDefaultAndReusableSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	active, err := s.Store.chatSession("doc", second.ID)
-	if err != nil || active.Mode != "work" || active.WorkDirectory != project {
+	if err != nil || active.WorkDirectory != project || active.WorkPermission != workDefault || active.WorkExtensions {
 		t.Fatal(active, err)
 	}
 }
@@ -171,7 +199,7 @@ func TestChatWorkspaceDefaultDoesNotFollowRedirectedChild(t *testing.T) {
 
 func TestChatWorkspaceRegistryBackfillsExistingSessions(t *testing.T) {
 	s, _ := prepareConversationFixture(t)
-	session := createSessionTest(t, s)
+	session := decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceDocChatsPath, "", 200))[0]
 	directory := t.TempDir()
 	if _, err := s.Store.DB.Exec("INSERT INTO chat_workspaces(session_id,directory) VALUES(?,?)", session.ID, directory); err != nil {
 		t.Fatal(err)
@@ -218,13 +246,6 @@ func registerWorkspaceTest(t *testing.T, s *Server, directory string) chatWorksp
 func createWorkspaceSessionTest(t *testing.T, s *Server, path, workspaceID string) ChatSession {
 	t.Helper()
 	req := map[string]string{"provider": "api"}
-	if path == workspaceDocChatsPath {
-		session := createSessionTest(t, s)
-		if workspaceID != "" {
-			return decodeBody[ChatSession](t, workspaceRequest(t, s, "PATCH", path+"/"+session.ID, jsonText(map[string]string{"mode": "work", "workspaceId": workspaceID}), 200))
-		}
-		return session
-	}
 	if workspaceID != "" {
 		req["workspaceId"] = workspaceID
 	}
@@ -278,7 +299,7 @@ func TestChatWorkspaceRenameKeepsDirectoryAndRegistration(t *testing.T) {
 	if got := registerWorkspaceTest(t, s, def.Directory); got != def {
 		t.Fatal("duplicate registration changed default metadata:", got, def)
 	}
-	if got, err := s.Store.chatSession("", session.ID); err != nil || got != session {
+	if got, err := s.Store.chatSession("", session.ID); err != nil || !reflect.DeepEqual(got, session) {
 		t.Fatal("rename changed the bound session:", got, err)
 	}
 	reopened, err := OpenStore(s.Store.Root)
@@ -293,6 +314,81 @@ func TestChatWorkspaceRenameKeepsDirectoryAndRegistration(t *testing.T) {
 	}
 }
 
+func TestUnifiedChatSessionAssociationAndWorkspaceFilters(t *testing.T) {
+	s, _ := prepareConversationFixture(t)
+	if _, err := s.Store.DB.Exec(`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at)
+		VALUES('other','epub','other','',0,'c','u'),('scope','epub','scope','',0,'c','u')`); err != nil {
+		t.Fatal(err)
+	}
+	project := registerWorkspaceTest(t, s, t.TempDir())
+	second := registerWorkspaceTest(t, s, t.TempDir())
+	list := func(query string) []ChatSession {
+		t.Helper()
+		return decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath+query, "", 200))
+	}
+	if len(list("?documentId=doc")) != 0 || len(list("")) != 0 {
+		t.Fatal("a filter request created an empty session")
+	}
+	workspaceRequest(t, s, "POST", workspaceGlobalChatsPath, `{"provider":"api","documentId":"missing"}`, 404)
+	workspaceRequest(t, s, "POST", workspaceDocChatsPath, `{"provider":"api","documentId":"other"}`, 400)
+	initial := decodeBody[ChatSession](t, workspaceRequest(t, s, "POST", workspaceGlobalChatsPath,
+		jsonText(map[string]string{"provider": "api", "workspaceId": project.ID, "documentId": "doc"}), 201))
+	other := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, second.ID)
+	if initial.DocumentID != "doc" || !slices.Equal(initial.RelatedDocumentIDs, []string{"doc"}) || len(list("")) != 2 {
+		t.Fatal("initial association created another session or lost its origin", initial)
+	}
+	if got := list("?documentId=doc"); len(got) != 1 || got[0].HasMessages {
+		t.Fatal("empty session reported a transcript", got)
+	}
+	path := workspaceGlobalChatsPath + "/" + initial.ID
+	otherPath := "/api/documents/other/chat-sessions/" + initial.ID
+	workspaceRequest(t, s, "GET", path+"/messages", "", 200)
+	workspaceRequest(t, s, "GET", workspaceGlobalChatsPath+"/missing", "", 404)
+	workspaceRequest(t, s, "GET", otherPath+"/messages", "", 404)
+	workspaceRequest(t, s, "PATCH", otherPath, `{"title":"wrong"}`, 404)
+	workspaceRequest(t, s, "DELETE", otherPath, "", 404)
+	for _, m := range []Message{
+		{ID: "first", SessionID: initial.ID, DocumentID: "doc", Role: "user"},
+		{ID: "different-session", SessionID: other.ID, Role: "user"},
+		{ID: "unfocused", SessionID: initial.ID, Role: "user", DocumentIDs: []string{"scope"}},
+		{ID: "last", SessionID: initial.ID, DocumentID: "other", Role: "user"},
+	} {
+		if err := s.Store.saveMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := list("?documentId=doc"); len(got) != 1 || !got[0].HasMessages || got[0].LatestRun != nil {
+		t.Fatal("missing transcript without a run", got)
+	}
+	run := ChatRun{ID: "latest", SessionID: initial.ID, DocumentID: "other", UserMessageID: "last", Status: "completed"}
+	if _, err := s.Store.DB.Exec(`INSERT INTO chat_runs VALUES(?,?,?)`, run.ID, initial.ID, jsonText(run)); err != nil {
+		t.Fatal(err)
+	}
+	detail := decodeBody[ChatSession](t, workspaceRequest(t, s, "GET", path, "", 200))
+	if detail.DocumentID != "doc" || !slices.Equal(detail.RelatedDocumentIDs, []string{"doc", "other", "scope"}) ||
+		detail.LatestRun == nil || detail.LatestRun.ID != run.ID || detail.LatestRun.DocumentID != "other" {
+		t.Fatal("wrong origin, associations or latest focus", detail)
+	}
+	for _, query := range []string{"?documentId=doc", "?documentId=scope", "?documentId=other&workspaceId=" + project.ID} {
+		if got := list(query); len(got) != 1 || !reflect.DeepEqual(got[0], detail) {
+			t.Fatal(query, got)
+		}
+	}
+	if got := list("?documentId=doc&workspaceId=" + second.ID); len(got) != 0 {
+		t.Fatal("filters must intersect", got)
+	}
+	for _, base := range []string{path, otherPath} {
+		messages := decodeBody[[]Message](t, workspaceRequest(t, s, "GET", base+"/messages", "", 200))
+		if len(messages) != 3 || messages[0].ID != "first" || messages[1].ID != "unfocused" || messages[2].ID != "last" {
+			t.Fatal("mixed or truncated session history", messages)
+		}
+	}
+	workspaceRequest(t, s, "PATCH", path, jsonText(map[string]string{"workspaceId": second.ID}), 200)
+	if len(list("?workspaceId="+project.ID)) != 0 || len(list("?workspaceId="+second.ID)) != 2 {
+		t.Fatal("moving a reader-origin session did not update workspace membership")
+	}
+}
+
 func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 	s, _ := prepareConversationFixture(t)
 	t.Setenv("NEOREAD_DOCUMENTS_DIRECTORY", t.TempDir())
@@ -304,9 +400,9 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 	}
 	foreignWorkspace := registerWorkspaceTest(t, s, t.TempDir())
 	foreign := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, foreignWorkspace.ID)
+	defaultReader := decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceDocChatsPath, "", 200))[0]
 	document := createWorkspaceSessionTest(t, s, workspaceDocChatsPath, def.ID)
 	previous := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, def.ID)
-	previous = decodeBody[ChatSession](t, workspaceRequest(t, s, "PATCH", workspaceGlobalChatsPath+"/"+previous.ID, `{"archived":true}`, 200))
 	target = decodeBody[ChatSession](t, workspaceRequest(t, s, "PATCH", workspaceGlobalChatsPath+"/"+target.ID, `{"pinned":true}`, 200))
 	db := s.Store.DB
 	const legacyID = "legacy-default-session"
@@ -322,6 +418,7 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 	if err := s.Store.saveMessage(question); err != nil {
 		t.Fatal(err)
 	}
+	target.HasMessages = true
 	const runID = "workspace-saved-run"
 	record := chatRunRecord{
 		ChatRun:    ChatRun{ID: runID, SessionID: target.ID, UserMessageID: question.ID, Provider: "api", Status: "interrupted", StartedAt: "start", FinishedAt: "finish"},
@@ -340,7 +437,7 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 		t.Helper()
 		for _, want := range wants {
 			got, err := s.Store.chatSession(want.DocumentID, want.ID)
-			if err != nil || got != want {
+			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("saved session = %+v, want %+v, err=%v", got, want, err)
 			}
 		}
@@ -357,6 +454,17 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 		t.Helper()
 		return workspaceRequest(t, s, "DELETE", workspaceRegistryTestPath+"/"+id+"/sessions", "", status)
 	}
+	info, err := os.Stat(def.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := [32]byte{1}
+	for _, v := range []ChatSession{document, target, foreign} {
+		s.workGrants.session(v.ID, v.DocumentID).remember(key, info)
+	}
+	remembered := func(v ChatSession) bool {
+		return s.workGrants.session(v.ID, v.DocumentID).allows(key, info)
+	}
 	active := &chatRun{cancel: func() { t.Error("bulk delete stopped an active run") }}
 	s.chatRuns = map[string]*chatRun{target.ID: active, foreign.ID: active, document.ID: active}
 	deleteAll(def.ID, 409)
@@ -365,16 +473,26 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 		t.Fatal("bulk delete changed the active run")
 	}
 	delete(s.chatRuns, target.ID)
+	deleteAll(def.ID, 409) // The active reader alone must veto the entire batch.
+	assertSessions(target, legacy, previous, foreign, document, defaultReader)
+	delete(s.chatRuns, document.ID)
 	s.chatReservations = map[string]bool{legacy.ID: true}
 	deleteAll(def.ID, 409)
 	assertSessions(target, legacy, previous, foreign, document)
 	delete(s.chatReservations, legacy.ID)
-
-	if got := decodeBody[map[string]int](t, deleteAll(def.ID, 200)); got["deleted"] != 3 {
-		t.Fatal("must delete the bound, archived and legacy default sessions:", got)
+	if !remembered(document) || !remembered(target) {
+		t.Fatal("a rejected deletion discarded remembered approvals")
 	}
-	assertDeleted(target.ID, legacy.ID, previous.ID)
-	assertSessions(foreign, document)
+
+	filtered := decodeBody[[]ChatSession](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath+"?workspaceId="+def.ID, "", 200))
+	if got := decodeBody[map[string]int](t, deleteAll(def.ID, 200)); got["deleted"] != 5 || got["deleted"] != len(filtered) {
+		t.Fatal("must delete the same bound, pinned and unassigned sessions as listed:", got, filtered)
+	}
+	assertDeleted(target.ID, legacy.ID, previous.ID, document.ID, defaultReader.ID)
+	assertSessions(foreign)
+	if remembered(document) || remembered(target) || !remembered(foreign) {
+		t.Fatal("only the deleted workspace's reader and workbench sessions should lose approvals")
+	}
 	if got := decodeBody[map[string]int](t, deleteAll(def.ID, 200)); len(got) != 1 || got["deleted"] != 0 {
 		t.Fatal("repeating delete must find nothing:", got)
 	}
@@ -399,7 +517,6 @@ func TestChatWorkspaceDeleteSessionsAtomicAndScoped(t *testing.T) {
 		t.Fatal("non-default delete must only count its bound sessions:", got)
 	}
 	assertDeleted(foreign.ID)
-	assertSessions(document)
 }
 
 func TestDeleteGlobalChatSession(t *testing.T) {
@@ -429,7 +546,7 @@ func TestDeleteGlobalChatSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	workspaceRequest(t, s, "DELETE", workspaceGlobalChatsPath+"/"+document.ID, "", 404)
+	workspaceRequest(t, s, "DELETE", workspaceGlobalChatsPath+"/"+document.ID, "", 200)
 	workspaceRequest(t, s, "DELETE", path, "", 200)
 	// A reusing automation starts a new session next time instead of failing.
 	for id, want := range map[string]string{"reuse-gone": "", "reuse-keep": keep.ID} {
@@ -447,30 +564,54 @@ func TestDeleteGlobalChatSession(t *testing.T) {
 	if err := s.Store.DB.QueryRow("SELECT count(*) FROM messages WHERE id='gone-q'").Scan(&n); err != nil || n != 0 {
 		t.Fatal("deleted session kept its messages:", n, err)
 	}
-	if _, err := s.Store.chatSession(document.DocumentID, document.ID); err != nil {
-		t.Fatal("global delete removed a document session:", err)
-	}
+	workspaceRequest(t, s, "GET", workspaceDocChatsPath+"/"+document.ID+"/messages", "", 404)
 }
 
-func TestOpenStoreRestoresArchivedSessions(t *testing.T) {
+func TestOpenStorePreservesArchivedSessions(t *testing.T) {
 	root := t.TempDir()
 	store, err := OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.DB.Exec(`INSERT INTO chat_sessions(id,document_id,title,provider,created_at,updated_at) VALUES('old',NULL,'旧','api','c','u');
-		INSERT INTO chat_session_sidebar(session_id,pinned,archived) VALUES('old',1,1)`); err != nil {
-		t.Fatal(err)
-	}
+	chatMigrationExec(t, store.DB, `
+		ALTER TABLE chat_session_sidebar ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));
+		INSERT INTO chat_sessions(id,document_id,title,provider,created_at,updated_at) VALUES
+			('old',NULL,'旧','api','c','u'),('other',NULL,'其他','api','c','u');
+		INSERT INTO chat_session_sidebar(session_id,pinned,archived) VALUES('old',1,1),('other',0,1);
+		INSERT INTO messages(id,body,created_at) VALUES
+			('q','{"id":"q","sessionId":"old","role":"user","content":"保留问题"}','c'),
+			('a','{"id":"a","sessionId":"old","role":"assistant","content":"保留回答"}','u'),
+			('other-q','{"id":"other-q","sessionId":"other","role":"user","content":"其他问题"}','c');
+		INSERT INTO chat_runs(id,session_id,body) VALUES('run','old','{"id":"run","sessionId":"old","userMessageId":"q","status":"running","startedAt":"c"}');
+		UPDATE chat_runs SET body=json_set(body,'$.status','completed') WHERE id='run';`)
 	store.DB.Close()
 	store, err = OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.DB.Close()
-	v, err := store.chatSession("", "old")
-	if err != nil || v.Archived || !v.Pinned {
-		t.Fatal("archived session was not restored to the list:", v, err)
+	assertChatMigrationValue(t, store.DB, `SELECT count(*) FROM pragma_table_info('chat_session_sidebar') WHERE name='archived'`, "0")
+	s := NewServer(store, "test-secret", "")
+	defer s.Close()
+	raw := workspaceRequest(t, s, "GET", workspaceGlobalChatsPath, "", 200)
+	sessions := decodeBody[[]ChatSession](t, raw)
+	if len(sessions) != 2 || sessions[0].ID != "old" || !sessions[0].Pinned || sessions[0].UpdatedAt != "u" ||
+		sessions[1].ID != "other" || sessions[1].Pinned || strings.Contains(string(raw), `"archived"`) {
+		t.Fatalf("legacy sessions were hidden or changed: %s", raw)
+	}
+	history := decodeBody[[]Message](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath+"/old/messages", "", 200))
+	if len(history) != 2 || history[0].Content != "保留问题" || history[1].Content != "保留回答" {
+		t.Fatal("migration changed the transcript:", history)
+	}
+	activity := decodeBody[[]workbenchActivity](t, workspaceRequest(t, s, "GET", "/api/workbench/activity", "", 200))
+	if len(activity) != 1 || activity[0].SessionID != "old" || !activity[0].Completed {
+		t.Fatal("migration lost completed activity:", activity)
+	}
+	workspaceRequest(t, s, "DELETE", workspaceGlobalChatsPath+"/old", "", 200)
+	assertChatMigrationValue(t, store.DB, `SELECT count(*) FROM chat_session_sidebar WHERE session_id='old'`, "0")
+	history = decodeBody[[]Message](t, workspaceRequest(t, s, "GET", workspaceGlobalChatsPath+"/other/messages", "", 200))
+	if len(history) != 1 || history[0].Content != "其他问题" {
+		t.Fatal("deletion affected another migrated transcript:", history)
 	}
 }
 
@@ -494,10 +635,10 @@ func TestChatWorkspaceRemoveRejectsBindingsAndKeepsFilesAndHistory(t *testing.T)
 		t.Fatal(err)
 	}
 	workspaceRequest(t, s, "PATCH", path, `{"name":"临时标签"}`, 200)
-	archived := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, project.ID)
-	archivedPath := workspaceGlobalChatsPath + "/" + archived.ID
-	workspaceRequest(t, s, "PATCH", archivedPath, `{"archived":true}`, 200)
-	if err := s.Store.saveMessage(Message{ID: "keep-removed-workspace-history", SessionID: archived.ID, Role: "user", Content: "keep history"}); err != nil {
+	global := createWorkspaceSessionTest(t, s, workspaceGlobalChatsPath, project.ID)
+	globalPath := workspaceGlobalChatsPath + "/" + global.ID
+	workspaceRequest(t, s, "PATCH", globalPath, `{"pinned":true}`, 200)
+	if err := s.Store.saveMessage(Message{ID: "keep-removed-workspace-history", SessionID: global.ID, Role: "user", Content: "keep history"}); err != nil {
 		t.Fatal(err)
 	}
 	blocked := func() {
@@ -507,20 +648,20 @@ func TestChatWorkspaceRemoveRejectsBindingsAndKeepsFilesAndHistory(t *testing.T)
 			t.Fatal("expected actionable conflict:", got)
 		}
 	}
-	blocked() // An archived global session alone blocks removal.
+	blocked() // A pinned global session alone blocks removal.
 	document := createWorkspaceSessionTest(t, s, workspaceDocChatsPath, project.ID)
 	move := jsonText(map[string]string{"workspaceId": def.ID})
-	workspaceRequest(t, s, "PATCH", archivedPath, move, 200)
+	workspaceRequest(t, s, "PATCH", globalPath, move, 200)
 	blocked() // A document session alone also blocks removal.
-	workspaceRequest(t, s, "PATCH", workspaceDocChatsPath+"/"+document.ID, jsonText(map[string]string{"mode": "work", "workspaceId": def.ID}), 200)
+	workspaceRequest(t, s, "PATCH", workspaceDocChatsPath+"/"+document.ID, move, 200)
 	if got := decodeBody[map[string]bool](t, workspaceRequest(t, s, "DELETE", path, "", 200)); !got["ok"] {
 		t.Fatal("unregister failed:", got)
 	}
 	if contents, err := os.ReadFile(filename); err != nil || string(contents) != "keep file" {
 		t.Fatal("unregister changed workspace files:", string(contents), err)
 	}
-	if history, err := s.Store.chatHistory("", archived.ID); err != nil || len(history) != 1 || history[0].Content != "keep history" {
-		t.Fatal("unregister changed archived session history:", history, err)
+	if history, err := s.Store.chatHistory("", global.ID); err != nil || len(history) != 1 || history[0].Content != "keep history" {
+		t.Fatal("unregister changed session history:", history, err)
 	}
 	if got := decodeBody[[]chatWorkspace](t, workspaceRequest(t, s, "GET", workspaceRegistryTestPath, "", 200)); len(got) != 1 || got[0] != def {
 		t.Fatal("unregister did not remove the registration:", got)

@@ -154,9 +154,13 @@ ZIP 包含：
 
 ## Pi 模型失败诊断
 
+「设置 → 诊断 → 本地日志 → 保存翻译失败详情」默认关闭。开启后，每次失败的翻译尝试会在书库的 `cache/<文档 ID>/translation-debug/` 留下本机专用的 JSON 文件，即使补译成功也能查看首次失败。每份文档保留最近 10 个文件。文件含本批原文、模型返回的文字（最多 4 MiB，截断时 `truncated` 为 `true`）和失败原因。它们不随诊断包导出。关闭开关停止写入，已有文件可在本机手动删除。请勿公开分享含有敏感原文或译文的文件。
+
+PDF 校验详情 `checks` 按输出块编号列出首个阻止保存的问题。`line`、`sentence` 和 `part` 从 1 开始，`offsetUTF16` 是在对应原文块内从 0 开始的 UTF-16 偏移。执行相似度计算时，`matched / compared` 表示顺序匹配比例。长度、数字、单位、公式、引用和合并边界检查可独立拒绝结果，不一定有相似度数值。
+
 `generation.start.operation` 区分 `translation`、`chat` 和其他生成。按 `requestId` 关联同一翻译批次的重试，按 `attemptId` 对照 `generation.finish` 和 `pi.worker.failed`，`requestCount` 是该 worker 内的请求数，不等于失败段数。`protocol` 标识模型协议。未知事件保留原有 `providerEvent=unrecognized` 语义，另记首个 `unknownSseEvent` 和 `unknownJsonType`，只允许协议词组成的有限长度名称；其他值仍为 `unrecognized`。`unknownEventCount` 分别累计两种字段，最多 10000。正常完成但含扩展事件时查看 `pi.worker.unknown_event`；直连协议查看 `api.finish`。
 
-`content_policy` 表示有明确内容过滤证据；`refusal` 仅表示模型拒绝，不推断具体原因。`incomplete_response` 表示未取得完整结果，包括 Responses 在处理中提前结束。HTTP 200、未知事件名或 `in_progress` 均不足以判断安全拒绝。翻译失败文件不再保存原始模型输出；历史缺失事件无法恢复。
+`content_policy` 表示有明确内容过滤证据；`refusal` 仅表示模型拒绝，不推断具体原因。`incomplete_response` 表示未取得完整结果，包括 Responses 在处理中提前结束。HTTP 200、未知事件名或 `in_progress` 均不足以判断安全拒绝。常规翻译失败日志不保存原始模型输出。开启本地详情前的历史回复无法恢复。
 
 `pi.worker.failed` 记录一次 Pi 生成 worker 的失败或取消，覆盖聊天和非聊天生成；登录、模型目录和额度继续使用各自已有事件。它通过 `attemptId` 关联 `generation.start / finish`，通过 `runId` 关联 worker，并保留可用的 HTTP `requestId`。后台聊天及继续请求只传递起源请求 ID，仍独立于 HTTP 连接取消。
 
@@ -204,15 +208,15 @@ Windows 上只有检测到独立显卡时才使用 WebGPU：服务端用 DXGI �
 
 `pi.worker.start` 记录本次操作的 `runId`、操作类别、进程号及是否复用常驻 worker。常驻进程单独记录 `pi.resident.ready`、`pi.resident.exit` 和启动失败，便于区分单轮模型错误与进程退出。`pi.worker.send` 对发送给 worker 的 `start`、`toolResult`、`checkpointAck` 等消息记录 `phase=start/finish`、耗时和安全 `errorCode`，不记录提示词、令牌、工具参数或结果正文。某次发送只有开始而没有结束时，可定位到宿主向 worker 写入管道的等待；仍需结合 worker 进程、工具活动和模型终态区分后续等待位置。
 
-宿主独立持续读取 worker 的 stdout，再按原顺序处理事件。这样在回传 PDF 图片等大工具结果时，worker 同时发送的检查点仍能被接收，避免 Windows 双向管道背压互相等待。常驻 worker 发送终态后再接收下一轮；一次性 worker 还须读到 stdout EOF 并确认进程正常退出。取消或协议失败时宿主关闭管道并回收进程。Provider 完成及本地保存后才确认回答完成。
+宿主独立持续读取 worker 的 stdout，再按原顺序处理事件。这样在回传 PDF 图片等大工具结果时，worker 同时发送的检查点仍能被接收，避免 Windows 双向管道背压互相等待。常驻进程按尝试 ID 分发回包；一次性进程 还须读到 stdout EOF 并确认进程正常退出。共享进程取消仅中断指定尝试；不兼容握手记录 `pi.rpc.incompatible`，缓存失效重建记录 `pi.rpc.history_miss`，审批结果记录 `pi.approval.finish`。Provider 完成及本地保存后才确认回答完成。
 
 ## Work 诊断
 
-「工作区内修改（同完全权限）」和「完全权限」共用原生 Work 进程。未确认或目录不一致时记录 `chat.session.trust_required`，只记录会话、请求和所选权限，不记目录。
+「默认权限」和「完全权限」使用相同的原生 Work 工具。完全权限或项目扩展未确认、目录不一致时记录 `chat.session.trust_required`，只记录会话、请求和所选权限，不记目录。
 
 `chat.session.mode_changed`、`chat.session.work_permission_changed` 记录会话切换 Work 与权限档位；`chat.workspace.default_failed / picker_failed` 记录默认工作区与目录选择失败。运行前的失败记录为 `chat.workspace.setup_failed`，`errorCode` 为 `create_config_directory`、`invalid_permission`、`open_workspace` 或 `tools_unsupported`，不记录工作区路径和系统错误文案。
 
-完全权限的 Work 使用按会话常驻的独立 worker。`pi.work.ready / not_ready / exit` 可通过进程号与 `pi.worker.start` 关联，区分首次启动、单轮失败和进程关闭。Windows 无法绑定进程组时记录 `pi.worker.process_group_failed` 并拒绝启动。MCP 服务器发送的日志在会话进程退出时收集；连接问题的界面通知仍实时写入 stderr。
+默认和完全权限的 Work 使用按会话常驻的独立 worker。`pi.work.ready / not_ready / exit` 可通过进程号与 `pi.worker.start` 关联，区分首次启动、单轮失败和进程关闭。Windows 无法绑定进程组时记录 `pi.worker.process_group_failed` 并拒绝启动。MCP 服务器发送的日志在会话进程退出时收集；连接问题的界面通知仍实时写入 stderr。
 
 桌面退出时先关闭服务的标准输入，再等待后端清理 Work 和其他运行中的任务。优雅关闭失败时记录 `server.stop_failed`，再请求结束后端进程。
 

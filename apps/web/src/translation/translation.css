@@ -8,6 +8,20 @@
   min-height: 0;
   background: var(--background);
 }
+.pdf-scroll-origin {
+  position: fixed;
+  z-index: 5;
+  translate: -50% -50%;
+  pointer-events: none;
+  width: 30px;
+  height: 30px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--foreground);
+  background: var(--background);
+  box-shadow: 0 1px 4px #0002;
+}
 .translation-toolbar {
   display: flex;
   align-items: center;
@@ -106,6 +120,13 @@
      on release. */
   contain-intrinsic-size: auto 120px;
 }
+/* Match the reflow hover box without moving or narrowing the text. */
+.pdf-reading
+  .translation-document
+  section[data-translation-block][data-block-kind="text"] {
+  margin-inline: -8px;
+  padding-inline: 8px;
+}
 .translation-panes[data-divider-drag] .translation-document section {
   content-visibility: auto;
 }
@@ -147,7 +168,7 @@
    the nearest positioned ancestor (the whole reader). */
 .translation-inline-tools .block-actions {
   position: relative;
-  padding: 2px 3px;
+  padding: 2px;
 }
 .translation-inline-tools .block-actions::before {
   inset: 0;
@@ -174,6 +195,124 @@
 .reflow-sentence > .message-markdown > p {
   display: inline;
   margin: 0;
+}
+/* Blink can relock a hit-tested paragraph mid-click when inline math loses focus. */
+.translation-body:has(.pdf-footnote-ref),
+.translation-body:has(.markdown-math:not(.display)),
+.translation-body:has(.markdown-math.display:is(:hover, :focus-within)) {
+  content-visibility: visible;
+}
+.pdf-reading .pdf-footnote-ref {
+  display: inline;
+  position: relative;
+  top: -0.38em;
+  vertical-align: baseline;
+  height: auto;
+  padding: 0 0.26em;
+  border: 0;
+  border-radius: 0.35em;
+  font-size: 0.78em;
+  line-height: 1.15;
+  color: inherit;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  user-select: text;
+}
+.pdf-reading .pdf-footnote-ref[aria-expanded="false"] {
+  background: color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.pdf-reading .pdf-footnote-ref:hover {
+  background: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.pdf-reading .pdf-footnote-ref:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.translation-document section:has(+ .pdf-footnote) {
+  margin-bottom: 0;
+}
+.pdf-footnote {
+  position: relative;
+  margin-block: 0.32em 1em;
+  padding-inline-start: 0.85em;
+  border-inline-start: 2px solid var(--border);
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+.pdf-footnote-panel[data-slot="scroll-area"] {
+  --scroll-fade: 10px;
+  margin-inline-end: 28px;
+}
+.pdf-footnote > .pdf-footnote-toggle {
+  width: 100%;
+  height: max(20px, 1lh);
+  padding: 0 3px 0 0;
+  border: none;
+  justify-content: space-between;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.pdf-footnote > .pdf-footnote-toggle[aria-expanded="true"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 22px;
+  justify-content: center;
+  padding: 0;
+}
+.pdf-footnote-toggle > [data-note-preview]::before {
+  content: attr(data-note-preview);
+}
+.pdf-footnote-toggle > svg {
+  color: var(--muted-foreground);
+}
+.pdf-footnote > .pdf-footnote-toggle:hover {
+  background: var(--primary-5);
+}
+.pdf-footnote-panel > [data-slot="scroll-area-viewport"] {
+  max-height: 33vh;
+}
+.pdf-footnote-panel:not([data-overflow-y-start], [data-overflow-y-end]) {
+  > [data-slot="scroll-area-viewport"] {
+    mask-image: none;
+  }
+  > [data-slot="scroll-area-edge"] {
+    display: none;
+  }
+}
+.translation-document section.pdf-footnote-text {
+  margin-bottom: 0;
+  /* KaTeX script boxes can extend past the line box. Only the laid-out
+     note rows should contribute to the viewport's scroll height. */
+  overflow-y: clip;
+}
+/* Scroll and clip the bubble with the annotated line inside the note. */
+.pdf-footnote-text > .neoread-note-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.pdf-footnote-text .neoread-note-marker {
+  margin-top: 0;
+}
+/* The shared Button's size utilities otherwise extend the scrollable area
+   beyond a single line, triggering the bottom fade on a short note. */
+.pdf-footnote-text .pdf-footnote-actions-trigger {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+}
+.pdf-footnote-panel > .translation-block-actions .block-actions {
+  right: 0.85em;
+  bottom: 100%;
+  z-index: 2;
+}
+.reflow-sentence[data-paragraph-start]::before,
+.translation-sentence[data-paragraph-start]::before {
+  content: "";
+  display: block;
+  height: 1em;
 }
 .translation-sentence::after {
   content: " ";
@@ -335,6 +474,18 @@
   outline: 1px solid rgb(88 122 104 / 30%);
   box-shadow: 0 0 0 3px rgb(97 137 113 / 3%);
 }
+/* The note fills its scrollport. Keep the stroke inside the same rounded
+   box so clipping cannot leave only the corners of an outer outline. */
+.translation-document section.pdf-footnote-text[data-hovered] {
+  background: var(--primary-5);
+  outline-offset: -1px;
+  outline: 1px solid var(--primary-10);
+  box-shadow: none;
+}
+.translation-document
+  section.pdf-footnote-text:has(.pdf-footnote-actions-trigger:focus-visible) {
+  outline-color: var(--primary);
+}
 .translation-document [data-translation-block][data-search-hit] {
   background: var(--primary-10);
 }
@@ -355,13 +506,30 @@
   outline: 0.5px solid var(--primary-10);
 }
 
-.epub-reading,
-.pdf-reading {
-  --sentence-hover-background: var(--primary-10);
+/* PDF sentence overlays are attached to body, outside the reader host. */
+:root[data-custom-hover] {
+  --sentence-hover-background: color-mix(
+    in srgb,
+    var(--reader-hover) 28%,
+    transparent
+  );
 }
 
 .neoread-sentence-hover-mark {
-  background: var(--primary-10);
+  background: var(--sentence-hover-background, var(--primary-10));
+}
+
+:root[data-custom-hover] .neoread-block-hover:not(.neoread-block-focus),
+:root[data-custom-hover]
+  .translation-document
+  [data-translation-block][data-hovered]:not(
+    [data-focused],
+    [data-search-hit]
+  ) {
+  background: color-mix(in srgb, var(--reader-hover) 14%, transparent);
+  border-color: var(--sentence-hover-background);
+  outline-color: var(--sentence-hover-background);
+  box-shadow: none;
 }
 
 .neoread-block-focus[data-fading] {

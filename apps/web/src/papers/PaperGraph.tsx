@@ -1,5 +1,6 @@
 import {
   Fragment,
+  use,
   useId,
   useLayoutEffect,
   useMemo,
@@ -7,6 +8,7 @@ import {
   useState,
 } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
+import { RelatedNavigationContext } from "../related-navigation";
 import type { Document } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
 import { Input } from "@neoread/ui/components/input";
@@ -86,16 +88,18 @@ export function PaperGraph({
   onOpen: (doc: Document) => void;
   onDetails: (doc: Document) => void;
 }) {
-  const [filters, setFilters] = useState(allGraphRelations);
-  const [query, setQuery] = useState("");
+  const navigation = use(RelatedNavigationContext);
+  const saved = navigation?.returning?.panel.graph;
+  const [filters, setFilters] = useState(saved?.filters ?? allGraphRelations);
+  const [query, setQuery] = useState(saved?.query ?? "");
   const [selection, setSelection] = useState<{
     baseline: string | null;
     id: string | null;
-  }>();
+  } | undefined>(() => saved && { baseline: selectedId, id: saved.nodeId });
   const [hovered, setHovered] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [tabStop, setTabStop] = useState<string | null>(null);
-  const [exploring, setExploring] = useState(false);
+  const [exploring, setExploring] = useState(saved?.exploring ?? false);
   const graph = useMemo(
     () => buildPaperGraph(documents, filters),
     [documents, filters],
@@ -272,6 +276,29 @@ export function PaperGraph({
     height: 0,
     edited: false,
   });
+  const registerPanel = navigation?.registerPanel;
+  const restoreView = useRef(saved?.view);
+  const results = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (!saved) return;
+    if (inspector.current) inspector.current.scrollTop = saved.inspectorTop;
+    if (results.current) results.current.scrollTop = saved.resultsTop;
+  }, [saved]);
+  useLayoutEffect(
+    () =>
+      registerPanel?.(() => ({
+        graph: {
+          filters,
+          query,
+          nodeId: selectedNodeId,
+          exploring,
+          inspectorTop: inspector.current?.scrollTop ?? 0,
+          resultsTop: results.current?.scrollTop ?? 0,
+          view: { ...view.current },
+        },
+      })),
+    [registerPanel, filters, query, selectedNodeId, exploring],
+  );
   const drag = useRef<{
     id: number;
     x: number;
@@ -531,9 +558,14 @@ export function PaperGraph({
     if (dx || dy) pan(dx, dy);
   }
   useLayoutEffect(() => {
-    reset();
     const element = viewport.current;
     if (!element) return;
+    const savedView = restoreView.current;
+    restoreView.current = undefined;
+    if (savedView) {
+      view.current = { ...savedView };
+      paint();
+    } else reset();
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
@@ -1037,7 +1069,7 @@ export function PaperGraph({
             {terms.length ? "搜索结果" : currentNode ? "相关论文" : "全部论文"}{" "}
             <span>{list.length}</span>
           </h3>
-          <ul className="paper-graph-results" role="list">
+          <ul ref={results} className="paper-graph-results" role="list">
             {list.map((node) => (
               <li key={node.id}>
                 <Button

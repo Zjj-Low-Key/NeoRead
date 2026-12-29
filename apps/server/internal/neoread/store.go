@@ -60,6 +60,11 @@ type Annotation struct {
 	Card json.RawMessage `json:"card,omitempty"`
 }
 type Message struct {
+	// History-only metadata. The immutable documentId in the snapshot remains
+	// available to the UI even if the live focus FK has since been cleared.
+	focusDeleted bool
+	focusLibrary string
+
 	Usage           *TokenCounts       `json:"usage,omitempty"`
 	WebSearch       bool               `json:"webSearch,omitempty"`
 	Skill           string             `json:"skill,omitempty"`
@@ -87,6 +92,7 @@ type Message struct {
 }
 type Store struct {
 	processingWriteMu sync.Mutex
+	corpusWake        chan struct{}
 	epubBlocksMu      sync.Mutex
 	publicationFileMu sync.RWMutex
 	epubBlocksCache   map[string]epubChapterBlocksCache
@@ -115,6 +121,7 @@ func OpenStore(root string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS zotero_note_imports(source_id TEXT NOT NULL,document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,PRIMARY KEY(source_id,document_id));
  CREATE TABLE IF NOT EXISTS document_navigation(document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,revision INTEGER NOT NULL,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS annotations(id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,body TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS annotation_owner ON annotations(document_id);
  CREATE TABLE IF NOT EXISTS messages` + chatMessageSchema + `;
  CREATE TABLE IF NOT EXISTS document_processing(document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,phase TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS translations(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,block_id TEXT NOT NULL,source_hash TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(document_id,block_id,source_hash));
@@ -149,11 +156,9 @@ func OpenStore(root string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS document_overview_jobs(document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,job_id TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
  CREATE VIRTUAL TABLE IF NOT EXISTS document_overviews_fts USING fts5(document_id UNINDEXED,revision UNINDEXED,content,tokenize='unicode61');
  CREATE TRIGGER IF NOT EXISTS document_overview_delete AFTER DELETE ON document_overviews BEGIN DELETE FROM document_overviews_fts WHERE document_id=old.document_id; END;
- CREATE TABLE IF NOT EXISTS document_conversations(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,provider TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(document_id,provider));
  CREATE TABLE IF NOT EXISTS chat_sessions` + chatSessionSchema + `;
- CREATE TABLE IF NOT EXISTS chat_work_permissions(session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,permission TEXT NOT NULL CHECK(permission IN ('read-only','workspace-write','full-access')));
+ CREATE TABLE IF NOT EXISTS chat_work_permissions` + chatWorkPermissionSchema + `;
  CREATE TABLE IF NOT EXISTS chat_workspaces(session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,directory TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS chat_work_trust(session_id TEXT PRIMARY KEY REFERENCES chat_workspaces(session_id) ON DELETE CASCADE,directory TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('workspace-native','full-access')));
  CREATE TABLE IF NOT EXISTS chat_workspace_registry(id TEXT PRIMARY KEY,directory TEXT NOT NULL UNIQUE,is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1)));
  CREATE UNIQUE INDEX IF NOT EXISTS chat_workspaces_default ON chat_workspace_registry(is_default) WHERE is_default=1;
  CREATE TABLE IF NOT EXISTS chat_workspace_names(workspace_id TEXT PRIMARY KEY REFERENCES chat_workspace_registry(id) ON DELETE CASCADE,name TEXT NOT NULL);
@@ -171,16 +176,24 @@ func OpenStore(root string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = migrateChatWorkPermissions(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err = db.Exec(workbenchArtifactSchema + ";\n" + workbenchAutomationSchema + ";\n" + workbenchActivitySchema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	store := &Store{DB: db, Root: root}
+	store := &Store{DB: db, Root: root, corpusWake: make(chan struct{}, 1)}
 	if err = store.installOriginalIntegritySchema(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	if err = store.installPublicationSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = store.migrateUnassignedChatHistory(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -197,12 +210,6 @@ func OpenStore(root string) (*Store, error) {
 		return nil, err
 	}
 	if err = store.migrateEPUBLocations(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	// The workbench no longer archives sessions. Show previously archived
-	// sessions again instead of hiding or deleting their history.
-	if _, err = db.Exec(`UPDATE chat_session_sidebar SET archived=0 WHERE archived=1`); err != nil {
 		db.Close()
 		return nil, err
 	}

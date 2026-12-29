@@ -150,7 +150,7 @@ type acpAdapter struct{ provider, model, thought string }
 
 func (a acpAdapter) Stream(ctx context.Context, request GenerateRequest, emit func(ProviderEvent) error) (GenerateResult, error) {
 	in := request.Input
-	input := acpRequest{Model: a.model, Thought: a.thought, Prompt: in.SystemPrompt + "\n\n" + in.Prompt, Images: in.images(), chat: in.Chat}
+	input := acpRequest{Model: a.model, Thought: a.thought, Images: in.images(), chat: in.Chat}
 	input.Interactive = len(input.Images) > 0
 	if chat := in.Chat; chat != nil && (chat.Agent != nil || chat.WebSearch) {
 		prompt, err := a.readingPrompt(ctx, in)
@@ -170,6 +170,10 @@ pages 是从 1 开始的 PDF 页码，不是图号。按需每次取 1–3 页�
 			}
 		}
 		input.NativeSearch = chat.WebSearch && chat.WebAPI.Protocol == "native"
+	} else if chat != nil {
+		input.Prompt = in.chatSystemPrompt(chatTools{acp: true}) + "\n\n" + in.Prompt
+	} else {
+		input.Prompt = in.systemPrompt() + "\n\n" + in.Prompt
 	}
 	var text strings.Builder
 	done := false

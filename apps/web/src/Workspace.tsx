@@ -2,7 +2,8 @@ import { CustomPrompts } from "./chat/CustomPrompts";
 import { useAnnotationUpdates } from "./useAnnotationUpdates";
 import { useOriginalIntegrity } from "./original-integrity";
 import { prepareEPUBImage } from "./readers/epub-image-raster";
-import { webSearchEnabled } from "./chat/web-search";
+import { clearSentText, sendChatInstruction, startChatTurn } from "./chat/send-turn";
+import { supportsNativeSearch } from "./chat/web-search";
 import { NavigationTree } from "./NavigationTree";
 import { isOutlineBookmark } from "./navigation-model";
 import { loadNavigation, useDocumentNavigation } from "./navigation-state";
@@ -21,6 +22,7 @@ import { SearchResultText } from "./SearchResultText";
 import { LinkPreviewPanel } from "./LinkPreviewPanel";
 import { AnnotationHoverCard } from "./AnnotationHoverCard";
 import {
+  use,
   useCallback,
   useEffect,
   startTransition,
@@ -36,9 +38,10 @@ import { createPortal } from "react-dom";
 import {
   Languages,
   ArrowLeft,
+  ArrowRight,
   BookOpen,
-  FolderOpen,
   PanelLeft,
+  PanelRight,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -51,8 +54,7 @@ import {
   MessageSquare,
   X,
   StickyNote,
-  Send,
-  Square,
+  SquareArrowOutUpRight,
   Quote,
   TextQuote,
   Type,
@@ -112,16 +114,17 @@ import {
 } from "@neoread/ui/components/tooltip";
 import { toast } from "sonner";
 import { DocumentOverviewDialog } from "./DocumentOverview";
-import { ModelSelector } from "./ModelSelector";
-import { LiveSourceReferences, SourceReferences } from "./SourceReferences";
 import { ChatSession } from "./chat/chat-session";
-import { getChatSession } from "./chat/session-registry";
+import { getChatSession, notifyChatSessionsChanged, subscribeChatSessions } from "./chat/session-registry";
 import { SessionPicker } from "./chat/SessionPicker";
-import { ChatCommandInput } from "./chat/ChatCommandInput";
-import { ChatFileList } from "./chat/ChatFiles";
-import { chatFileInput, prepareChatFiles, type ChatFile } from "./chat/chat-files";
+import { chatFileInput } from "./chat/chat-files";
 import { createDocumentChatSession } from "./chat/create-session";
-import { AssistantPanel } from "./chat/AssistantPanel";
+import { ChatFigures, ChatView } from "./chat/ChatView";
+import { ChatContext } from "./chat/ChatContext";
+import { ChatComposer } from "./chat/ChatComposer";
+import type { ChatDraft } from "./chat/chat-draft";
+import { ActivityContext, useViewedTask } from "./workbench/workbench-activity";
+import { useWorkbenchArtifacts, useWorkbenchSessionRuns, type WorkbenchThreadTarget } from "./workbench/workbench-delivery";
 import { ImagePreview, imageLabel } from "./ImagePreview";
 import { setNotedFigure, takeBlockActionAnchor } from "./BlockActions";
 import {
@@ -130,8 +133,10 @@ import {
   figureSelection,
 } from "./readers/figure-notes";
 import { readingContext } from "./chat/reading-context";
-import { referenceLabel } from "./references";
-import { ReferenceNavigation } from "./reference-navigation";
+import {
+  ReferenceNavigation,
+  watchReferenceScroll,
+} from "./reference-navigation";
 import { SelectionToolbar } from "./SelectionToolbar";
 import { shownSelectionTools } from "./selection-tools";
 import { AnnotationToolbar, annotationLabels } from "./AnnotationToolbar";
@@ -208,6 +213,13 @@ function IconButton({
     </Tooltip>
   );
 }
+interface ReaderDraft extends ChatDraft {
+  quotes: ReaderSelection[];
+  images: ImageAttachment[];
+}
+
+const initialDraft: ReaderDraft = { prompt: "", quotes: [], images: [] };
+
 export function Workspace({
   document: doc,
   active = true,
@@ -277,7 +289,8 @@ export function Workspace({
     () => (adapter ? new ReferenceNavigation(adapter) : undefined),
     [adapter],
   );
-  const [returnLocation, setReturnLocation] = useState<DocumentLocation>();
+  const [referenceVisit, setReferenceVisit] = useState(0);
+  const showReferenceButtons = () => setReferenceVisit((visit) => visit + 1);
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const navigationRef = useRef(referenceNavigation);
   navigationRef.current = referenceNavigation;
@@ -290,17 +303,17 @@ export function Workspace({
         if (!(await adapter.focusReference?.(location, text)))
           await adapter.goTo(location);
       });
-      setReturnLocation(referenceNavigation.origin);
+      showReferenceButtons();
     } finally {
       setReferenceBusy(false);
     }
   };
-  const returnFromReference = async () => {
-    if (!referenceNavigation) return;
+  const moveReference = async (direction: "back" | "forward") => {
+    if (!referenceNavigation || referenceNavigation.busy) return;
     setReferenceBusy(true);
     try {
-      await referenceNavigation.back();
-      setReturnLocation(referenceNavigation.origin);
+      await referenceNavigation.move(direction);
+      showReferenceButtons();
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -348,7 +361,10 @@ export function Workspace({
   useEffect(() => loadNavigation(doc.id), [doc.id]);
   // A bookmark turned into an outline entry is listed in the outline only.
   const listedAnnotations = useMemo(
-    () => annotations.filter((a) => !isOutlineBookmark(a, navigation.state)),
+    () =>
+      annotations.filter(
+        (a) => a.kind !== "ink" && !isOutlineBookmark(a, navigation.state),
+      ),
     [annotations, navigation.state],
   );
   const notedFigures = useMemo(
@@ -464,92 +480,108 @@ export function Workspace({
     null,
   );
   const readingPane = useRef<HTMLDivElement>(null);
-  const [sessionCatalog, setSessionCatalog] = useState<{
-    documentId: string;
-    items: DocumentChatSession[];
-  }>({ documentId: doc.id, items: [] });
-  const [selectedSession, setSelectedSession] = useState<{
-    documentId: string;
-    id: string;
-  }>({ documentId: doc.id, id: "" });
+  useLayoutEffect(() => {
+    if (!referenceVisit || !readingPane.current) return;
+    return watchReferenceScroll(readingPane.current, () =>
+      setReferenceVisit(0),
+    );
+  }, [referenceVisit, referenceNavigation]);
+  const activity = use(ActivityContext);
+  const [contextOpen, setContextOpen] = useState(false);
+  const openWorkbench = (target: WorkbenchThreadTarget) => {
+    setContextOpen(false);
+    activity?.setTarget(target);
+    useReaderStore.getState().openWorkbench();
+  };
+  const documents = useReaderStore((state) => state.documents);
+  const availableDocuments = useMemo(() => documents.some((item) => item.id === doc.id)
+    ? documents : [doc, ...documents], [doc, documents]);
+  const [showAll, setShowAll] = useState(false);
+  const [sessionCatalog, setSessionCatalog] = useState<DocumentChatSession[]>();
+  const [selectedId, setSelectedId] = useState<string>();
   const [sessionError, setSessionError] = useState("");
   const currentDocument = useRef(doc.id);
   currentDocument.current = doc.id;
-  const sessions =
-    sessionCatalog.documentId === doc.id ? sessionCatalog.items : [];
-  let preferred =
-    selectedSession.documentId === doc.id ? selectedSession.id : "";
-  if (!preferred) {
-    try {
-      preferred = localStorage.getItem(`neoread.chat-session.${doc.id}`) || "";
-    } catch {}
-  }
-  const currentSession =
-    sessions.find((s) => s.id === preferred) ?? sessions[0];
-  const workMode = currentSession?.mode === "work";
-  const [workContext, setWorkContext] = useState<HTMLDivElement | null>(null);
+  const currentSession = sessionCatalog?.find((item) => item.id === selectedId);
+  // Filtering the picker must not replace an open conversation (or its draft).
+  // A source link can also open a session before this document was a focus.
+  const related = useCallback((item: DocumentChatSession) =>
+    item.documentId === doc.id || !!item.relatedDocumentIds?.includes(doc.id), [doc.id]);
+  const loadAll = showAll || (!!currentSession && !related(currentSession));
+  const sessions = useMemo(() => {
+    if (!sessionCatalog) return [];
+    return loadAll && !showAll ? sessionCatalog.filter(related) : sessionCatalog;
+  }, [sessionCatalog, loadAll, showAll, related]);
   const provider = aiConfig?.primary ?? "";
-  const webSearch = webSearchEnabled(provider, aiConfig?.webSearch);
   const sessionListSerial = useRef(0);
   const refreshSessions = useCallback(async () => {
     const serial = ++sessionListSerial.current;
-    const items = await api.chatSessions(doc.id, AbortSignal.timeout(15_000));
-    if (
-      currentDocument.current === doc.id &&
-      serial === sessionListSerial.current
-    ) {
-      setSessionCatalog({ documentId: doc.id, items });
-      setSessionError("");
-    }
-  }, [doc.id]);
+    const items = await api.chatSessions(loadAll ? "" : doc.id, AbortSignal.timeout(15_000));
+    if (currentDocument.current !== doc.id || serial !== sessionListSerial.current) return;
+    setSessionCatalog(items);
+    setSelectedId((previous) => {
+      if (previous !== undefined && (!previous || items.some((item) => item.id === previous))) return previous;
+      let preferred = "";
+      try {
+        preferred = localStorage.getItem(`neoread.chat-session.${doc.id}`) || "";
+      } catch {}
+      return items.find((item) => item.id === preferred)?.id ??
+        items.find(related)?.id ?? "";
+    });
+    setSessionError("");
+  }, [doc.id, loadAll, related]);
   const selectSession = (id: string) => {
-    setSelectedSession({ documentId: doc.id, id });
+    setSelectedId(id);
     try {
       localStorage.setItem(`neoread.chat-session.${doc.id}`, id);
     } catch {}
   };
-  const emptySession = useMemo(() => new ChatSession(doc.id), [doc.id]);
-  const session = currentSession
-    ? getChatSession(doc.id, currentSession.id)
-    : emptySession;
+  const emptySession = useMemo(() => new ChatSession(), []);
+  const session = currentSession ? getChatSession(currentSession.id) : emptySession;
   const chat = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const chatVisible = active && right && rightTab === "ai";
+  const chatHost = useRef<HTMLDivElement>(null);
+  useViewedTask(chatHost, chatVisible ? session.sessionId : undefined, chat.messages);
+  const artifacts = useWorkbenchArtifacts(chatVisible && !!currentSession);
+  const sessionRuns = useWorkbenchSessionRuns(chatVisible ? session.sessionId : undefined);
+  const scheduledRun = !!chat.pending?.run && sessionRuns.data?.some((item) => item.chatRunId === chat.pending?.run?.id);
   useEffect(() => {
+    if (!active) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => refreshSessions().catch((error: unknown) => {
+      if (alive) setSessionError(error instanceof Error ? error.message : String(error));
+    });
     const poll = async () => {
-      try {
-        await refreshSessions();
-      } catch (error) {
-        if (alive) setSessionError((error as Error).message);
-      } finally {
-        if (alive) timer = setTimeout(poll, 3000);
-      }
+      await refresh();
+      if (alive) timer = setTimeout(() => void poll(), 3000);
     };
     void poll();
+    const unsubscribe = subscribeChatSessions(() => void refresh());
     return () => {
+      unsubscribe();
       alive = false;
+      sessionListSerial.current++;
       clearTimeout(timer);
     };
-  }, [refreshSessions, chat.busy]);
-  const composerKey = `${doc.id}:${currentSession?.id ?? ""}`;
-  const [prompts, setPrompts] = useState<Record<string, string>>({});
-  const prompt = prompts[composerKey] ?? "";
-  const setPrompt = (value: string) =>
-    setPrompts((previous) => ({ ...previous, [composerKey]: value }));
+  }, [active, refreshSessions]);
+  const composerKey = currentSession?.id ?? "";
+  const [drafts, setDrafts] = useState<Record<string, ReaderDraft>>({});
+  const draft = drafts[composerKey] ?? initialDraft;
+  const { prompt, quotes, images } = draft;
+  const files = draft.files ?? [];
+  const changeDraft = (patch: Partial<ReaderDraft>) => setDrafts((previous) => ({
+    ...previous, [composerKey]: { ...(previous[composerKey] ?? initialDraft), ...patch },
+  }));
   const instructionRequests = useRef(new Set<string>());
   const [pendingInstructions, setPendingInstructions] = useState<
     ReadonlySet<string>
   >(() => new Set());
   const instructionPending = pendingInstructions.has(composerKey);
   const canSteer =
+    !scheduledRun && !instructionPending &&
     chat.pending?.phase === "generating" &&
     chat.pending.run?.status === "running";
-  const [skill, setSkill] = useState<string>();
-  const [quotes, setQuotes] = useState<ReaderSelection[]>([]);
-  const [images, setImages] = useState<ImageAttachment[]>([]);
-  const [fileDrafts, setFileDrafts] = useState<Record<string, ChatFile[]>>({});
-  const files = fileDrafts[composerKey] ?? [];
-  const setFiles = (next: ChatFile[]) => setFileDrafts(previous => ({ ...previous, [composerKey]: next }));
   const [previewImage, setPreviewImage] = useState<ImageAttachment>();
   const renderPreviewImage = useMemo(
     () =>
@@ -559,27 +591,7 @@ export function Workspace({
     [previewImage, renderBlockImage],
   );
   const composeInput = useRef<HTMLTextAreaElement>(null);
-  const composerDrafts = useRef(
-    new Map<
-      string,
-      {
-        quotes: ReaderSelection[];
-        images: ImageAttachment[];
-        skill?: string;
-      }
-    >(),
-  );
-  const composerValue = useRef({ quotes, images, skill });
-  composerValue.current = { quotes, images, skill };
-  useEffect(() => {
-    const saved = composerDrafts.current.get(composerKey);
-    setQuotes(saved?.quotes ?? []);
-    setImages(saved?.images ?? []);
-    setSkill(saved?.skill);
-    return () => {
-      composerDrafts.current.set(composerKey, composerValue.current);
-    };
-  }, [composerKey]);
+
   useEffect(() => {
     let alive = true;
     void api
@@ -614,25 +626,30 @@ export function Workspace({
       creatingSession.current = false;
     }
   };
-  useEffect(() => {
-    if (
-      !currentSession ||
-      currentSession.latestRun?.status !== "running" ||
-      chat.busy
-    )
-      return;
-    const timer = setTimeout(() => void session.load(), 3000);
-    return () => clearTimeout(timer);
-  }, [
-    currentSession?.latestRun?.id,
-    currentSession?.latestRun?.status,
-    chat.busy,
-    session,
-  ]);
   const sendSerial = useRef(0);
   const [preparing, setPreparing] = useState(false);
-  const sending = preparing || chat.busy;
-  const fileInput = chatFileInput(files, setFiles, sending, images.length);
+  const sending = preparing || chat.busy || currentSession?.latestRun?.status === "running";
+  const fileInput = chatFileInput(files, (files) => changeDraft({ files }), sending, images.length);
+  const creating = useRef<Promise<DocumentChatSession> | null>(null);
+  const prepareReaderSession = async () => {
+    if (currentSession) return currentSession;
+    if (!sessionCatalog || selectedId || sessionError) throw new Error(t("对话还没加载好，请重试。"));
+    if (creating.current) return creating.current;
+    creating.current = api.createChatSession(doc.id, provider || "api").then((created) => {
+      ++sessionListSerial.current;
+      setSessionCatalog((previous) => [created, ...(previous ?? []).filter((item) => item.id !== created.id)]);
+      // A draft created before the first send belongs to this new session,
+      // including any text added while creation was in flight.
+      setDrafts((previous) => {
+        const { "": local, ...others } = previous;
+        return local ? { ...others, [created.id]: local } : previous;
+      });
+      setSelectedId((id) => id || created.id);
+      notifyChatSessionsChanged();
+      return created;
+    }).finally(() => { creating.current = null; });
+    return creating.current;
+  };
   const [pageInput, setPageInput] = useState("");
   useEffect(() => {
     if (doc.type !== "pdf") return;
@@ -669,10 +686,13 @@ export function Workspace({
   const bindings = useBindings();
   useShortcut(
     "returnLocation",
-    () => {
-      if (returnLocation && !referenceBusy) void returnFromReference();
-    },
-    active && !!returnLocation,
+    () => void moveReference("back"),
+    active && !!referenceNavigation?.canBack,
+  );
+  useShortcut(
+    "forwardLocation",
+    () => void moveReference("forward"),
+    active && !!referenceNavigation?.canForward,
   );
   useShortcut(
     "search",
@@ -684,17 +704,15 @@ export function Workspace({
     active,
   );
   useEffect(() => {
+    if (!active || !session.sessionId) return;
     session.activate();
-    abort.current = null;
-    if (currentSession) void session.load();
-    setPreparing(false);
-    return () => {
-      sendSerial.current++;
-      abort.current?.abort();
-      // A viewer switch must not abort its independently owned run.
-      void flushProgress().catch((e) => toast.error(e.message));
-    };
-  }, [doc.id, session]);
+    void session.load();
+  }, [active, session, currentSession?.latestRun?.id, currentSession?.latestRun?.status]);
+  useEffect(() => () => {
+    sendSerial.current++;
+    abort.current?.abort();
+    void flushProgress().catch((e) => toast.error(e.message));
+  }, [doc.id]);
   useEffect(() => {
     if (doc.type !== "pdf" || processing?.phase === "learning") return;
     let alive = true;
@@ -741,11 +759,17 @@ export function Workspace({
       return;
     if (linkTarget.annotation && !original.known) return;
     useReaderStore.getState().setLinkTarget(null);
+    if (linkTarget.chatSessionId) {
+      setShowAll(true);
+      selectSession(linkTarget.chatSessionId);
+      setRight(true);
+      setRightTab("ai");
+    }
     if (linkTarget.annotation) {
       const target = annotations.find((a) => a.id === linkTarget.annotation);
       if (target) {
         focusAnnotation(target);
-        if (!linkTarget.fromNote) {
+        if (!linkTarget.fromNote && !linkTarget.chatSessionId) {
           setRight(true);
           setRightTab("notes");
         }
@@ -760,6 +784,13 @@ export function Workspace({
       } else toast.info(t("这条批注已不存在，已打开文档"));
     } else if (linkTarget.location?.type === doc.type) {
       const position = linkTarget.location;
+      if (linkTarget.referenceText) {
+        const text = linkTarget.referenceText;
+        void visitReference(position, text)
+          .then(() => adapter.flashReference?.(position, text))
+          .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+        return;
+      }
       void (
         adapter.focusLocation
           ? adapter.focusLocation(position)
@@ -785,7 +816,6 @@ export function Workspace({
     // The outline, tabs and panels follow the reader; keep their re-render
     // interruptible so it never delays the reader's own paint.
     startTransition(() => setLocation(next));
-    if (navigationRef.current?.settle()) setReturnLocation(undefined);
     if (next.type === "pdf") setPageInput(String(next.page));
     if (next.type === "pdf") pdfProgress.current = savePDFProgress(next);
     scheduleProgress(
@@ -798,7 +828,7 @@ export function Workspace({
     );
   };
   const annotate = async (
-    kind: Annotation["kind"],
+    kind: Exclude<Annotation["kind"], "ink">,
     noteText = "",
     color = markColor,
     // A selection an annotation tool marks as soon as it is made; the reader
@@ -926,7 +956,53 @@ export function Workspace({
       });
     }
   };
-  useAnnotationUndo(
+  const annotationToolbarShown = theme.annotationToolbarShown !== false;
+  const chosenTool = useAnnotationTool((s) => s.tool);
+  const canDraw =
+    !!adapter?.setInkTool && !reflow && readingMode !== "translation";
+  const annotationTool =
+    !original.blocked && annotationToolbarShown && (chosenTool !== "ink" || canDraw)
+      ? chosenTool
+      : "select";
+  const [inkWidth, setInkWidth] = useState(2);
+  useEffect(() => {
+    if (
+      !active ||
+      !annotationsLoaded ||
+      annotationTool !== "ink" ||
+      !adapter?.setInkTool
+    )
+      return;
+    adapter.clearSelection();
+    adapter.setInkTool({
+      color: markColor,
+      width: inkWidth,
+      save: async (location) => {
+        try {
+          const saved = await api.annotate(doc.id, {
+            kind: "ink",
+            location,
+            color: markColor,
+            quote: "",
+            note: "",
+          });
+          setAnnotations((items) => applySavedAnnotation(items, saved));
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : String(error));
+        }
+      },
+    });
+    return () => adapter.setInkTool?.();
+  }, [
+    active,
+    adapter,
+    annotationsLoaded,
+    annotationTool,
+    doc.id,
+    inkWidth,
+    markColor,
+  ]);
+  const undoAnnotation = useAnnotationUndo(
     doc.id,
     (items) => {
       setAnnotations(items);
@@ -935,6 +1011,7 @@ export function Workspace({
       setSelection(null);
     },
     () => !active || !annotationsLoaded || annotationSaving.current || noteOpen,
+    annotationTool === "ink",
   );
 
   const [hoveredAnnotation, setHoveredAnnotation] =
@@ -952,9 +1029,6 @@ export function Workspace({
     selectionClipboard.annotation(annotation);
   };
   // Hiding the tool bar leaves the annotation tools; selecting is all there is.
-  const annotationToolbarShown = theme.annotationToolbarShown !== false;
-  const chosenTool = useAnnotationTool((s) => s.tool);
-  const annotationTool = annotationToolbarShown ? chosenTool : "select";
   const setAnnotationTool = useAnnotationTool((s) => s.setTool);
   useEffect(() => {
     if (!annotationToolbarShown) setAnnotationTool("select");
@@ -973,7 +1047,7 @@ export function Workspace({
   }, [active]);
   /** Annotates a selection with the current tool instead of offering tools. */
   const applyTool = (value: ReaderSelection) => {
-    if (annotationTool === "select") return;
+    if (annotationTool === "select" || annotationTool === "ink") return;
     setHoveredAnnotation(null);
     setTranslationSelection(null);
     setAnnotationTarget(null);
@@ -1022,6 +1096,7 @@ export function Workspace({
     if (
       next &&
       annotationTool !== "select" &&
+      annotationTool !== "ink" &&
       selectionInput.current?.pointer
     ) {
       if (repeatedSelection(next, selectionInput.current.gesture)) return;
@@ -1249,6 +1324,7 @@ export function Workspace({
   ) => {
     // An answer to a reading question already belongs to that question.
     if (
+      question.documentId !== doc.id ||
       !quotedSelection(question) ||
       annotations.some(
         (item) => item.kind === "question" && item.answerId === answer.id,
@@ -1275,8 +1351,8 @@ export function Workspace({
     setRight(true);
     setRightTab("ai");
     requestAnimationFrame(() =>
-      document
-        .querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)
+      chatHost.current
+        ?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)
         ?.scrollIntoView({ block: "start" }),
     );
   };
@@ -1311,14 +1387,14 @@ export function Workspace({
   };
   const addQuoteItem = (quote: ReaderSelection, replaceSameLocation = false) => {
     const location = JSON.stringify(quote.location);
-    setQuotes((items) =>
-      [
+    changeDraft({
+      quotes: [
         ...(replaceSameLocation
-          ? items.filter((item) => JSON.stringify(item.location) !== location)
-          : items),
+          ? quotes.filter((item) => JSON.stringify(item.location) !== location)
+          : quotes),
         quote,
       ].slice(-6),
-    );
+    });
     setRight(true);
     setRightTab("ai");
     adapter?.clearSelection();
@@ -1334,10 +1410,7 @@ export function Workspace({
     explicitQuestion?: string,
     selected = quotes,
     useSection = false,
-    attachments = images,
-    // Reader shortcuts send only what they pass and leave the composer draft
-    // (text, skill, quotes, images, files) untouched.
-    keepDraft = false,
+    attachments = explicitQuestion === undefined ? images : [],
   ) => {
     if (abort.current || session.getSnapshot().busy || aiModelSaving) return;
     if (!provider) {
@@ -1345,17 +1418,7 @@ export function Workspace({
       onSettings();
       return;
     }
-    // Reader shortcuts must never submit files from an unrelated draft.
     const fromComposer = explicitQuestion === undefined;
-    let question = explicitQuestion ?? prompt;
-    if (fromComposer && !question.trim() && files.length) question = t("请分析这些附件。");
-    if (!question.trim() && attachments.length)
-      question = t("解释一下这张图或公式。");
-    if (!question.trim()) return;
-    if (!session.getSnapshot().loaded) {
-      toast.error(t("对话还没加载好，请重试。"));
-      return;
-    }
     setPreparing(true);
     setRight(true);
     setRightTab("ai");
@@ -1363,53 +1426,44 @@ export function Workspace({
     abort.current = controller;
     const serial = ++sendSerial.current;
     try {
-      const captured = await readingContext(
-        adapter,
-        selected,
-        useSection,
-        attachments.length > 0,
-      );
-      const { context } = captured;
-      const uploads = fromComposer ? await prepareChatFiles(files, context) : [];
-      if (controller.signal.aborted) return;
-      if (!keepDraft && (fromComposer || !files.length)) {
-        setPrompts(previous => previous[composerKey] === prompt ? { ...previous, [composerKey]: "" } : previous);
-        setSkill((current) => (current === skill ? undefined : current));
-      }
-      await session.send({
+      const captured = await readingContext(adapter, selected, useSection, attachments.length > 0);
+      const turn = await startChatTurn({
+        draft: fromComposer ? draft : { prompt: explicitQuestion },
         provider,
-        webSearch,
-        prompt: question,
-        skill: keepDraft ? undefined : skill,
-        context,
-        references: captured.references,
-        readingLocation: captured.readingLocation,
-        attachments: uploads.length ? [...attachments, ...uploads] : attachments,
+        webSearch: aiConfig?.webSearch,
+        reading: { documentId: doc.id, images: attachments, ...captured },
+        prepareSession: prepareReaderSession,
+        signal: controller.signal,
       });
-      if (serial !== sendSerial.current) return;
-      const answer = session.getSnapshot().pending;
-      if (
-        !keepDraft &&
-        ["saved", "syncing"].includes(
-          session.getSnapshot().pending?.phase || "",
-        )
-      ) {
-        if (uploads.length) setFiles([]);
-        setQuotes((current) =>
-          current.filter((quote) => !selected.includes(quote)),
-        );
-        setImages((current) =>
-          current.filter(
-            (image) => !attachments.some((sent) => sent.id === image.id),
-          ),
-        );
+      if (!turn) return;
+      const { id, session: target, done } = turn;
+      abort.current = null;
+      setPreparing(false);
+      if (fromComposer) {
+        setDrafts((previous) => ({
+          ...previous,
+          [id]: clearSentText(previous[id] ?? initialDraft, draft),
+        }));
+      }
+      await done;
+      const answer = target.getSnapshot().pending;
+      if (fromComposer && (answer?.phase === "saved" || answer?.phase === "syncing")) {
+        setDrafts((previous) => {
+          const value = previous[id];
+          if (!value) return previous;
+          return { ...previous, [id]: {
+            ...value,
+            files: value.files?.filter((item) => !files.includes(item)),
+            quotes: value.quotes.filter((quote) => !selected.includes(quote)),
+            images: value.images.filter((item) => !attachments.includes(item)),
+          } };
+        });
       }
       return answer?.phase === "saved" ? answer.savedId : undefined;
     } catch (e) {
-      if (serial === sendSerial.current && (e as Error).name !== "AbortError")
-        toast.error((e as Error).message);
+      if (!controller.signal.aborted && (e as Error).name !== "AbortError") toast.error((e as Error).message);
     } finally {
-      if (serial === sendSerial.current) {
+      if (serial === sendSerial.current && abort.current === controller) {
         setPreparing(false);
         abort.current = null;
       }
@@ -1417,32 +1471,22 @@ export function Workspace({
   };
   /** The reader's one-click "问 AI": asks about one passage, ignoring the draft. */
   const askAboutText = (quote: ReaderSelection) =>
-    void send(t("解释一下这段内容。"), [quote], false, [], true);
-  const sendComposer = async () => {
+    void send(t("解释一下这段内容。"), [quote]);
+  const sendInstruction = async () => {
     const requests = instructionRequests.current;
-    if (requests.has(composerKey)) return;
-    if (chat.pending?.phase !== "generating") {
-      if (adapter && !sending) await send();
-      return;
-    }
-    if (chat.pending.run?.status !== "running") return;
-    const text = prompt.trim();
-    if (!text) return;
-    requests.add(composerKey);
-    setPendingInstructions(new Set(requests));
-    try {
-      await session.sendInstruction(text);
-      setPrompts((previous) =>
-        previous[composerKey] === prompt
-          ? { ...previous, [composerKey]: "" }
-          : previous,
-      );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      requests.delete(composerKey);
+    if (!canSteer || requests.has(composerKey)) return;
+    const sent = await sendChatInstruction(session, prompt, (pending) => {
+      if (pending) requests.add(composerKey);
+      else requests.delete(composerKey);
       setPendingInstructions(new Set(requests));
-    }
+    });
+    if (!sent) return;
+    setDrafts((previous) => {
+      const value = previous[composerKey];
+      return value?.prompt === prompt
+        ? { ...previous, [composerKey]: { ...value, prompt: "" } }
+        : previous;
+    });
   };
   const regenerate = async () => {
     const current = useReaderStore.getState();
@@ -1452,14 +1496,10 @@ export function Workspace({
       onSettings();
       return;
     }
-    const serial = ++sendSerial.current;
-    setPreparing(true);
     try {
       await session.regenerate(provider);
     } catch (error) {
-      if (serial === sendSerial.current) toast.error((error as Error).message);
-    } finally {
-      if (serial === sendSerial.current) setPreparing(false);
+      toast.error((error as Error).message);
     }
   };
   // Requests from the translation pane quote the translation after its source.
@@ -1518,7 +1558,9 @@ export function Workspace({
       if (block.image)
         void copyImage(
           blockImageURL(doc.id, block.id, block.image),
-          (block.caption || block.text).trim(),
+          block.label === "display_formula" || block.label === "inline_formula"
+            ? ""
+            : (block.caption || block.text).trim(),
         );
       else void copyText(block.text.trim());
       return;
@@ -1569,7 +1611,6 @@ export function Workspace({
         [],
         false,
         [image],
-        true,
       );
       return;
     }
@@ -1581,7 +1622,7 @@ export function Workspace({
       toast.info(t("每次最多添加 4 个附件。"));
       return;
     }
-    setImages((current) => [...current, image]);
+    changeDraft({ images: [...images, image] });
     requestAnimationFrame(() => composeInput.current?.focus());
   };
   // EPUB paragraphs offer the PDF block actions; image blocks are served as
@@ -1650,43 +1691,9 @@ export function Workspace({
     }
     setRight(true);
     setRightTab("ai");
-    void send(t("解释一下这张图。"), [], false, [image], true);
+    void send(t("解释一下这张图。"), [], false, [image]);
   };
-  const imageAttachments = (items: ImageAttachment[], removable = false) => (
-    <div className="image-attachments">
-      {items.map((image) => (
-        <div key={image.id} className="image-attachment">
-          <Button
-            className="attachment-preview"
-            variant="ghost"
-            aria-label={t("查看附件：{{name}}", { name: imageLabel(image) })}
-            onClick={() => setPreviewImage(image)}
-          >
-            <img
-              src={blockImageURL(doc.id, image.id)}
-              alt={imageLabel(image)}
-            />
-            <span>{imageLabel(image)}</span>
-          </Button>
-          {removable && (
-            <Button
-              className="attachment-remove"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("移除附件：{{name}}", { name: imageLabel(image) })}
-              onClick={() =>
-                setImages((current) =>
-                  current.filter((item) => item.id !== image.id),
-                )
-              }
-            >
-              <X />
-            </Button>
-          )}
-        </div>
-      ))}
-    </div>
-  );
+
   const pageCount = doc.type === "pdf" ? (adapter?.getPageCount?.() ?? 0) : 0;
   const pageNumberStyle: CSSProperties & { "--page-digits": number } = {
     "--page-digits": Math.min(
@@ -1736,11 +1743,8 @@ export function Workspace({
   const closeState = useRef({ busy: false, draft: false, saving: false });
   closeState.current = {
     busy: chat.busy || sending,
-    draft:
-      !!prompt.trim() ||
-      quotes.length > 0 ||
-      images.length > 0 ||
-      files.length > 0 ||
+    draft: Object.values(drafts).some((value) => !!value.prompt.trim() || !!value.skill ||
+      value.quotes.length > 0 || value.images.length > 0 || !!value.files?.length) ||
       (noteOpen && !!note.trim()),
     saving: noteSaving || annotationSaving.current,
   };
@@ -1797,7 +1801,7 @@ export function Workspace({
   const overviewLabel = t("文档概要");
   const actions = (
     <div className="toolbar-actions">
-      {returnLocation && (
+      {referenceVisit > 0 && referenceNavigation?.canBack && (
         <Button
           variant="outline"
           size="sm"
@@ -1805,10 +1809,24 @@ export function Workspace({
           title={t("上一处（{{shortcut}}）", {
             shortcut: label(bindings.returnLocation),
           })}
-          onClick={() => void returnFromReference()}
+          onClick={() => void moveReference("back")}
         >
           <ArrowLeft className="size-3" />
           {t("上一处")}
+        </Button>
+      )}
+      {referenceVisit > 0 && referenceNavigation?.canForward && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={referenceBusy}
+          title={t("下一处（{{shortcut}}）", {
+            shortcut: label(bindings.forwardLocation),
+          })}
+          onClick={() => void moveReference("forward")}
+        >
+          {t("下一处")}
+          <ArrowRight className="size-3" />
         </Button>
       )}
       <div ref={setReadingToolbar} data-tour="reading-modes" />
@@ -1873,10 +1891,40 @@ export function Workspace({
         current={currentSession}
         provider={provider}
         running={sending}
-        workContext={workContext}
+        showAll={showAll}
+        onShowAllChange={setShowAll}
         onChange={selectSession}
         onRefresh={refreshSessions}
-      />
+      >
+        {currentSession && (
+          <Popover open={contextOpen && chatVisible} onOpenChange={setContextOpen}>
+            <PopoverTrigger render={<Button variant="ghost" size="icon-xs" title={t("上下文")} aria-label={t("上下文")} />}>
+              <PanelRight />
+            </PopoverTrigger>
+            <PopoverContent align="end" className="max-h-[min(26rem,var(--available-height))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto">
+              <ChatContext
+                compact
+                sessionId={currentSession.id}
+                chat={chat}
+                artifacts={artifacts.data?.filter((item) => item.sessionId === currentSession.id)}
+                artifactError={artifacts.error}
+                retryArtifacts={artifacts.refresh}
+                runs={sessionRuns.data}
+                runsError={sessionRuns.error}
+                retryRuns={sessionRuns.refresh}
+                onOpenArtifact={(artifactId) => openWorkbench({ sessionId: currentSession.id, artifactId })}
+                onOpenRun={(automationRun) => openWorkbench({ sessionId: currentSession.id, automationRun })}
+              />
+            </PopoverContent>
+          </Popover>
+        )}
+        {currentSession && (
+          <Button variant="ghost" size="icon-xs" title={t("在工作台打开")} aria-label={t("在工作台打开")}
+            onClick={() => openWorkbench({ sessionId: currentSession.id })}>
+            <SquareArrowOutUpRight />
+          </Button>
+        )}
+      </SessionPicker>
       {sessionError && (
         <div className="px-3 py-2 text-sm text-destructive" role="alert">
           {sessionError}
@@ -1890,227 +1938,107 @@ export function Workspace({
           />
         </div>
       )}
-      <AssistantPanel
+      <ChatView
         key={currentSession?.id ?? doc.id}
         session={session}
+        chat={chat}
+        busy={sending}
+        reader={{ documentId: doc.id, adapter, toc, onNavigate: visitReference }}
+        artifacts={artifacts}
+        sessionRuns={sessionRuns}
+        onOpenArtifact={(artifactId) => currentSession && openWorkbench({ sessionId: currentSession.id, artifactId })}
+        onOpenRun={(automationRun) => currentSession && openWorkbench({ sessionId: currentSession.id, automationRun })}
         onRegenerate={() => void regenerate()}
-        regenerateDisabled={aiModelSaving || sending}
+        regenerateDisabled={aiModelSaving || sending || scheduledRun}
         answerAnnotation={answerAnnotation}
-        renderAnswer={(message, content) => (
-          <SourceReferences
-            key={message.id}
-            message={message}
-            toc={toc}
-            adapter={adapter}
-            onNavigate={visitReference}
-          >
-            {content}
-          </SourceReferences>
-        )}
-        renderPendingAnswer={(answer, content) => (
-          <LiveSourceReferences
-            documentId={doc.id}
-            sessionId={session.sessionId}
-            sources={answer.readSources}
-            adapter={adapter}
-            onNavigate={visitReference}
-          >
-            {content}
-          </LiveSourceReferences>
-        )}
         empty={
-          workMode ? (
-            <div className="chat-empty work-quick-actions">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={sending}
-                onClick={() => {
-                  setPrompt(
-                    "看看工作区里有哪些文件和文件夹，简单介绍一下各自的用途。",
-                  );
-                  composeInput.current?.focus();
-                }}
-              >
-                <FolderOpen />
-                {t("查看工作区文件")}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!adapter || sending}
-                onClick={() => {
-                  setPrompt(
-                    "读一下当前文档，把主要内容整理成 Markdown 笔记存到工作区。",
-                  );
-                  composeInput.current?.focus();
-                }}
-              >
-                <BookOpen />
-                {t("整理文档笔记")}
-              </Button>
-            </div>
-          ) : (
-            <div className="chat-empty">
-              <Button
-                variant="outline"
-                className="suggestion"
-                disabled={!adapter}
-                onClick={() =>
-                  void send(
-                    doc.type === "epub"
-                      ? t("总结一下这一章讲了什么。")
-                      : t("总结一下这一页讲了什么。"),
-                    [],
-                    true,
-                  )
-                }
-              >
-                <BookOpen />
-                {doc.type === "epub" ? t("总结当前章节") : t("总结当前页面")}
-                <ArrowLeft className="ml-auto rotate-180" />
-              </Button>
-              <Button
-                variant="outline"
-                className="suggestion"
-                disabled={!adapter}
-                onClick={() =>
-                  void send(t("这一段有哪些关键概念？帮我解释一下。"), [], true)
-                }
-              >
-                <MessageSquare />
-                {t("解释核心概念")}
-                <ArrowLeft className="ml-auto rotate-180" />
-              </Button>
-              <CustomPrompts
-                disabled={!adapter || sending || aiModelSaving}
-                onSend={(prompt) => void send(prompt, [], true)}
-              />
-            </div>
-          )
-        }
-        extras={(message) => (
-          <>
-            {!!message.attachments?.some(item => !item.id.startsWith("local-")) &&
-              imageAttachments(message.attachments.filter(item => !item.id.startsWith("local-")))}
-          </>
-        )}
-        references={(message) => (
-          <>
-            <ChatFileList items={message.attachments} />
-            {message.readingLocation && (
-              <span
-                className="chat-reading-location"
-                title={t("提问时的阅读位置")}
-              >
-                <BookOpen size={12} aria-hidden="true" />
-                {referenceLabel(message.readingLocation, toc)}
-              </span>
-            )}
-            <SourceReferences
-              message={message}
-              toc={toc}
-              adapter={adapter}
-              onNavigate={visitReference}
-            />
-          </>
-        )}
-      />
-      <div className="chat-compose" data-tour="compose" onPaste={fileInput.onPaste}>
-        {quotes.length > 0 && (
-          <div className="quote-chips">
-            {quotes.map((q, i) => (
-              <div key={i}>
-                <Quote size={12} />
-                <span>{q.text}</span>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={t("移除引用")}
-                  onClick={() =>
-                    setQuotes((items) => items.filter((_, j) => j !== i))
-                  }
-                >
-                  <X />
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-        {!!images.length && imageAttachments(images, true)}
-        <ChatFileList items={files} remove={sending ? undefined : id => setFiles(files.filter(item => item.id !== id))} />
-        <ChatCommandInput
-          key={composerKey}
-          documentId={doc.id}
-          sessionId={currentSession?.id}
-          inputRef={composeInput}
-          value={prompt}
-          work={workMode}
-          onChange={setPrompt}
-          skill={skill}
-          onSkillChange={setSkill}
-          onNew={() => void newChatSession()}
-          onExit={() => setRight(false)}
-          onSend={() => void sendComposer()}
-        />
-        {provider && aiConfig?.webSearch?.provider === "native" && !webSearch && (
-          <p className="chat-status" role="status">当前 Agent 不支持原生搜索，本轮仅使用已有资料。</p>
-        )}
-        <div className="compose-footer">
-          <ModelSelector
-            key={provider}
-            disabled={sending || !currentSession}
-            onSettings={onSettings}
-          />
-          {workMode && (
-            <div ref={setWorkContext} className="work-compose-context" />
-          )}
-          {sending ? (
-            <div className="compose-submit flex items-center gap-1">
-              {canSteer && (
-                <Button
-                  size="icon-sm"
-                  aria-label={t("发送补充指令")}
-                  className="rounded-full"
-                  title={t("发送补充指令")}
-                  disabled={instructionPending || !prompt.trim()}
-                  onClick={() => void sendComposer()}
-                >
-                  <Send className="size-3.5" />
-                </Button>
-              )}
-              <Button
-                size="icon-sm"
-                className="rounded-full"
-                variant="secondary"
-                aria-label={t("停止回答")}
-                onClick={() => {
-                  abort.current?.abort();
-                  session.cancel();
-                }}
-              >
-                <Square className="size-3" />
-              </Button>
-            </div>
-          ) : (
+          <div className="chat-empty">
             <Button
-              size="icon-sm"
-              className="compose-submit"
-              aria-label={workMode ? t("发送任务") : t("发送问题")}
-              disabled={
-                !adapter ||
-                instructionPending ||
-                aiModelSaving ||
-                !provider ||
-                (!prompt.trim() && !images.length && !files.length)
+              variant="outline"
+              className="suggestion"
+              disabled={!adapter}
+              onClick={() =>
+                void send(
+                  doc.type === "epub"
+                    ? t("总结一下这一章讲了什么。")
+                    : t("总结一下这一页讲了什么。"),
+                  [],
+                  true,
+                )
               }
-              onClick={() => void sendComposer()}
             >
-              <Send className="size-3.5" />
+              <BookOpen />
+              {doc.type === "epub" ? t("总结当前章节") : t("总结当前页面")}
+              <ArrowLeft className="ml-auto rotate-180" />
             </Button>
-          )}
-        </div>
-      </div>
+            <Button
+              variant="outline"
+              className="suggestion"
+              disabled={!adapter}
+              onClick={() =>
+                void send(t("这一段有哪些关键概念？帮我解释一下。"), [], true)
+              }
+            >
+              <MessageSquare />
+              {t("解释核心概念")}
+              <ArrowLeft className="ml-auto rotate-180" />
+            </Button>
+            <CustomPrompts
+              disabled={!adapter || sending || aiModelSaving}
+              onSend={(prompt) => void send(prompt, [], true)}
+            />
+          </div>
+        }
+      />
+      {provider && aiConfig?.webSearch?.provider === "native" && !supportsNativeSearch(provider) && (
+        <p className="chat-status" role="status">{t("当前 Agent 不支持原生搜索，本轮仅使用已有资料。")}</p>
+      )}
+      <ChatComposer
+        documents={availableDocuments}
+        draft={draft}
+        onChange={changeDraft}
+        session={currentSession}
+        canSend={!!sessionCatalog && (!selectedId || !!currentSession) && !instructionPending && !aiModelSaving && !!provider && !!adapter}
+        busy={sending}
+        onSend={() => void send()}
+        onSendInstruction={canSteer ? () => void sendInstruction() : undefined}
+        onCancel={() => {
+          abort.current?.abort();
+          session.cancel();
+        }}
+        onSettings={onSettings}
+        onPrepare={prepareReaderSession}
+        onRefresh={refreshSessions}
+        onNew={() => void newChatSession()}
+        onExit={() => setRight(false)}
+        reader={{
+          documentId: doc.id,
+          inputRef: composeInput,
+          figureCount: images.length,
+          selections: (
+            <>
+              {!!quotes.length && (
+                <div className="quote-chips">
+                  {quotes.map((quote, index) => (
+                    <div key={index}>
+                      <Quote size={12} />
+                      <span>{quote.text}</span>
+                      <Button size="icon-xs" variant="ghost" aria-label={t("移除引用")}
+                        onClick={() => changeDraft({ quotes: quotes.filter((item) => item !== quote) })}>
+                        <X />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!!images.length && (
+                <ChatFigures documentId={doc.id} items={images} onPreview={setPreviewImage}
+                  onRemove={(id) => changeDraft({ images: images.filter((item) => item.id !== id) })} />
+              )}
+            </>
+          ),
+        }}
+      />
     </>
   );
   return (
@@ -2384,8 +2312,10 @@ export function Workspace({
                       ),
                     linkPreview: setLinkPreview,
                     internalLink: (origin) => {
-                      navigationRef.current?.remember(origin);
-                      setReturnLocation(navigationRef.current?.origin);
+                      if (!navigationRef.current || navigationRef.current.busy)
+                        return;
+                      navigationRef.current.remember(origin);
+                      showReferenceButtons();
                     },
                     blockAction,
                     epubBlockAction,
@@ -2400,8 +2330,18 @@ export function Workspace({
                   theme.annotationToolbarPosition,
                 )}
                 tool={annotationTool}
+                canDraw={canDraw}
+                width={inkWidth}
+                onWidth={setInkWidth}
+                onUndo={undoAnnotation}
                 color={markColor}
-                onTool={setAnnotationTool}
+                onTool={(tool) => {
+                  if (tool === "ink") {
+                    setSelection(null);
+                    setAnnotationTarget(null);
+                  }
+                  setAnnotationTool(tool);
+                }}
                 onColor={chooseColor}
               />
             )}
@@ -2550,7 +2490,9 @@ export function Workspace({
               </TabsList>
               <TabsContent
                 value="ai"
+                keepMounted
                 className="ai-panel"
+                ref={chatHost}
                 {...fileInput.drop}
                 style={assistantStyle}
               >

@@ -1,8 +1,4 @@
 import {
-  ModelRuntime,
-  readStoredCredential,
-} from "@earendil-works/pi-coding-agent";
-import {
   InMemoryModelsStore,
   type AuthInteraction,
   type Provider,
@@ -10,6 +6,7 @@ import {
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { kimiCatalog } from "./kimi-catalog";
 
 export interface PiConnection {
   provider: "openai" | "anthropic" | "kimi-coding";
@@ -46,6 +43,7 @@ export async function connectionRuntime(
   signal: AbortSignal,
 ) {
   if (!connection.authPath) throw new Error("缺少 Pi 凭据存储位置");
+  const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const runtime = await ModelRuntime.create({
     authPath: connection.authPath,
     modelsPath: null,
@@ -68,10 +66,16 @@ export async function loginConnection(
     connection,
     interaction.signal,
   );
-  await runtime.login(provider.id, "oauth", interaction, {
-    agentName: "NeoRead",
-    getDeviceId: () => deviceId,
-  });
+  try {
+    await runtime.login(provider.id, "oauth", interaction, {
+      agentName: "NeoRead",
+      getDeviceId: () => deviceId,
+    });
+  } finally {
+    await runtime.dispose();
+  }
+  const { readStoredCredential } =
+    await import("@earendil-works/pi-coding-agent");
   if (readStoredCredential(provider.id, connection.authPath)?.type !== "oauth")
     throw new Error("无法保存本地凭据");
 }
@@ -81,35 +85,49 @@ export async function connectionModels(
   signal: AbortSignal,
 ) {
   const { runtime, provider } = await connectionRuntime(connection, signal);
-  const models = runtime.getModels(provider.id);
-  let names: Map<string, string> | undefined;
-  if (connection.provider === "openai") {
-    const auth = await runtime.getAuth(provider.id, { signal });
-    if (!auth?.auth.apiKey) throw new Error("请重新连接 ChatGPT");
-    const response = await fetch("https://api.openai.com/v1/models", {
-      headers: { Authorization: `Bearer ${auth.auth.apiKey}` },
-      redirect: "error",
-      signal,
+  try {
+    const models = runtime.getModels(provider.id);
+    if (connection.provider === "kimi-coding") {
+      const result = await runtime.getAuth(provider.id, { signal });
+      const authorization =
+        result?.auth.headers?.Authorization ??
+        result?.auth.headers?.authorization;
+      if (result?.source !== "OAuth" || !authorization?.startsWith("Bearer "))
+        throw new Error("请重新连接 Kimi Code");
+      return await kimiCatalog(authorization, models, signal);
+    }
+    let names: Map<string, string> | undefined;
+    if (connection.provider === "openai") {
+      const auth = await runtime.getAuth(provider.id, { signal });
+      if (!auth?.auth.apiKey) throw new Error("请重新连接 ChatGPT");
+      const response = await fetch("https://api.openai.com/v1/models", {
+        headers: { Authorization: `Bearer ${auth.auth.apiKey}` },
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok) throw new Error("无法获取 ChatGPT 套餐模型");
+      const catalog = (await response.json()) as {
+        models: { slug: string; display_name: string; visibility: string }[];
+      };
+      names = new Map(
+        catalog.models
+          .filter((m) => m.visibility === "list")
+          .map((m) => [m.slug, m.display_name]),
+      );
+    }
+    const known = new Map(models.map((model) => [model.id, model]));
+    const entries = [...(names?.keys() ?? known.keys())].map((id) => {
+      const model = known.get(id);
+      return {
+        id,
+        name: names?.get(id) || model?.name || id,
+        contextWindow: model?.contextWindow,
+        maxOutputTokens: model?.maxTokens,
+        supportedEfforts: model?.reasoning ? ["low", "medium", "high"] : [],
+      };
     });
-    if (!response.ok) throw new Error("无法获取 ChatGPT 套餐模型");
-    const catalog = (await response.json()) as {
-      models: { slug: string; display_name: string; visibility: string }[];
-    };
-    names = new Map(
-      catalog.models
-        .filter((m) => m.visibility === "list")
-        .map((m) => [m.slug, m.display_name]),
-    );
+    return { models: entries };
+  } finally {
+    await runtime.dispose();
   }
-  const known = new Map(models.map((model) => [model.id, model]));
-  return [...(names?.keys() ?? known.keys())].map((id) => {
-    const model = known.get(id);
-    return {
-      id,
-      name: names?.get(id) || model?.name || id,
-      contextWindow: model?.contextWindow,
-      maxOutputTokens: model?.maxTokens,
-      supportedEfforts: model?.reasoning ? ["low", "medium", "high"] : [],
-    };
-  });
 }

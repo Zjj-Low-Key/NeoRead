@@ -5,8 +5,8 @@ import { trackImports } from './imports.mjs';
 import { showDetails } from './details.mjs';
 import { read } from './paper.mjs';
 import { observeCovers } from './covers.mjs';
-import { sortFields, sortPapers } from './sort.mjs';
-import { createElement, Plus, FileUp } from 'lucide';
+import { listColumns, sortFields, sortPapers } from './sort.mjs';
+import { createElement, Columns3, Plus, FileUp } from 'lucide';
 
 const app = document.querySelector('#app'), notice = document.querySelector('#notice');
 const expanded = new Set(JSON.parse(localStorage.getItem('expanded') || '[]'));
@@ -94,6 +94,43 @@ async function home() {
   const grid = button('卡片',()=>switchView('grid'),{graphic:'list',style:'icon-button'});
   grid.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
   choices.append(list,grid);
+  const narrow=matchMedia('(max-width:680px)');
+  const columns=el('dialog','import-paper list-columns');
+  columns.setAttribute('aria-label','列表显示列');
+  const chooseColumns=button('',()=>{ columns.showModal(); title(); },{style:'icon-button'});
+  chooseColumns.title='列表显示列';
+  chooseColumns.setAttribute('aria-label',chooseColumns.title);
+  chooseColumns.append(createElement(Columns3,{width:20,height:20,'aria-hidden':true}));
+  let preferences=JSON.parse(localStorage.getItem('libraryColumns') || '{}');
+  const options=new Map();
+  columns.append(el('h2','','列表显示列'));
+  for (const [key,name] of sortFields) {
+    const label=el('label','keep-local',name), input=el('input');
+    input.type='checkbox'; input.disabled=key==='title';
+    input.onchange=()=>{
+      preferences[key]=input.checked;
+      localStorage.setItem('libraryColumns',JSON.stringify(preferences));
+      applyColumns();
+    };
+    options.set(key,input);
+    label.prepend(input); columns.append(label);
+  }
+  const footer=el('footer');
+  footer.append(button('恢复默认',()=>{
+    preferences={}; localStorage.removeItem('libraryColumns'); applyColumns();
+  }),button('完成',()=>columns.close(),{style:'primary'}));
+  columns.append(footer);
+  columns.onclose=title;
+  function applyColumns() {
+    const visible=listColumns(preferences,narrow.matches);
+    tiles.style.setProperty('--columns',[...visible.values()].join(' '));
+    for (const [key,input] of options) {
+      input.checked=visible.has(key);
+      tiles.classList.toggle('hide-'+key,!input.checked);
+    }
+  }
+  narrow.addEventListener('change',applyColumns);
+  applyColumns();
   const tasks=el('div','import-tasks'), detail=el('aside','paper-detail');
   detail.hidden=true;
   detail.setAttribute('aria-label','论文详情');
@@ -184,6 +221,7 @@ async function home() {
   document.addEventListener('keydown',escape);
   dispose = () => {
     cancelTap(); covers?.close(); closeDetail?.(); refresh=showTasks=null;
+    narrow.removeEventListener('change',applyColumns);
     document.removeEventListener('keydown',escape);
   };
   picker.type = 'file'; picker.accept = 'application/pdf'; picker.hidden = true;
@@ -211,7 +249,9 @@ async function home() {
     sortPapers(found,sortKey,direction);
     list.setAttribute('aria-pressed',String(!cards)); grid.setAttribute('aria-pressed',String(cards));
     covers?.close(); covers = cards ? observeCovers(tiles) : null;
-    tiles.className = 'tiles '+view;
+    tiles.classList.toggle('grid',cards);
+    tiles.classList.toggle('list',!cards);
+    chooseColumns.hidden=cards;
     const fragment = document.createDocumentFragment();
     if (!found.length) {
       const empty = el('div','empty'); empty.innerHTML = icon('book');
@@ -221,9 +261,9 @@ async function home() {
     } else if (!cards) {
       const head = el('div','columns labels');
       for (const [key,name] of sortFields) {
-        const column = button(name,()=>changeSort(key));
+        const column = button(name,()=>changeSort(key),{style:key});
         if (key === sortKey) {
-          column.className = 'sorted';
+          column.classList.add('sorted');
           column.append(direction==='asc'?' ↑':' ↓');
         }
         head.append(column);
@@ -255,8 +295,8 @@ async function home() {
         covers.add(frame,p,entry);
         open.append(frame,titles,el('small','',p.author || source),badge);
       } else {
-        open.append(titles,el('span','',p.author || '—'),el('span','',p.createdAt?.slice(0,10) || '—'),
-          el('span','',p.lastOpenedAt?.slice(0,10) || '—'),badge);
+        open.append(titles,el('span','author',p.author || '—'),el('span','createdAt',p.createdAt?.slice(0,10) || '—'),
+          el('span','opened',p.lastOpenedAt?.slice(0,10) || '—'),badge);
       }
       tile.append(open);
       fragment.append(tile);
@@ -384,8 +424,8 @@ async function home() {
   query.setAttribute('aria-label',query.placeholder);
   searchBox.append(query);
   add.prepend(createElement(Plus,{width:18,height:18,'aria-hidden':true}));
-  bar.append(menu,heading,count,searchBox,choices,picker,add);
-  body.append(bar,tasks,tiles,detail);shell.append(shade,nav,body);app.append(shell);
+  bar.append(menu,heading,count,searchBox,chooseColumns,choices,picker,add);
+  body.append(bar,tasks,tiles,detail);shell.append(shade,nav,body,columns);app.append(shell);
   shell.addEventListener('click',event=>{
     if ((selected || lastTap) && !event.target.closest('.paper-detail,.tile,button,dialog,.import-tasks')) select();
   });

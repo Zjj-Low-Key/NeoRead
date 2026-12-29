@@ -128,8 +128,8 @@ func (s *Server) taskGenerationService(config AIConfig, task modelTask) *Generat
 	}
 	g.recheck = s.recheckAfterFailure
 	g.connections["api"] = generationConnection{s.apiAgentAdapter(config, task), apiCapable(config, task, false), apiCapable(config, task, true), true}
-	g.connections["text-api"] = generationConnection{piFallbackAdapter{s, config.TextAPI}, capable(config, "text-api", false), false, true}
-	g.connections["image-api"] = generationConnection{piFallbackAdapter{s, config.ImageAPI}, capable(config, "image-api", false), capable(config, "image-api", true), true}
+	g.connections["text-api"] = generationConnection{piFallbackAdapter{s, config.TextAPI, task}, capable(config, "text-api", false), false, true}
+	g.connections["image-api"] = generationConnection{piFallbackAdapter{s, config.ImageAPI, task}, capable(config, "image-api", false), capable(config, "image-api", true), true}
 	return g
 }
 
@@ -260,7 +260,7 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	if in.Chat != nil {
 		timeout = time.Hour
 	}
-	if in.Chat != nil && (in.Chat.globalLibraryTurn() || in.Chat.AutomationID != "") {
+	if in.Chat != nil && (in.Chat.SessionID != "" || in.Chat.AutomationID != "") {
 		timeout = 0 // The interactive run or the automation scheduler owns its lifetime.
 	}
 	var cancel context.CancelFunc
@@ -317,8 +317,9 @@ func (g *GenerationService) generate(ctx context.Context, in AIInput, interactiv
 	if isACPAgent(g.primary) && (vision || in.Chat != nil && in.Chat.acpVisionRequested) {
 		return AIResult{}, err
 	}
-	// Work tools can have side effects before the first visible answer.
-	if visible || in.Chat != nil && (in.Chat.AutomationID != "" || in.Chat.WebSearch || in.Chat.WorkDirectory != "" || in.Chat.globalLibraryTurn()) {
+	// Backup APIs have no document or native search tools. Work tools can
+	// have side effects before the first visible answer.
+	if visible || in.Chat != nil && (in.Chat.SessionID != "" || in.Chat.Agent != nil || in.Chat.AutomationID != "" || inChatHasWebTools(in.Chat) || in.Chat.WebSearch && in.Chat.WebAPI.Protocol == "native" || in.Chat.WorkDirectory != "") {
 		return AIResult{}, err
 	}
 	if steering, _ := ctx.Value(chatSteerKey{}).(*chatSteerBridge); steering != nil && steering.hasInstructions() {

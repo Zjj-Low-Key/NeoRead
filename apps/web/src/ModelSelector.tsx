@@ -163,10 +163,14 @@ export function ModelSelector({
   const current = configuredModel
     ? selectedAgentModel(models, configuredModel)
     : selectedAgentModel(usable, "");
-  const effortInfo = current?.effortInfo;
+  const effortInfo = (current ?? (provider === "kimi" ? usable[0] : undefined))?.effortInfo;
   const currentEffort = config?.efforts?.[provider]?.[configuredModel] ?? (current?.thoughtDefault as ReasoningEffort | undefined) ?? "medium";
   const thought = current?.thoughtChoices ?? [];
-  const fixedEffort = acp ? thought.length < 2 : effortInfo?.mode === "fixed" || effortInfo?.mode === "unknown";
+  const fixedEffort = acp
+    ? thought.length < 2
+    : (provider === "kimi" && !effortInfo) ||
+      effortInfo?.mode === "fixed" ||
+      effortInfo?.mode === "unknown";
   const levels = acp ? thought.map(choice => choice.value as ReasoningEffort) :
     efforts.filter(level => !effortInfo?.mappings || !!effortInfo.mappings[level]);
   const labelEffort = (value: ReasoningEffort) => acp ? thought.find(choice => choice.value === value)?.name ?? "自动" : effortLabel(value);
@@ -186,6 +190,7 @@ export function ModelSelector({
   const options =
     current &&
     provider !== "api" &&
+    provider !== "kimi" &&
     !models.some((model) => model.id === current.id)
       ? [current, ...usable]
       : usable;
@@ -393,7 +398,7 @@ export function ModelSelector({
             </SelectContent>
           </Select>
         </div>
-        {!fixedEffort && levels.length > 1 &&
+        {(!fixedEffort || provider === "kimi") && levels.length > 1 &&
         <div className="effort-slider-wrap">
           <Slider
             className="effort-slider"
@@ -432,7 +437,7 @@ export function ModelSelector({
 /** The API agent's catalog carries per-model check results; reload it after
  * the address, the added models or any model check changes. */
 export function catalogRevision(config: AIConfig | null | undefined) {
-  if (config?.primary !== "api") return "";
+  if (!config) return "";
   const checks = Object.entries(config.capabilities)
     .filter(([key]) => key.startsWith("api:"))
     .map(([key, value]) => `${key}@${value.checkedAt}`)
@@ -442,6 +447,8 @@ export function catalogRevision(config: AIConfig | null | undefined) {
     config.api.url,
     config.api.protocol ?? "auto",
     ...(config.apiModels ?? []),
+    "disabled:",
+    ...(config.apiDisabledModels ?? []),
     ...checks,
   ].join("\n");
 }

@@ -1,7 +1,7 @@
 {
   "name": "neoread",
   "private": true,
-  "version": "0.15.9",
+  "version": "0.17.2",
   "packageManager": "pnpm@10.30.3",
   "scripts": {
     "dev": "node scripts/prepare-assets.mjs && node scripts/dev.mjs",
@@ -23,6 +23,11 @@
     "package": "node scripts/package.mjs",
     "package:workspace": "node scripts/package.mjs --workspace",
     "package:dir": "node scripts/package.mjs --dir",
+    "agent:run": "node scripts/agent-run.mjs run",
+    "agent:test": "node scripts/agent-lab.mjs test",
+    "translation:test": "node scripts/translation-lab.mjs test",
+    "translation:bench": "node scripts/translation-lab.mjs bench",
+    "agent:bench": "node scripts/agent-lab.mjs bench",
     "build:agent": "pnpm --filter @neoread/agent build"
   },
   "devDependencies": {

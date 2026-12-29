@@ -4,10 +4,11 @@ import { noteSidebar } from './notes.mjs';
 import { divider, selectablePage } from './parallel.mjs';
 import { sentenceFocus } from './focus.mjs';
 import { readingOrder, blockHTML } from '../../reader/reflow.mjs';
+import { bindReflow } from '../../reader/interactions.mjs';
 import { translationCoverage } from '../../reader/translation-state.mjs';
 import { asset, load, json, resumePage, savePage } from './vault.mjs';
 import { createInk } from './ink.mjs';
-import { paperZoom } from './zoom.mjs';
+import { linkedScrollTop, middleScroll, paperZoom } from './zoom.mjs';
 import { pdfDetail } from './pdf-detail.mjs';
 import { glyph, stationery } from './palette.mjs';
 
@@ -52,8 +53,20 @@ export async function read(app, paper, entry, home, say, alive) {
   pagebar.append(previous,num,el('span','',`/ ${pdf.numPages}`),next);
   const panes=el('div','reading-panes');
   const ink = createInk(panes, inkKey, notes ?? {},say);
+  const unbindReflow = bindReflow(panes,say);
   const detail=pdfDetail(flow,()=>say('高清绘制失败，暂时保留原始预览。'));
   const bars=[];
+  const middle=middleScroll(panes,ink);
+  let syncEnabled=false, driving, syncPending=false;
+  function stopSync() {
+    driving=undefined;
+    syncPending=false;
+  }
+  function drive(side) {
+    if (!syncEnabled || right.port.hidden || side.zoom.moving || !ink.acceptTouch()) return;
+    driving=side;
+    side.top=side.port.scrollTop;
+  }
   function pane(port,label) {
     const stack=el('div','page-stack');
     port.append(stack);
@@ -63,14 +76,43 @@ export async function read(app, paper, entry, home, say, alive) {
     const reset=el('div','pane-reset');
     reset.append(zoom.reset); bars.push(reset);
     const side={port,stack,zoom,reset,changes:new Map()};
-    port.onpointerdown=port.onwheel=()=>{
+    function activate() {
+      if (active!==side) stopSync();
       active=side;
       (side===left ? right : left).zoom.interrupt();
+    }
+    port.onpointerdown=e=>{
+      activate();
+      if (e.pointerType==='mouse' && e.button===0 && e.target===port) drive(side);
+      if (e.button===1) side.top=port.scrollTop;
     };
-    port.onscroll=()=>{
+    port.onwheel=e=>{
+      activate();
+      if (e.ctrlKey) stopSync();
+      else if (e.deltaY) drive(side);
+    };
+    port.addEventListener('touchmove',e=>{
+      if (e.touches.length===1 && active===side && driving!==side) drive(side);
+    },{passive:true,capture:true});
+    port.onkeydown=e=>{
+      if (e.target===port && ['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(e.key)) {
+        activate(); drive(side);
+      }
+    };
+    port.onscrollend=()=>{ if (driving===side) driving=undefined; };
+    port.onscroll=e=>{
       if (zoom.moving) return;
       if (side.changes.size) applyVisibility(side);
-      if (side===active && !frame) frame=requestAnimationFrame(align);
+      if (side===active) {
+        // Zoom commits also dispatch scroll to refresh the visible page.
+        // Only real vertical movement in the input pane drives its peer.
+        if (!e.isTrusted) stopSync();
+        else if (syncEnabled && !right.port.hidden && (driving===side || middle.port===port) && side.top!==port.scrollTop) {
+          side.top=port.scrollTop;
+          syncPending=true;
+        }
+        if (!frame) frame=requestAnimationFrame(align);
+      }
       if (side===left) scheduleDetail();
     };
     panes.append(port);
@@ -90,7 +132,20 @@ export async function read(app, paper, entry, home, say, alive) {
   const workspace=el('div','reader-workspace');
   const sidebar=noteSidebar(key,say);
   toolbar.append(glyph('back','返回书库',home),title,pagebar,controls);
-  const appearance=stationery(panes,toolbar);
+  const sync=glyph('sync','开启同步滚动',()=>setSync(!syncEnabled));
+  toolbar.append(sync);
+  function setSync(enabled) {
+    stopSync();
+    syncEnabled=enabled;
+    sync.setAttribute('aria-pressed',String(enabled));
+    sync.title=enabled ? '关闭同步滚动' : '开启同步滚动';
+    sync.setAttribute('aria-label',sync.title);
+  }
+  const appearance=stationery(panes,toolbar,key=>{
+    focus.clear();
+    if (key==='syncScroll') setSync(appearance.prefs.syncScroll);
+  });
+  setSync(appearance.prefs.syncScroll);
   toolbar.append(showPen,sidebar.toggle);
   workspace.append(panes,sidebar.panel,ink.bar,ink.swatches);
   const rows=new WeakMap(), pages=new Map();
@@ -100,7 +155,8 @@ export async function read(app, paper, entry, home, say, alive) {
     const other=spread.parentElement===left.stack ? right : left;
     return other.stack.children[Number(spread.dataset.page)-1];
   }
-  const focus=sentenceFocus(panes,ink,rows,pages,counterpart,async (spread,range)=>{
+  const focus=sentenceFocus(panes,ink,appearance.prefs,rows,pages,counterpart,async (spread,range)=>{
+    stopSync();
     const peer=counterpart(spread);
     for (const old of manual) {
       if (old!==peer && old!==spread && !range?.intersectsNode(spread.parentElement.children[Number(old.dataset.page)-1])) remove(old);
@@ -125,6 +181,7 @@ export async function read(app, paper, entry, home, say, alive) {
   let trackpad;
   window.readerPinch=(phase,ratio,x,y)=>{
     if (phase==='start') {
+      middle.stop(); stopSync();
       trackpad?.endPinch(true);
       trackpad=undefined;
       const port=document.elementFromPoint(x,y)?.closest('.flow');
@@ -142,12 +199,14 @@ export async function read(app, paper, entry, home, say, alive) {
   };
   app.replaceChildren(toolbar,workspace);
   const dismiss = event => {
+    stopSync();
     if (!appearance.anchor.contains(event.target) && !appearance.panel.contains(event.target)) appearance.close();
     if (!event.target.closest('.swatches,.ink-color')) {
       for (const panel of app.querySelectorAll('.swatches')) panel.hidden=true;
     }
   };
   function back() {
+    if (middle.port) { middle.stop(); return; }
     const swatch=app.querySelector('.swatches:not([hidden])');
     if (swatch) swatch.hidden=true;
     else if (!appearance.panel.hidden) appearance.close();
@@ -155,10 +214,10 @@ export async function read(app, paper, entry, home, say, alive) {
     else home();
   }
   const escape = event => {
-    if (event.key==='Escape' && !event.isComposing && (!appearance.panel.hidden || !sidebar.panel.hidden || app.querySelector('.swatches:not([hidden])'))) back();
+    if (event.key==='Escape' && !event.defaultPrevented && !event.isComposing && (!appearance.panel.hidden || !sidebar.panel.hidden || app.querySelector('.swatches:not([hidden])'))) back();
   };
   window.goBack=back;
-  app.addEventListener('pointerdown',dismiss);
+  app.addEventListener('pointerdown',dismiss,true);
   document.addEventListener('keydown',escape);
   let page = Math.min(pdf.numPages,last || 1), oldWidth = panes.clientWidth;
   const live = new Map();
@@ -215,6 +274,7 @@ export async function read(app, paper, entry, home, say, alive) {
   }
   function turn(value) {
     if (!Number.isInteger(value) || value < 1 || value > pdf.numPages) { num.value=page; return; }
+    middle.stop(); stopSync();
     setPage(value);
     focus.clear();
     for (const {port,stack,zoom} of [left,right]) {
@@ -318,15 +378,23 @@ export async function read(app, paper, entry, home, say, alive) {
     frame=0;
     const {zoom,stack,port}=active;
     if (zoom.moving || port.hidden) return;
-    const at=(port.scrollTop+port.clientHeight*(zoom.centered ? .5 : .35))/zoom.scale;
+    const line=zoom.centered ? .5 : .35;
+    const at=(port.scrollTop+port.clientHeight*line)/zoom.scale;
     let lo=0,hi=stack.children.length;
     while (lo+1<hi) {
       const mid=(lo+hi)>>1;
       if (stack.children[mid].offsetTop<=at) lo=mid; else hi=mid;
     }
     setPage(lo+1);
+    if (!syncPending) return;
+    syncPending=false;
+    const peer=active===left ? right : left;
+    if (peer.zoom.moving || !ink.acceptTouch()) return;
+    const top=linkedScrollTop(active,peer,lo,line);
+    if (Math.abs(peer.port.scrollTop-top)>=1) peer.port.scrollTop=top;
   }
   function reset() {
+    middle.stop(); stopSync();
     trackpad=undefined;
     cancelAnimationFrame(detailFrame); detailFrame=0;
     detail.pause();
@@ -344,7 +412,7 @@ export async function read(app, paper, entry, home, say, alive) {
     focus.clear(); ink.finish(); reset();
     const selected=mode(), split=selected==='split';
     active=left;
-    right.port.hidden=right.reset.hidden=handle.hidden=!split;
+    right.port.hidden=right.reset.hidden=handle.hidden=sync.hidden=!split;
     panes.classList.toggle('divided',split);
     controls.replaceChildren();
     for (const [id,name] of Object.entries(names)) {
@@ -391,8 +459,10 @@ export async function read(app, paper, entry, home, say, alive) {
   layout();
   return () => {
     delete window.readerPinch;
-    app.removeEventListener('pointerdown',dismiss); flow.onscroll=right.port.onscroll=null;
+    middle.dispose();
+    app.removeEventListener('pointerdown',dismiss,true); flow.onscroll=right.port.onscroll=null;
     document.removeEventListener('keydown',escape); window.goBack=home; sidebar.dispose(); focus.dispose();
+    unbindReflow();
     ink.close(); reset(); size.disconnect(); screen.orientation?.removeEventListener('change',rotate); void job.destroy();
   };
 }

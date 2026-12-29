@@ -130,9 +130,6 @@ func (s *Server) readAIConfig() AIConfig {
 	c := AIConfig{piConnections: connections, Models: map[string]string{}, Capabilities: map[string]Capability{}}
 	b, err := os.ReadFile(filepath.Join(s.Store.Root, "ai-connections.json"))
 	if err != nil {
-		if os.IsNotExist(err) {
-			c.WebSearch = &WebSearchConfig{Provider: "native"}
-		}
 		return c
 	}
 	var stored savedConfig
@@ -140,8 +137,9 @@ func (s *Server) readAIConfig() AIConfig {
 		return c
 	}
 	c = stored.Config
-	if c.WebSearch == nil {
-		c.WebSearch = &WebSearchConfig{Provider: "native"}
+	if c.WebSearch != nil && c.WebSearch.Provider == "" {
+		// Legacy off joins automatic search on upgrade. New opt-outs use "off".
+		c.WebSearch.Provider = "auto"
 	}
 	c.piConnections = connections
 	if c.Models == nil {
@@ -163,6 +161,10 @@ func (s *Server) readAIConfig() AIConfig {
 			v.Tools = ""
 			v.ToolError = ""
 			v.ToolSchemaVersion = ""
+		}
+		if v.Tools == "unsupported" && v.ToolError == legacyAnthropicToolError {
+			v.Tools = ""
+			v.ToolError = ""
 		}
 		c.Capabilities[k] = v
 	}

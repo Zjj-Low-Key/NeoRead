@@ -1,4 +1,110 @@
-import { button } from '../../reader/ui.mjs';
+import { button, el } from '../../reader/ui.mjs';
+
+// Map the current page's reading line, not a percentage of the whole
+// document: unmounted pages still have estimated heights on both sides.
+export function linkedScrollTop(source,target,index,line) {
+  function boundary({port,stack,zoom},i) {
+    if (!i) return 0;
+    const end=port.scrollHeight-port.clientHeight;
+    if (i===stack.children.length) return end;
+    return Math.max(0,Math.min(end,stack.children[i].offsetTop*zoom.scale-port.clientHeight*line));
+  }
+  const start=boundary(source,index), end=boundary(source,index+1);
+  const from=boundary(target,index), to=boundary(target,index+1);
+  if (source.port.scrollTop<=0) return 0;
+  if (source.port.scrollTop>=source.port.scrollHeight-source.port.clientHeight) return target.port.scrollHeight-target.port.clientHeight;
+  const progress=end>start ? Math.min(1,Math.max(0,(source.port.scrollTop-start)/(end-start))) : 0;
+  return from+(to-from)*progress;
+}
+
+export function middleScrollSpeed(distance) {
+  return Math.sign(distance)*Math.min(2,Math.max(0,Math.abs(distance)-8)/100);
+}
+
+export function middleScroll(panes,ink) {
+  let session, frame, origin, port, dismissClick=false;
+  function stop() {
+    if (!session) return;
+    session.abort();
+    cancelAnimationFrame(frame);
+    frame=0;
+    origin.remove();
+    panes.classList.remove('middle-scrolling');
+    session=origin=port=undefined;
+  }
+  function scrollPane(event) {
+    if (event.target.closest('button,a,input,textarea,select,label,summary,[contenteditable],[role=button],[role=link],[role=textbox],[role=dialog]')) return;
+    const flow=event.target.closest('.flow');
+    if (flow && (flow.scrollHeight>flow.clientHeight || flow.scrollWidth>flow.clientWidth)) return flow;
+  }
+  function start(event) {
+    dismissClick=false;
+    if (session) {
+      if (event.pointerType==='mouse' && scrollPane(event)) {
+        event.preventDefault();
+        dismissClick=event.button===0;
+      }
+      stop();
+      return;
+    }
+    if (event.button!==1 || event.defaultPrevented || event.pointerType!=='mouse' || !ink.acceptTouch() || panes.querySelector('.pinching')) return;
+    const flow=scrollPane(event);
+    if (!flow) return;
+    event.preventDefault();
+    port=flow;
+    const {clientX:x,clientY:y}=event;
+    origin=el('div','middle-origin');
+    origin.setAttribute('aria-hidden','true');
+    origin.style.left=x+'px'; origin.style.top=y+'px';
+    panes.append(origin);
+    panes.classList.add('middle-scrolling');
+    let vx=0,vy=0,dx=0,dy=0,last;
+    function tick(now) {
+      const elapsed=Math.min(50,Math.max(0,now-last));
+      last=now;
+      dx+=vx*elapsed; dy+=vy*elapsed;
+      if (Math.abs(dx)>=1 || Math.abs(dy)>=1) {
+        flow.scrollBy({left:Math.trunc(dx),top:Math.trunc(dy),behavior:'instant'});
+        dx%=1; dy%=1;
+      }
+      frame=requestAnimationFrame(tick);
+    }
+    session=new AbortController();
+    const options={capture:true,signal:session.signal};
+    window.addEventListener('pointermove',move=>{
+      if (move.pointerType!=='mouse') return;
+      vx=flow.scrollWidth>flow.clientWidth ? middleScrollSpeed(move.clientX-x) : 0;
+      vy=flow.scrollHeight>flow.clientHeight ? middleScrollSpeed(move.clientY-y) : 0;
+      if (!vx && !vy) { cancelAnimationFrame(frame); frame=0; }
+      else if (!frame) { last=performance.now(); frame=requestAnimationFrame(tick); }
+    },options);
+    window.addEventListener('pointerdown',press=>{
+      if (!panes.contains(press.target)) stop();
+    },options);
+    window.addEventListener('keydown',e=>{
+      if (e.key==='Escape') { e.preventDefault(); stop(); }
+    },options);
+    window.addEventListener('wheel',stop,{...options,passive:true});
+    window.addEventListener('blur',stop,{signal:session.signal});
+  }
+  function click(event) {
+    // A primary click that ends auto-scroll must not also center a sentence.
+    if (dismissClick && event.detail) {
+      dismissClick=false;
+      event.stopPropagation();
+    }
+  }
+  const auxiliary=e=>{ if (e.button===1 && scrollPane(e)) e.preventDefault(); };
+  panes.addEventListener('pointerdown',start);
+  panes.addEventListener('click',click,true);
+  panes.addEventListener('auxclick',auxiliary);
+  return {stop,get port(){return port;},dispose(){
+    stop();
+    panes.removeEventListener('pointerdown',start);
+    panes.removeEventListener('click',click,true);
+    panes.removeEventListener('auxclick',auxiliary);
+  }};
+}
 
 const limit=value=>Math.max(.6,Math.min(4,value));
 const snap=value=>Math.abs(value-1)<.025 ? 1 : value;

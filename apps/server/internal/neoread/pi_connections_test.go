@@ -22,13 +22,13 @@ func fakePiConnection(t *testing.T, s *Server, provider, mode string) {
 		t.Fatal(err)
 	}
 	worker := filepath.Join(t.TempDir(), "pi.mjs")
-	if err := os.WriteFile(worker, []byte(`
+	if err := os.WriteFile(worker, []byte(piFixture + `
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 const lines = createInterface({input: process.stdin});
-lines.once("line", (line) => {
-  const { type, input } = JSON.parse(line);
-  const send = (event) => process.stdout.write(JSON.stringify({version: 1, runId: input.runId, ...event}) + "\n");
+onRPC(lines, (f)=>{
+  const {input}=f.params;const type=f.method.split("/")[1];
+  const send = (event) => process.stdout.write(rpcEvent(event) + "\n");
   if (type === "login") {
     send({type: "auth_url", url: ({
         openai: "https://auth.openai.com/api/accounts/authorize?state=fixture",
@@ -58,7 +58,8 @@ lines.once("line", (line) => {
       process.stdin.destroy();
       return;
     }
-    writeFileSync(input.connection.authPath, JSON.stringify({type: "oauth"}), {mode: 0o600});
+    const credential = {type: "oauth", access: "fixture-access", refresh: "fixture-refresh", expires: Date.now() + 3600000};
+    writeFileSync(input.connection.authPath, JSON.stringify({[input.connection.provider]: credential}), {mode: 0o600});
     send({type: "complete"});
   } else if (type === "catalog") {
     send({type: "complete", models: [{id: "fixture", name: "Fixture"}]});
@@ -258,13 +259,13 @@ func TestPiLoginUsesConfiguredProxy(t *testing.T) {
 	}
 	t.Setenv("NODE_USE_ENV_PROXY", "0")
 	worker := filepath.Join(t.TempDir(), "login.mjs")
-	if err := os.WriteFile(worker, []byte(`
+	if err := os.WriteFile(worker, []byte(piFixture + `
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 const lines = createInterface({input: process.stdin});
-lines.once("line", async (line) => {
-  const { input } = JSON.parse(line);
-  const send = (event) => process.stdout.write(JSON.stringify({version: 1, runId: input.runId, ...event}) + "\n");
+onRPC(lines, async (f)=>{
+  const { input } = f.params;
+  const send = (event) => process.stdout.write(rpcEvent(event) + "\n");
   send({type: "auth_url", url: "https://auth.openai.com/api/accounts/authorize?state=fixture"});
   try {
     const response = await fetch("http://pi-oauth-fixture.invalid/token", {

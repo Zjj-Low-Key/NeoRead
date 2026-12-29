@@ -5,6 +5,7 @@ import { createLibraryIndex } from './library-model.mjs';
 import { freshLibraryState, renderLibrary } from './library-view.mjs';
 import { readingNavigator } from './navigation.mjs';
 import { fitMedia } from './media.mjs';
+import { bindReflow } from './interactions.mjs';
 import { confirmTranslation, translationCoverage } from './translation-state.mjs';
 import { renderStudy } from './study.mjs';
 
@@ -500,6 +501,7 @@ function position(c) {
 function layOut(c) {
   const anchor = position(c);
   const offset = anchor && document.getElementById(anchor.blockId)?.getBoundingClientRect().top;
+  const folded = new Set(Array.from(c.flow.querySelectorAll('details[data-note]:not([open])'), node => node.dataset.note));
   const article = el('article', 'paper-body');
   article.append(el('div', 'paper-kicker', c.blocks.length && c.layoutPdfVersion === 'stale' ? '旧版重排' : '重排阅读'),
     el('h2', 'reading-title', c.doc.translatedTitle || c.doc.title));
@@ -510,6 +512,7 @@ function layOut(c) {
     const row = el('section', 'reflow-block');
     row.id = b.id; row.dataset.page = b.page; row.dataset.label = b.label;
     row.innerHTML = blockHTML(b, c.doc.id, prefs.mode, c.onlineContent ? undefined : c.revision);
+    if (folded.has(b.id) && row.firstElementChild?.matches('details[data-note]')) row.firstElementChild.open = false;
     article.append(row);
   }
   c.stopFitting?.();
@@ -556,6 +559,7 @@ function renderReader(c) {
   const theme = button('Aa', () => readingSettings(c, theme), { style: 'icon-button type-button' });
   theme.setAttribute('aria-label', '调整阅读外观');
   c.flow = el('div', 'flow');
+  c.load.signal.addEventListener('abort', bindReflow(c.flow), { once: true });
   c.processingBar = el('div', 'processing-bar'); c.processingBar.hidden = true;
   c.progress = el('span'); c.progress.setAttribute('role', 'status');
   c.progressButton = button('', () => {});

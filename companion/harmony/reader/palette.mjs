@@ -1,12 +1,12 @@
 import { button, el } from '../../reader/ui.mjs';
 
 import { createElement, FileText, Columns2, Rows2, WrapText, Languages, Type, StickyNote, BookOpen,
-  ArrowLeft, ChevronLeft, ChevronRight, X, Bold, Heading2, List, Sigma, Table2 } from 'lucide';
+  ArrowLeft, ChevronLeft, ChevronRight, X, Bold, Heading2, List, Sigma, Table2, Crosshair } from 'lucide';
 
 const icons = {
   pdf:FileText, split:Columns2, both:Rows2, source:WrapText, translation:Languages,
   appearance:Type, annotate:StickyNote, notes:BookOpen, back:ArrowLeft, previous:ChevronLeft, next:ChevronRight,
-  close:X, bold:Bold, heading:Heading2, list:List, math:Sigma, table:Table2,
+  close:X, bold:Bold, heading:Heading2, list:List, math:Sigma, table:Table2, sync:Crosshair,
 };
 const paths = {
   read:'M8 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7q0 7-7 7-4 0-6-3l-4-6q1-3 5 1z',
@@ -60,7 +60,7 @@ const papers=[
   ['淡粉','#fae9e7','#a34160'],
 ];
 
-export function stationery(flow,toolbar) {
+export function stationery(flow,toolbar,onInteraction) {
   const panel=el('section','appearance'), colors=el('div','paper-colors');
   panel.hidden=true;
   const anchor=glyph('appearance','阅读外观',()=>toggle(panel.hidden));
@@ -69,7 +69,8 @@ export function stationery(flow,toolbar) {
     anchor.setAttribute('aria-expanded',String(open));
   }
   toggle(false);
-  const defaults={sourceFont:'serif',translationFont:'sans',sourceSize:17,translationSize:18,leading:1.8};
+  const defaults={sourceFont:'serif',translationFont:'sans',sourceSize:17,translationSize:18,leading:1.8,
+    syncScroll:false,linkedHover:true,linkedFocus:true,hoverColor:''};
   const prefs={...defaults,...JSON.parse(localStorage.getItem('reading-style') || '{}')};
   const fonts={serif:'Georgia, "Noto Serif CJK SC", serif',sans:'system-ui, sans-serif',mono:'ui-monospace, monospace'};
   const controls=[];
@@ -79,6 +80,7 @@ export function stationery(flow,toolbar) {
       flow.style.setProperty(`--${language}-size`,prefs[language+'Size']+'px');
     }
     flow.style.setProperty('--leading',prefs.leading);
+    flow.style.setProperty('--hover-color',prefs.hoverColor || 'var(--page-highlight)');
     for (const update of controls) update();
   }
   function change(key,value) {
@@ -102,8 +104,26 @@ export function stationery(flow,toolbar) {
   head.append(el('strong','','阅读外观'),button('恢复默认',()=>{
     localStorage.removeItem('page-color'); paper();
     localStorage.removeItem('reading-style'); Object.assign(prefs,defaults); apply();
+    onInteraction('syncScroll');
   }));
   panel.append(head,el('span','','纸张颜色'),colors);
+  for (const [key,label] of [['syncScroll','双栏默认同步滚动'],['linkedHover','悬停时对照原文和译文'],['linkedFocus','点按或选中时联动高亮并定位']]) {
+    const row=el('label','setting-row'), input=el('input');
+    input.type='checkbox';
+    input.onchange=()=>{ change(key,input.checked); onInteraction(key); };
+    controls.push(()=>{ input.checked=prefs[key]; });
+    row.append(label,input); panel.append(row);
+  }
+  const hover=el('div','paper-colors');
+  for (const [label,value] of [['跟随纸张',''],['蓝色','#1769c2'],['绿色','#12845a'],['橙色','#df6a10'],['紫色','#8246c8'],['玫红','#c5316c']]) {
+    const chip=button('',()=>change('hoverColor',value));
+    chip.title=label; chip.setAttribute('aria-label','悬停颜色：'+label);
+    if (value) chip.style.background=value;
+    else chip.textContent='跟随';
+    controls.push(()=>chip.setAttribute('aria-pressed',String(prefs.hoverColor===value)));
+    hover.append(chip);
+  }
+  panel.append(el('span','','悬停颜色'),hover);
   function slider(key,label,min,max,step) {
     const row=el('label','setting-row'), input=el('input'), value=el('span');
     input.type='range'; input.min=min; input.max=max; input.step=step;
@@ -124,7 +144,7 @@ export function stationery(flow,toolbar) {
   panel.append(el('small','','字体、字号和行距仅影响重排文本，不改变 PDF 原页。'));
   paper(localStorage.getItem('page-color')); apply();
   toolbar.append(anchor,panel);
-  return {anchor,panel,close:()=>toggle(false)};
+  return {anchor,panel,prefs,close:()=>toggle(false)};
 }
 export function penTools(bar,select,undo,redo) {
   const colors=['#1a1c21','#4b5669','#8893a6','#884626','#b71c37','#e95050','#ea7416','#ffcb12','#96bf29','#158063','#1cbab6','#297dda','#1655da','#563ac4','#955bc9','#de579d','#f499ba','#ffffff'];

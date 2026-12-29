@@ -159,7 +159,17 @@ function readingBlocks(blocks, translations) {
   const byId = new Map(translations.map(item => [item.blockId, item]));
   return blocks.filter(b => blockId.test(b.id) && Number.isSafeInteger(b.page) && b.page > 0).map(b => {
     const t = byId.get(b.id);
-    return { id: b.id, page: b.page, label: b.label, bounds: b.bounds, text: b.text, caption: b.caption, image: !!b.image,
-      translation: t && { status: t.status, formulaMarkdown: t.formulaMarkdown, sentences: (t.sentences || []).map(s => ({ source: s.source, target: s.target, anchor: s.anchor })) } };
+    // Match the offline snapshot whitelist. Source hashes, task IDs and provider diagnostics stay on the Mac.
+    return { id: b.id, page: b.page, label: b.label, bounds: b.bounds, text: b.text, mathText: b.mathText,
+      caption: b.caption, image: !!b.image,
+      translation: t && {
+        status: t.status, formulaMarkdown: t.formulaMarkdown, tableMarkdown: t.tableMarkdown,
+        group: t.group && { members: t.group.members },
+        sentences: (t.sentences || []).map(s => ({
+          source: s.source, target: s.target, anchor: s.anchor, paragraphStart: s.paragraphStart,
+          parts: s.parts?.map(({ blockId, page, start, end }) => ({ blockId, page, start, end }))
+        }))
+      }
+    };
   });
 }

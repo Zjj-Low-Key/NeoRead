@@ -40,7 +40,7 @@ func (s *Server) researchText(w http.ResponseWriter, r *http.Request, task model
 		if webSearchEnabled(config, req.Agent) {
 			input.Chat = &chatInput{server: s, WebSearch: true, WebAPI: searchAPIConnection(config), Question: req.Prompt}
 		} else {
-			input.SystemPrompt = webInstructions(instructions, false)
+			input.SystemPrompt += webInstructions(false)
 		}
 	}
 	result, err := generation.attempt(ctx, req.Agent, input, nil)

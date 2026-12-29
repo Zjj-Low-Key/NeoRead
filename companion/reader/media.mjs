@@ -1,11 +1,11 @@
-const assets = '.formula-body, .katex-display, table, img, .katex';
+const assets = '.formula-body, .katex-display, table, img, .inline-math';
 
 export function fitMedia(article, openImage) {
   const inlines = [];
   // A numbered formula or table owns its contents, including any nested math.
   for (const node of article.querySelectorAll(assets)) {
     if (node.parentElement.closest(assets)) continue;
-    const inline = node.matches('.katex');
+    const inline = node.matches('.inline-math');
     const raster = node.matches('img, .formula-body:has(> img)');
     const tag = inline || node.parentElement.matches('p') ? 'span' : 'div';
     const frame = document.createElement(tag);
@@ -40,7 +40,7 @@ export function fitMedia(article, openImage) {
       if (trigger.isConnected) preview(object, title, number, trigger, raster, notice);
     };
     trigger.addEventListener('click', open);
-    if (raster || inline) scroll.addEventListener('click', open);
+    if (raster) scroll.addEventListener('click', open);
     node.replaceWith(frame);
     object.append(node);
     scroll.append(object);
@@ -95,6 +95,9 @@ function preview(object, title, number, trigger, raster, notice) {
   }
   const stage = dialog.querySelector('.preview-stage');
   const content = object.cloneNode(true);
+  for (const formula of content.querySelectorAll('.inline-math')) {
+    formula.replaceWith(...formula.childNodes);
+  }
   const image = content.querySelector('img');
   if (image) { image.loading = 'eager'; image.draggable = false; }
   stage.append(content);

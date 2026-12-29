@@ -4,11 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DocumentChatSession } from "@neoread/core";
 import { SessionPicker } from "./SessionPicker";
+import { WorkspacePicker } from "./WorkspacePermissionPicker";
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  fork: vi.fn(),
   workspaces: vi.fn(),
   chooseDirectory: vi.fn(),
 }));
@@ -17,6 +19,7 @@ vi.mock("@neoread/api", () => ({
     createChatSession: mocks.create,
     updateChatSession: mocks.update,
     deleteChatSession: mocks.remove,
+    forkChatSession: mocks.fork,
     chatWorkspaces: mocks.workspaces,
     chooseChatWorkDirectory: mocks.chooseDirectory,
   },
@@ -25,6 +28,7 @@ let root: Root, host: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  mocks.workspaces.mockResolvedValue([]);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -50,6 +54,8 @@ it("creates using the updated settings choice rather than the current session's 
       root.render(
         <SessionPicker
           documentId="doc"
+          showAll={false}
+          onShowAllChange={() => {}}
           sessions={[current]}
           current={current}
           provider={provider}
@@ -108,6 +114,8 @@ it.each([
       root.render(
         <SessionPicker
           documentId="doc"
+          showAll={false}
+          onShowAllChange={() => {}}
           sessions={[current]}
           current={current}
           provider="api"
@@ -136,47 +144,42 @@ const buttonWithText = (text: string) =>
     (b) => b.textContent === text,
   ) as HTMLButtonElement;
 
-async function renderWorkspaceSession(
-  current: DocumentChatSession,
-  workContext?: HTMLElement,
-) {
+async function renderWorkspaceSession(current: DocumentChatSession) {
   await act(async () =>
     root.render(
-      <SessionPicker
-        documentId="doc"
-        sessions={[current, session("other", "结论问题")]}
-        current={current}
-        provider="api"
-        workContext={workContext}
-        onChange={() => {}}
+      <WorkspacePicker
+        session={current}
+        disabled={false}
         onRefresh={async () => {}}
       />,
     ),
   );
+  return host;
 }
+const workspaceTrigger = (context: HTMLElement) =>
+  context.querySelector<HTMLButtonElement>('[aria-label^="切换工作区"]')!;
 
-it("activates the default workspace on first use and can return to Chat", async () => {
-  const current = session("current", "方法问题");
-  const workDirectory = "/tmp/Documents/NeoRead/default-workspace";
-  mocks.workspaces.mockResolvedValue([]);
-  await renderWorkspaceSession(current);
-  expect(buttonWithText("Chat").getAttribute("aria-pressed")).toBe("true");
-  expect(mocks.workspaces).not.toHaveBeenCalled();
-  await act(async () => buttonWithText("Work").click());
-  expect(mocks.update).toHaveBeenNthCalledWith(1, "doc", "current", {
-    mode: "work",
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  await renderWorkspaceSession({ ...current, mode: "work", workDirectory });
-  expect(buttonWithText("Work").getAttribute("aria-pressed")).toBe("true");
-  await act(async () => buttonWithText("Chat").click());
-  expect(mocks.update).toHaveBeenNthCalledWith(2, "doc", "current", {
-    mode: "chat",
-  });
+it("shows the default workspace until one is assigned, without a session mode switch", async () => {
+  const context = await renderWorkspaceSession(session("current", "方法问题"));
+  try {
+    const trigger = workspaceTrigger(context);
+    expect(trigger.getAttribute("aria-label")).toBe(
+      "切换工作区，当前为默认工作区",
+    );
+    expect(document.querySelector('[aria-label="会话模式"]')).toBeNull();
+    expect(buttonWithText("Chat")).toBeUndefined();
+    expect(buttonWithText("Work")).toBeUndefined();
+    expect(
+      context.querySelector('[aria-label="工作区权限，当前为仅可查看"]'),
+    ).not.toBeNull();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.workspaces).not.toHaveBeenCalled();
+  } finally {
+    context.remove();
+  }
 });
 
 it("reuses registered folders and only saves a native pick when confirmed", async () => {
-  const current = session("current", "方法问题");
   const workDirectory = "/tmp/NeoRead 工作区";
   const chooseChatWorkDirectory = vi
     .fn()
@@ -191,38 +194,37 @@ it("reuses registered folders and only saves a native pick when confirmed", asyn
       isDefault: false,
     },
   ]);
-  await renderWorkspaceSession(current);
-  await act(async () => buttonWithText("Work").click());
-  expect(document.querySelector('[role="dialog"] input')).toBeNull();
-  await act(async () => buttonWithText("添加工作区").click());
-  expect(mocks.update).not.toHaveBeenCalled();
-  await act(async () => buttonWithText("Project").click());
-  expect(mocks.update).toHaveBeenNthCalledWith(1, "doc", "current", {
-    mode: "work",
-    workspaceId: "project",
-  });
-  await act(async () => buttonWithText("Work").click());
-  await act(async () => buttonWithText("添加工作区").click());
-  expect(mocks.update).toHaveBeenNthCalledWith(2, "doc", "current", {
-    mode: "work",
-    workDirectory,
-  });
+  const context = await renderWorkspaceSession(session("current", "方法问题"));
+  try {
+    await act(async () => workspaceTrigger(context).click());
+    expect(document.querySelector('[role="dialog"] input')).toBeNull();
+    await act(async () => buttonWithText("添加工作区").click());
+    expect(mocks.update).not.toHaveBeenCalled();
+    await act(async () => buttonWithText("Project").click());
+    expect(mocks.update).toHaveBeenNthCalledWith(1, "", "current", {
+      workspaceId: "project",
+    });
+    await act(async () => workspaceTrigger(context).click());
+    await act(async () => buttonWithText("添加工作区").click());
+    expect(mocks.update).toHaveBeenNthCalledWith(2, "", "current", {
+      workDirectory,
+    });
+  } finally {
+    context.remove();
+  }
 });
 
-it("searches Work directories from the composer workspace control", async () => {
-  const context = document.createElement("div");
-  document.body.append(context);
+it("searches workspaces from the composer workspace control", async () => {
   const current: DocumentChatSession = {
     ...session("workspace-search", "方法问题"),
-    mode: "work",
     workDirectory: "/tmp/Alpha",
   };
   mocks.workspaces.mockResolvedValue([
     { id: "alpha", directory: "/tmp/Alpha", name: "Alpha", isDefault: false },
     { id: "beta", directory: "/tmp/Beta", name: "Beta", isDefault: false },
   ]);
+  const context = await renderWorkspaceSession(current);
   try {
-    await renderWorkspaceSession(current, context);
     const trigger = context.querySelector<HTMLButtonElement>(
       '[aria-label="切换工作区，当前为Alpha"]',
     )!;
@@ -250,9 +252,9 @@ it("searches Work directories from the composer workspace control", async () => 
       );
     });
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
-      "doc",
+      "",
       "workspace-search",
-      { mode: "work", workspaceId: "beta" },
+      { workspaceId: "beta" },
     );
   } finally {
     context.remove();
@@ -260,49 +262,53 @@ it("searches Work directories from the composer workspace control", async () => 
 });
 
 it.each([
-  ["工作区内修改（同完全权限）", "workspace-native"],
-  ["完全权限", "full-access"],
-])(
-  "does not grant %s until the Work directory is trusted",
-  async (name, workPermission) => {
-    const context = document.createElement("div");
-    document.body.append(context);
+  ["默认权限", "default", "read-only", "仅可查看"],
+  ["完全权限", "full-access", "read-only", "仅可查看"],
+  ["默认权限", "default", "workspace-write", "受限文件编辑"],
+  ["完全权限", "full-access", "workspace-write", "受限文件编辑"],
+] as const)(
+  "requires directory consent before enabling %s (%s) from %s",
+  async (label, permission, previous, previousLabel) => {
     mocks.workspaces.mockResolvedValue([]);
+    const context = await renderWorkspaceSession({
+      ...session("permission", "方法问题"),
+      workDirectory: "/tmp/Alpha",
+      workPermission: previous,
+    });
     try {
-      await renderWorkspaceSession(
-        {
-          ...session("permission", "方法问题"),
-          mode: "work",
-          workDirectory: "/tmp/Alpha",
-        },
-        context,
-      );
       const trigger = context.querySelector<HTMLButtonElement>(
-        '[aria-label="Work 权限，当前为仅可查看"]',
+        `[aria-label="工作区权限，当前为${previousLabel}"]`,
       )!;
-      const select = async () => {
-        await act(async () => trigger.click());
-        const item = Array.from(
-          document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-        ).find((item) => item.textContent === name);
-        await act(async () => item!.click());
-      };
-      await select();
-      const notice = document.querySelector(
-        '[role="alertdialog"]',
-      )?.textContent;
-      expect(notice).toContain("/tmp/Alpha");
-      expect(notice).toContain("读写工作区外的文件");
+      await act(async () => trigger.click());
+      const options = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ];
+      expect(options.map((option) => option.getAttribute("aria-label"))).toEqual(["默认权限", "完全权限"]);
+      expect(document.querySelector('[role="menuitemcheckbox"]')).toBeNull();
+      const choice = options.find((option) => option.getAttribute("aria-label") === label)!;
+      await act(async () => choice.click());
+      const warning = document.querySelector('[role="alertdialog"]')!;
+      expect(warning.textContent).toContain("/tmp/Alpha");
+      expect(warning.textContent).toContain(permission === "default" ? "将解除原有文件限制" : "读写工作区外的文件、运行本机命令");
+      expect(!!warning.querySelector('[role="checkbox"]')).toBe(permission === "full-access");
       await act(async () => buttonWithText("取消").click());
       expect(mocks.update).not.toHaveBeenCalled();
-      await select();
-      await act(async () => buttonWithText("信任此工作区").click());
+      await act(async () => trigger.click());
+      await act(async () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+          .find((option) => option.getAttribute("aria-label") === label)!
+          .click(),
+      );
+      await act(async () => buttonWithText("信任并允许").click());
       expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
-        "doc",
+        "",
         "permission",
         {
-          workPermission,
-          trustedDirectory: "/tmp/Alpha",
+          workPermission: permission,
+          ...(permission === "full-access" && {
+            workExtensions: false,
+            trustedDirectory: "/tmp/Alpha",
+          }),
         },
       );
     } finally {
@@ -311,8 +317,34 @@ it.each([
   },
 );
 
+it.each([false, true])("changes project trust independently in full access (trusted: %s)", async (trusted) => {
+  mocks.workspaces.mockResolvedValue([]);
+  const context = await renderWorkspaceSession({
+    ...session("trust", "研究项目"),
+    workDirectory: "/tmp/research",
+    workPermission: "full-access",
+    workExtensions: trusted,
+  });
+  try {
+    await act(async () => button("工作区权限，当前为完全权限").click());
+    const item = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
+    expect(item.getAttribute("aria-checked")).toBe(String(trusted));
+    await act(async () => item.click());
+    if (!trusted) {
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("/tmp/research");
+      await act(async () => buttonWithText("信任并允许").click());
+    }
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+      "", "trust",
+      trusted ? { workExtensions: false } : { workExtensions: true, trustedDirectory: "/tmp/research" },
+    );
+  } finally {
+    context.remove();
+  }
+});
+
 it("uses the local host folder chooser in the browser", async () => {
-  const current = session("browser", "读取论文");
   const directory = "/tmp/Browser Project";
   mocks.workspaces.mockResolvedValue([
     {
@@ -323,19 +355,109 @@ it("uses the local host folder chooser in the browser", async () => {
     },
   ]);
   mocks.chooseDirectory.mockResolvedValue({ directory });
-  await renderWorkspaceSession(current);
-  await act(async () => buttonWithText("Work").click());
-  await act(async () => buttonWithText("添加工作区").click());
-  expect(mocks.chooseDirectory).toHaveBeenCalledOnce();
-  expect(mocks.update).toHaveBeenCalledExactlyOnceWith("doc", "browser", {
-    mode: "work",
-    workDirectory: directory,
-  });
+  const context = await renderWorkspaceSession(session("browser", "读取论文"));
+  try {
+    await act(async () => workspaceTrigger(context).click());
+    await act(async () => buttonWithText("添加工作区").click());
+    expect(mocks.chooseDirectory).toHaveBeenCalledOnce();
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith("", "browser", {
+      workDirectory: directory,
+    });
+  } finally {
+    context.remove();
+  }
 });
 
-it("deletes the current session after confirmation and switches to another one", async () => {
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent.trim() === label,
+  )!;
+
+it("selects an unrelated conversation from all sessions without creating a copy", async () => {
+  const local = session("local", "文档问题");
+  const global = { ...session("global", "跨文档对话"), documentId: "" };
+  const onChange = vi.fn();
+  const onShowAllChange = vi.fn();
+  const render = (all: boolean) => act(async () =>
+    root.render(
+      <SessionPicker
+        documentId="doc"
+        showAll={all}
+        onShowAllChange={onShowAllChange}
+        sessions={all ? [local, global] : [local]}
+        current={local}
+        provider="api"
+        onChange={onChange}
+        onRefresh={async () => {}}
+      />,
+    ),
+  );
+  await render(false);
+  await act(async () => button("选择会话").click());
+  expect(buttonWithText("当前文档").getAttribute("aria-pressed")).toBe("true");
+  expect(buttonWithText(global.title)).toBeUndefined();
+  await act(async () => buttonWithText("全部").click());
+  expect(onShowAllChange).toHaveBeenCalledWith(true);
+  await render(true);
+  await act(async () => buttonWithText(global.title).click());
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(global.id);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it("pins the chosen session, not the open conversation", async () => {
+  const first = session("first", "方法问题");
+  const second = session("second", "结论问题");
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(
+      <SessionPicker
+        documentId="doc"
+        showAll
+        onShowAllChange={() => {}}
+        sessions={[first, second]}
+        current={first}
+        provider="api"
+        onChange={() => {}}
+        onRefresh={refresh}
+      />,
+    ),
+  );
+  await act(async () => button("选择会话").click());
+  await act(async () => button("会话操作：结论问题").click());
+  await act(async () => menuItem("置顶").click());
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith("", second.id, { pinned: true });
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("opens a fork of the chosen conversation without rebinding it to the reader", async () => {
+  const current = { ...session("global", "历史会话"), documentId: "" };
+  const onChange = vi.fn();
+  mocks.fork.mockResolvedValue({ ...current, id: "branch" });
+  await act(async () =>
+    root.render(
+      <SessionPicker
+        documentId="doc"
+        showAll
+        onShowAllChange={() => {}}
+        sessions={[current]}
+        current={current}
+        provider="api"
+        onChange={onChange}
+        onRefresh={async () => {}}
+      />,
+    ),
+  );
+  await act(async () => button("更多会话操作").click());
+  await act(async () => menuItem("分叉会话").click());
+  expect(mocks.fork).toHaveBeenCalledExactlyOnceWith("global");
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("branch");
+  expect(mocks.update).not.toHaveBeenCalled();
+});
+
+it.each(["current", "other", "last"])("confirms deletion of the %s session and preserves the correct selection", async (target) => {
   const first = session("first", "方法问题"),
     second = session("second", "结论问题");
+  const chosen = target === "other" ? second : first;
   const onChange = vi.fn(),
     onRefresh = vi.fn().mockResolvedValue(undefined);
   mocks.remove.mockResolvedValue({ ok: true });
@@ -343,7 +465,9 @@ it("deletes the current session after confirmation and switches to another one",
     root.render(
       <SessionPicker
         documentId="doc"
-        sessions={[first, second]}
+        showAll={false}
+        onShowAllChange={() => {}}
+        sessions={target === "last" ? [first] : [first, second]}
         current={first}
         provider="api"
         onChange={onChange}
@@ -352,16 +476,18 @@ it("deletes the current session after confirmation and switches to another one",
     ),
   );
   await act(async () => button("选择会话").click());
-  const deletes = document.body.querySelectorAll('[aria-label="删除会话"]');
-  expect(deletes).toHaveLength(2);
-  await act(async () => (deletes[0] as HTMLButtonElement).click());
+  await act(async () => button(`会话操作：${chosen.title}`).click());
+  expect(menuItem("归档")).toBeUndefined();
+  await act(async () => menuItem("删除").click());
   expect(onChange).not.toHaveBeenCalled();
   expect(mocks.remove).not.toHaveBeenCalled();
-  expect(document.body.textContent).toContain("“方法问题”中的所有对话将被删除");
+  expect(document.body.textContent).toContain(`“${chosen.title}”中的所有对话将被删除，且无法恢复。`);
   await act(async () => buttonWithText("删除").click());
-  expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("doc", "first");
+  expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("", chosen.id);
+  expect(mocks.update).not.toHaveBeenCalled();
   expect(onRefresh).toHaveBeenCalledOnce();
-  expect(onChange).toHaveBeenCalledExactlyOnceWith("second");
+  if (target === "other") expect(onChange).not.toHaveBeenCalled();
+  else expect(onChange).toHaveBeenCalledExactlyOnceWith(target === "last" ? "" : second.id);
 });
 
 it("does not delete a running session", async () => {
@@ -381,6 +507,8 @@ it("does not delete a running session", async () => {
     root.render(
       <SessionPicker
         documentId="doc"
+        showAll={false}
+        onShowAllChange={() => {}}
         sessions={[running]}
         current={running}
         provider="api"
@@ -390,5 +518,6 @@ it("does not delete a running session", async () => {
     ),
   );
   await act(async () => button("选择会话").click());
-  expect(button("删除会话").disabled).toBe(true);
+  await act(async () => button("会话操作：进行中").click());
+  expect(menuItem("删除").getAttribute("aria-disabled")).toBe("true");
 });

@@ -23,6 +23,8 @@ export type SentenceLink = {
   }[];
 };
 export type PDFLocation = {
+  /** One stroke in displayed page fractions (alternating x,y), width in pt. */
+  ink?: { points: number[]; width: number };
   /** Independent source marks split from legacy translation-origin records. */
   sourceAnchors?: {
     blockId: string;
@@ -118,6 +120,8 @@ export type MetadataSource = "file" | "lookup" | "manual";
 export interface PaperMetadata {
   itemType?: PaperItemType;
   suggestedTitle?: string;
+  /** Suggestions hidden for this document only, independent of manual links. */
+  dismissedRelated?: string[];
   translatedTitle?: string;
   shortTitle?: string;
   creators?: Creator[];
@@ -148,7 +152,7 @@ export interface PaperMetadata {
 }
 export type PaperMetadataField = Exclude<
   keyof PaperMetadata,
-  "sources" | "lookup" | "lookedUpAt" | "suggestedTitle"
+  "sources" | "lookup" | "lookedUpAt" | "suggestedTitle" | "dismissedRelated"
 >;
 export type ReadingStatus = "unread" | "reading" | "done";
 export type PaperSort =
@@ -342,7 +346,7 @@ export interface TOCItem {
 export interface Annotation {
   id: string;
   documentId: string;
-  kind: "highlight" | "underline" | "note" | "question" | "bookmark";
+  kind: "highlight" | "underline" | "note" | "question" | "bookmark" | "ink";
   location: DocumentLocation;
   quote: string;
   /** The note text, or the question for a question. */
@@ -407,8 +411,9 @@ export interface ReaderSelection {
   text: string;
   location: DocumentLocation;
 }
-/** Annotation tool modes: anything but "select" annotates text as it is selected. */
-export type AnnotationTool = "select" | "highlight" | "underline" | "note";
+/** Ink draws on PDF pages. The other marking tools act on text selections. */
+export type AnnotationTool =
+  "select" | "highlight" | "underline" | "note" | "ink";
 export type AnnotationToolbarPosition = "top" | "bottom" | "left" | "right";
 export interface ReaderAnnotationTarget {
   ids: string[];
@@ -448,8 +453,12 @@ export interface ReaderTheme {
   autoTranslateMaxPages?: number;
   /** Concurrent formula and table image conversions, 1–5. */
   formulaConcurrency?: number;
-  /** Concurrent text translation batches, 1–5. */
+  /** Concurrent documents in the translation queue, 1–5. */
+  documentTranslationConcurrency?: number;
+  /** Concurrent text translation batches per document, 1–5. */
   textTranslationConcurrency?: number;
+  /** Opt in to local capture of source text and model replies on failed translation attempts. */
+  translationFailureDetails?: boolean;
   /** How figures and embedded images are displayed when a PDF uses dark mode. */
   pdfDarkImageMode?: "preserve" | "invert" | "adaptive";
   /** Contrast used for PDF text and paper while the dark reading appearance is active. */
@@ -462,6 +471,7 @@ export interface ReaderTheme {
   systemDarkContrast?: "high" | "soft";
   /** Custom #rrggbb accents, keyed by the resolved appearance. */
   brandColors?: Partial<Record<PaletteMode | "black", string>>;
+  hoverColors?: ReaderTheme["brandColors"];
   mode: PaletteMode;
   fontSize: number;
   /** "sans-serif", "serif" or an installed font family name. */
@@ -490,11 +500,16 @@ export interface ReaderTheme {
   showAgentTokenUsage?: boolean;
   /** "sans-serif", "serif" or an installed font family name. */
   translationFontFamily?: string;
+  /** Show the matching sentence on hover. */
   linkTranslationAnnotations?: boolean;
+  /** Project annotations onto the matching sentence in parallel mode. */
+  syncTranslationAnnotations?: boolean;
   /** The active reading mode uses a reflowed text column. */
   textReflow?: boolean;
   /** Show only reflowed source text in PDF original mode. */
   sourceReflow?: boolean;
+  /** Initial scroll synchronization in parallel PDF reading, on unless false. */
+  pdfSyncScrollByDefault?: boolean;
   /** The reading mode switch shows icons without labels; on unless false. */
   readingModeIconsOnly?: boolean;
   /** Translation panes show formula images instead of their conversion. */
@@ -594,8 +609,10 @@ export const defaultTheme: ReaderTheme = {
   translationFontFamily: "serif",
   translationFontWeight: "bold",
   linkTranslationAnnotations: true,
+  syncTranslationAnnotations: true,
   textReflow: false,
   sourceReflow: false,
+  pdfSyncScrollByDefault: true,
   readingModeIconsOnly: true,
   formulaOriginal: false,
   tableOriginal: true,
@@ -710,6 +727,11 @@ export interface ReaderAdapter {
   getSelection(): ReaderSelection | null;
   clearSelection(): void;
   highlight(annotations: Annotation[]): Promise<void>;
+  setInkTool?(tool?: {
+    color: string;
+    width: number;
+    save: (location: PDFLocation) => Promise<void>;
+  }): void;
   setTheme(theme: ReaderTheme): Promise<void>;
   /** Layout choices that must apply before the first page is shown. */
   preferTheme?(theme: ReaderTheme): void;
@@ -752,7 +774,7 @@ export interface ReaderAdapter {
   matchSentences?(
     location: PDFLocation,
     translations: TranslationBlock[],
-  ): Promise<PDFSentenceLink[]>;
+  ): PDFSentenceLink[];
   focusBlock?(blockId: string, layout: "source" | "parallel"): Promise<void>;
   /** Center the paragraph containing a saved location, like clicking it. */
   focusLocation?(location: DocumentLocation): Promise<void>;
@@ -821,7 +843,7 @@ export interface ImageAttachment {
   caption?: string;
 }
 export interface WorkToolTrace {
-  engine: "pi" | "go";
+  engine?: "pi" | "go";
   request?: string;
   output?: string;
   result?: string;
@@ -896,6 +918,7 @@ export interface Message {
   usage?: TokenCounts;
   /** Local skill name explicitly selected for this user question. */
   skill?: string;
+  /** Saved permission for this question. An omitted value means false. */
   webSearch?: boolean;
   tools?: ToolActivity[];
   workTimeline?: WorkTimelinePart[];
@@ -917,10 +940,12 @@ export interface Message {
   readingLocation?: DocumentLocation;
   attachments?: ImageAttachment[];
   context?: string;
+  /** Optional explicit scope, independent of the document being read. */
   libraries?: LibraryMode[];
   documentIds?: string[];
   references?: SourceReference[];
   id: string;
+  /** The document being read on this turn, or empty in the workbench. */
   documentId: string;
   role: "user" | "assistant";
   content: string;
@@ -973,6 +998,8 @@ export interface Processing {
   };
 }
 export interface PDFBlock {
+  /** Extracted text with layout sub- and superscript markers. */
+  mathText?: string;
   id: string;
   page: number;
   label: string;
@@ -993,6 +1020,16 @@ export interface EPUBReadingBlock {
   location: EPUBLocation;
 }
 export interface TranslationSentence {
+  paragraphStart?: boolean;
+  /** Ordered slices of the extracted PDF text. Offsets are UTF-16, end exclusive. */
+  parts?: {
+    blockId: string;
+    sourceHash: string;
+    page: number;
+    text: string;
+    start: number;
+    end: number;
+  }[];
   /** The model's sentence; it may repair PDF extraction errors. */
   source: string;
   target: string;
@@ -1004,6 +1041,7 @@ export function sentenceAnchor(sentence: TranslationSentence): string {
   return sentence.anchor || sentence.source;
 }
 export interface TranslationBlock {
+  group?: { generation: string; members: string[] };
   blockId: string;
   sourceHash: string;
   /** idle: a book paragraph nobody has requested yet. */
@@ -1054,14 +1092,19 @@ export interface APIProfile extends Omit<APIConnection, "model"> {
 export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export interface WebSearchConfig {
-  provider: "" | "native" | "deepseek" | "keenable";
+  /**
+   * Public services first. Auto never uses a saved key; DeepSeek and Keenable
+   * are last resorts only with a key. Off disables search and page fetches.
+   * Legacy "" migrates to auto on read and means off on write.
+   */
+  provider: "" | "native" | "auto" | "off" | "deepseek" | "keenable";
   url: string;
   key?: string;
   hasKey: boolean;
 }
 
 export interface AIConfig {
-  /** Persistent search permissions and a search connection independent of the model. */
+  /** Omission selects automatic public search without a custom fallback. */
   webSearch?: WebSearchConfig;
   primary: string;
   models: Record<string, string>;
@@ -1245,6 +1288,7 @@ export interface ChatRunInstruction {
 export interface ChatRun {
   id: string;
   sessionId: string;
+  /** The original question's document, including on continuation. */
   documentId: string;
   userMessageId: string;
   provider: string;
@@ -1254,6 +1298,7 @@ export interface ChatRun {
   startedAt: string;
   finishedAt?: string;
   instructions?: ChatRunInstruction[];
+  approvalPolicy?: "each";
   stoppedOutput?: {
     content?: string;
     reasoning?: string;
@@ -1261,21 +1306,23 @@ export interface ChatRun {
     workTimeline?: WorkTimelinePart[];
   };
 }
-export type ChatSessionMode = "chat" | "work";
-export type WorkPermission = "read-only" | "workspace-write" | "workspace-native" | "full-access";
+export type WorkPermission = "read-only" | "workspace-write" | "default" | "full-access";
 export interface DocumentChatSession {
-  mode?: ChatSessionMode;
   workDirectory?: string;
   workPermission?: WorkPermission;
+  workExtensions?: boolean;
   id: string;
+  /** Historical origin, not the document for the next question. */
   documentId: string;
+  /** Associations for filtering the session list, not a tool scope. */
+  relatedDocumentIds?: string[];
   title: string;
   provider: string;
   createdAt: string;
   updatedAt: string;
   pinned?: boolean;
-  archived?: boolean;
   automation?: boolean;
+  hasMessages?: boolean;
   latestRun?: ChatRun;
 }
 

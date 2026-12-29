@@ -167,7 +167,7 @@ func TestPaperVenueFinalFallbackWorkflow(t *testing.T) {
 			t.Setenv("NODE_OPTIONS", "--require="+preload)
 			oldTransport := http.DefaultTransport
 			webCalls := 0
-			http.DefaultTransport = webRoundTrip(func(r *http.Request) (*http.Response, error) {
+			http.DefaultTransport = fallbackOnlyTransport(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Host != "search.example" {
 					return oldTransport.RoundTrip(r)
 				}
@@ -282,6 +282,7 @@ func TestVenueShortManualValidationAndInvalidation(t *testing.T) {
 }
 
 func TestVenuePatchKeepsAbbreviationUnlessChanged(t *testing.T) {
+	s := testServer(t)
 	for _, source := range []string{"lookup", "manual"} {
 		for _, tc := range []struct {
 			name, patch, venue, short string
@@ -298,7 +299,6 @@ func TestVenuePatchKeepsAbbreviationUnlessChanged(t *testing.T) {
 			{"change both", `{"venue":"New Venue","venueShort":"NEW","date":"2024"}`, "New Venue", "NEW"},
 		} {
 			t.Run(source+"/"+tc.name, func(t *testing.T) {
-				s := testServer(t)
 				d := venueTestDocument(t, s, PaperMetadata{
 					Venue: "Old Venue", VenueShort: "OLD",
 					Sources: map[string]string{"venue": source, "venueShort": source},

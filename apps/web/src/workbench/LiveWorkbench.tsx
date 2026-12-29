@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   use,
   useEffect,
@@ -14,6 +12,7 @@ import {
 import {
   CalendarClock,
   FileText,
+  Filter,
   LoaderCircle,
   MoreHorizontal,
   PanelRight,
@@ -28,16 +27,11 @@ import { useStore } from "zustand";
 import type {
   DocumentChatSession,
   LibraryMode,
-  LibraryResourceRef,
   Message,
-  ToolActivity,
-  WorkbenchArtifact,
   WorkbenchAutomationInput,
   WorkbenchAutomationRun,
-  WorkbenchFolderPlan,
 } from "@neoread/core";
 import { Button } from "@neoread/ui/components/button";
-import { Badge } from "@neoread/ui/components/badge";
 import { Input } from "@neoread/ui/components/input";
 import {
   Dialog,
@@ -58,42 +52,37 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@neoread/ui/components/dropdown-menu";
 import { toast } from "sonner";
-import { LibraryIcon, libraryModes } from "../LibraryModeSwitcher";
 import { ModelSelector } from "../ModelSelector";
 import { isResearchACPAgent } from "../../../../packages/neoread-core/src/research-daily";
+import { supportsNativeSearch } from "../chat/web-search";
 import { WorkbenchLogo } from "../LibraryWorkbenchButton";
 import {
   libraryMode,
   refreshAIConfig,
-  refreshLibrary,
-  refreshTrash,
   useReaderStore,
 } from "../store";
-import { AssistantPanel } from "../chat/AssistantPanel";
-import { ChatFileList } from "../chat/ChatFiles";
-import { chatFileInput, prepareChatFiles } from "../chat/chat-files";
-import {
-  GroupedLibraryResourceLinks,
-  LibraryResourceScope,
-} from "../chat/LibraryResourceLinks";
+import { ChatView } from "../chat/ChatView";
+import { ChatDocumentPicker } from "../chat/ChatDocumentPicker";
+import { chatFileInput } from "../chat/chat-files";
+import { ChatContext } from "../chat/ChatContext";
 import type { ChatSnapshot } from "../chat/chat-session";
-import { getChatSession } from "../chat/session-registry";
-import { webSearchEnabled } from "../chat/web-search";
+import { getChatSession, notifyChatSessionsChanged, subscribeChatSessions } from "../chat/session-registry";
+import { clearSentText, sendChatInstruction, startChatTurn } from "../chat/send-turn";
+import { WorkspaceTrustDialog } from "../chat/WorkspacePermissionPicker";
 import { SidebarAppActions } from "../SidebarAppActions";
 import { LibrarySidebarResizer } from "../LibrarySidebarResizer";
 import {
   WorkbenchRecentArtifacts,
   WorkbenchWorkspaceMenu,
 } from "./WorkbenchHome";
-import {
-  WorkbenchComposer,
-  type WorkbenchDraft,
-  type WorkbenchSuggestion,
-} from "./WorkbenchComposer";
+import { ChatComposer, type WorkbenchSuggestion } from "../chat/ChatComposer";
+import type { ChatDraft } from "../chat/chat-draft";
 import type { WorkbenchComposerStore } from "./composer-store";
+import { closeQuickChat } from "./quick-chat";
 import {
   WorkbenchSidebar,
   type WorkbenchWorkspaceGroup,
@@ -102,18 +91,11 @@ import {
   WorkbenchSessionMenuItems,
   type WorkbenchSessionActions,
 } from "./WorkbenchSessionMenu";
-import {
-  ArtifactLink,
-  DeliveryError,
-  WorkbenchArtifacts,
-} from "./WorkbenchArtifacts";
+import { WorkbenchArtifacts } from "./WorkbenchArtifacts";
 import { WorkbenchAutomations } from "./WorkbenchAutomations";
-import { WorkbenchFolderReview } from "./WorkbenchFolderReview";
 import { WorkbenchAutomationEditor } from "./WorkbenchAutomationEditor";
 import { automationDefaults } from "./workbench-automation-config";
 import {
-  automationRunStatus,
-  deliveryTime,
   useWorkbenchArtifacts,
   useWorkbenchAutomationCatalog,
   useWorkbenchSessionRuns,
@@ -126,24 +108,12 @@ import { useReducedMotion } from "../motion";
 import { ActivityContext, useViewedTask } from "./workbench-activity";
 import "./workbench.css";
 
-const MessageMarkdown = lazy(() =>
-  import("../chat/MessageMarkdown").then(({ MessageMarkdown }) => ({
-    default: MessageMarkdown,
-  })),
-);
-
 type View =
-  | { kind: "new"; workspaceKey: string; draftActive: boolean }
+  | { kind: "new"; workspaceKey: string; draftActive: boolean; draftId?: string }
   | { kind: "schedules"; id?: string; runId?: string; creating?: true }
   | { kind: "artifacts"; id?: string }
   | { kind: "thread"; id: string; target?: WorkbenchThreadTarget };
 type Workspace = Awaited<ReturnType<typeof api.chatWorkspaces>>[number];
-type ReportApproval =
-  { pending: true } | { snapshot: WorkbenchArtifact } | { error: string };
-type FolderApproval =
-  | { pending: true }
-  | { plan: WorkbenchFolderPlan; error?: string }
-  | { error: string };
 type SessionPatch = Parameters<typeof api.updateChatSession>[2];
 type WorkspaceConfirmation = "deleteSessions" | "remove";
 type Confirmation = {
@@ -154,11 +124,11 @@ type Confirmation = {
 };
 const defaultWorkspaceKey = "";
 const unregisteredAutomationWorkspace = "__unregistered_workspace__";
-const newTask: View = {
+const newTask = {
   kind: "new",
   workspaceKey: defaultWorkspaceKey,
   draftActive: false,
-};
+} satisfies View;
 
 function workspaceKey(directory?: string, defaultDirectory?: string) {
   return directory && directory !== defaultDirectory
@@ -166,7 +136,7 @@ function workspaceKey(directory?: string, defaultDirectory?: string) {
     : defaultWorkspaceKey;
 }
 
-const defaultDraft: WorkbenchDraft = { prompt: "", documentIds: [] };
+const defaultDraft: ChatDraft = { prompt: "" };
 const emptyChat: ChatSnapshot = {
   messages: [],
   messageKeys: {},
@@ -221,9 +191,8 @@ export function LiveWorkbench({
   ) => void;
 }) {
   const documents = useReaderStore((s) => s.documents);
-  // Tasks read the library the user was last in, as the sidebar's back button shows.
   const library = useReaderStore((s) => libraryMode(s.libraryPreferences));
-  const libraries = useMemo(() => [library], [library]);
+  const [documentFilter, setDocumentFilter] = useState<string>();
   const aiConfig = useReaderStore((s) => s.aiConfig);
   const aiModelSaving = useReaderStore((s) => s.aiModelSaving);
   const documentOnly = isResearchACPAgent(aiConfig?.primary);
@@ -269,28 +238,13 @@ export function LiveWorkbench({
   const catalogSerial = useRef(0);
   const workspaceSerial = useRef(0);
   const threadHost = useRef<HTMLDivElement>(null);
-  const approvalLocks = useRef(new Set<string>());
-  const [reportApprovals, setReportApprovals] = useState<
-    Partial<Record<string, ReportApproval>>
-  >({});
-  const folderApprovalLocks = useRef(new Set<string>());
-  const [folderApprovals, setFolderApprovals] = useState<Partial<Record<string, FolderApproval>>>({});
   const artifacts = useWorkbenchArtifacts(active);
   const automations = useWorkbenchAutomationCatalog(active && view.kind === "schedules");
   const sessionRuns = useWorkbenchSessionRuns(active && view.kind === "thread" ? view.id : undefined);
   const defaultWorkspace = workspaces.find((workspace) => workspace.isDefault);
-  const current =
-    view.kind === "thread"
-      ? sessions.find((s) => s.id === view.id)
-      : view.kind === "new"
-        ? sessions.find(
-            (s) =>
-              s.title === "新会话" &&
-              !s.latestRun &&
-              workspaceKey(s.workDirectory, defaultWorkspace?.directory) ===
-                view.workspaceKey,
-          )
-        : undefined;
+  const pendingSessions = useStore(composerStore, (state) => state.pendingSessions);
+  // A new task must never adopt another view's empty session or its permissions.
+  const current = view.kind === "thread" ? sessions.find((s) => s.id === view.id) : undefined;
   const reportSession = useEffectEvent((id?: string, title?: string) =>
     onSessionChange?.(id ? { id, title: title ?? "" } : undefined),
   );
@@ -299,7 +253,7 @@ export function LiveWorkbench({
   useEffect(() => reportSession(shownId, shownTitle), [shownId, shownTitle]);
   const session =
     view.kind === "thread" && current
-      ? getChatSession("", current.id)
+      ? getChatSession(current.id)
       : undefined;
   const chat = useSyncExternalStore(
     session?.subscribe ?? noSubscription,
@@ -310,14 +264,26 @@ export function LiveWorkbench({
   }, []);
   const refresh = useCallback(async () => {
     const serial = ++catalogSerial.current;
+    const reserved = composerStore.getState().pendingSessions;
     const items = await api.chatSessions("", AbortSignal.timeout(15_000));
     if (serial === catalogSerial.current) {
       setSessions(items);
       setLoading(false);
       setLoadError("");
+      // The complete catalog includes unfinished sessions. A workspace deletion
+      // returns only a count; never infer the affected drafts from their keys.
+      if (reserved === composerStore.getState().pendingSessions) {
+        let remaining = reserved;
+        for (const key in reserved) {
+          if (items.some((item) => item.id === reserved[key])) continue;
+          const { [key]: _deleted, ...kept } = remaining;
+          remaining = kept;
+        }
+        if (remaining !== reserved) composerStore.setState({ pendingSessions: remaining });
+      }
     }
     return items;
-  }, []);
+  }, [composerStore]);
   const refreshWorkspaces = useCallback(async (signal: AbortSignal) => {
     const serial = ++workspaceSerial.current;
     const entries = await api.chatWorkspaces(signal);
@@ -352,7 +318,13 @@ export function LiveWorkbench({
       }
     };
     void poll();
+    const unsubscribe = subscribeChatSessions(() => {
+      void refresh().catch((error: unknown) => {
+        if (alive) setLoadError(errorMessage(error));
+      });
+    });
     return () => {
+      unsubscribe();
       alive = false;
       clearTimeout(timer);
       invalidateCatalog();
@@ -399,12 +371,19 @@ export function LiveWorkbench({
     active && !requestedTask && chat.loaded && !loadError ? session?.sessionId : undefined,
     chat.messages,
   );
+  const drafts = useStore(composerStore, (state) => state.drafts);
+  const activeTurnId = chat.busy || chat.messages.length ? current?.id : undefined;
   const recent = useMemo(
     () =>
       sessions
-        .filter((s) => s.latestRun || s.title !== "新会话")
+        .filter((s) => {
+          if (documentFilter && !s.relatedDocumentIds?.includes(documentFilter) && s.documentId !== documentFilter) return false;
+          if (s.hasMessages !== false || s.latestRun?.status === "running" || s.id === activeTurnId) return true;
+          const draft = drafts[s.id];
+          return draft?.prompt || draft?.files?.length || draft?.skill;
+        })
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [sessions],
+    [sessions, documentFilter, activeTurnId, drafts],
   );
   const running = recent.filter((s) => s.latestRun?.status === "running");
   const groups = groupWorkbenchSessions(workspaces, defaultWorkspace, recent);
@@ -412,11 +391,28 @@ export function LiveWorkbench({
     view.kind === "new"
       ? view.workspaceKey
       : workspaceKey(current?.workDirectory, defaultWorkspace?.directory);
+  const draftId = view.kind === "new" ? view.draftId : undefined;
   const draftKey =
-    view.kind === "thread" ? view.id : `new:${selectedWorkspace}`;
-  const draft =
-    useStore(composerStore, (state) => state.drafts[draftKey]) ??
-    (view.kind === "thread" ? sessionDraft(chat) : defaultDraft);
+    view.kind === "thread" ? view.id : draftId ?? `new:${selectedWorkspace}`;
+  const requestedDraft = useStore(composerStore, (state) => state.requestedDraft);
+  const homeRef = useRef<HTMLDivElement>(null);
+  const followDraft = useEffectEvent((id: string) => {
+    composerStore.setState({ requestedDraft: undefined });
+    setView({ ...newTask, draftActive: true, draftId: id });
+  });
+  useEffect(() => {
+    if (active && !compact && requestedDraft) followDraft(requestedDraft);
+  }, [active, compact, requestedDraft]);
+  useEffect(() => {
+    if (!active || !draftId || loadError) return;
+    const frame = requestAnimationFrame(() => {
+      const input = homeRef.current?.querySelector("textarea");
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, draftId, loadError]);
+  const draft = drafts[draftKey] ?? defaultDraft;
   const preparing = useStore(composerStore, (state) => state.preparing);
   const busy =
     preparing || chat.busy || current?.latestRun?.status === "running";
@@ -437,7 +433,7 @@ export function LiveWorkbench({
     !loading &&
     !aiModelSaving &&
     (!!draft.prompt.trim() || !!draft.files?.length);
-  const changeDraft = (value: WorkbenchDraft) =>
+  const changeDraft = (value: ChatDraft) =>
     composerStore.setState(({ drafts }) => ({
       drafts: { ...drafts, [draftKey]: value },
     }));
@@ -457,7 +453,7 @@ export function LiveWorkbench({
       return;
     }
     const previous = previousQuestion(chat.messages);
-    const currentProvider = draft.prompt.trim()
+    const currentProvider = draft.prompt.trim() || isResearchACPAgent(current?.provider)
       ? provider
       : current?.provider || provider;
     const prompt = draft.prompt.trim() || previous?.content || "";
@@ -473,8 +469,6 @@ export function LiveWorkbench({
       workspaceId:
         groups.find((group) => group.key === selectedWorkspace)?.id ??
         (selectedWorkspace ? unregisteredAutomationWorkspace : undefined),
-      libraries,
-      documentIds: draft.documentIds,
     });
   };
   const threadArtifacts = useMemo(
@@ -484,114 +478,10 @@ export function LiveWorkbench({
         : undefined,
     [artifacts.data, view],
   );
-  const latestDraftId = useMemo(() => {
-    for (let index = chat.messages.length - 1; index >= 0; index--) {
-      const message = chat.messages[index];
-      if (message?.role === "assistant" && message.workbenchReportDraft)
-        return message.id;
-    }
-  }, [chat.messages]);
-  const approveReport = async (messageId: string) => {
-    if (
-      !current ||
-      !session ||
-      busy ||
-      composerStore.getState().preparing ||
-      session.getSnapshot().busy ||
-      messageId !== latestDraftId ||
-      approvalLocks.current.has(messageId)
-    )
-      return;
-    approvalLocks.current.add(messageId);
-    const update = (approval: ReportApproval) =>
-      setReportApprovals((previous) => ({
-        ...previous,
-        [messageId]: approval,
-      }));
-    update({ pending: true });
-    try {
-      update({
-        snapshot: await api.saveWorkbenchArtifact(current.id, messageId),
-      });
-      artifacts.refresh();
-    } catch (error) {
-      approvalLocks.current.delete(messageId);
-      update({ error: errorMessage(error) });
-    }
-  };
-  const applyFolderPlan = async (messageId: string) => {
-    if (
-      !current || !session || busy ||
-      composerStore.getState().preparing || folderApprovalLocks.current.has(messageId)
-    ) return;
-    const snapshot = session.getSnapshot();
-    const plan = snapshot.messages.find(
-      (message) => message.id === messageId && message.role === "assistant",
-    )?.workbenchFolderPlan;
-    if (snapshot.busy || !plan || plan.appliedAt) return;
 
-    folderApprovalLocks.current.add(messageId);
-    const update = (approval: FolderApproval) =>
-      setFolderApprovals((previous) => ({
-        ...previous,
-        [messageId]: approval,
-      }));
-    update({ pending: true });
-    let applied: WorkbenchFolderPlan;
-    try {
-      applied = await api.applyWorkbenchFolderPlan(current.id, messageId);
-    } catch (error) {
-      folderApprovalLocks.current.delete(messageId);
-      update({ error: errorMessage(error) });
-      return;
-    }
-    update({ plan: applied });
-    try {
-      await Promise.all([
-        refreshLibrary(),
-        applied.trashPapers?.length ? refreshTrash() : undefined,
-        api.libraryPreferences().then((preferences) => {
-          const library = applied.library;
-          const saved = preferences[library];
-          const folders = applied.deleteFolders?.length
-            ? {
-                pinned: saved?.pinned,
-                hidden: saved?.hidden,
-                collapsed: saved?.collapsed,
-                colorCategories: saved?.colorCategories,
-              }
-            : undefined;
-          useReaderStore.setState((state) => ({
-            libraryPreferences: {
-              ...state.libraryPreferences,
-              [library]: {
-                ...state.libraryPreferences[library],
-                categories: saved?.categories,
-                ...folders,
-              },
-            },
-          }));
-        }),
-      ]);
-    } catch {
-      update({ plan: applied, error: t("变更已应用，但未能刷新书库显示。") });
-    }
-  };
-  const messageRuns = useMemo(() => {
-    const userRuns = new Map<string, WorkbenchAutomationRun>();
-    for (const run of sessionRuns.data ?? []) {
-      if (run.userMessageId) userRuns.set(run.userMessageId, run);
-    }
-    const results = new Map<string, WorkbenchAutomationRun>();
-    let run: WorkbenchAutomationRun | undefined;
-    for (const message of chat.messages) {
-      if (message.role === "user") run = userRuns.get(message.id);
-      if (run) results.set(message.id, run);
-    }
-    return results;
-  }, [chat.messages, sessionRuns.data]);
   const remember = (value: DocumentChatSession) => {
     invalidateCatalog();
+    notifyChatSessionsChanged();
     setSessions((previous) => {
       const index = previous.findIndex((item) => item.id === value.id);
       return index === -1
@@ -624,8 +514,20 @@ export function LiveWorkbench({
       composerStore.setState({ preparing: false });
     }
   };
-  const prepareSession = async () => {
-    if (current) return current;
+  // An existing session keeps its stored choice. A new draft is not a grant:
+  // only an explicit send can request trust for its actual workspace.
+  const draftPermission = view.kind === "new" && !current
+    ? draft.workPermission ?? "default"
+    : undefined;
+  const [trust, setTrust] = useState<{
+    view: View;
+    pendingId?: string;
+    draft: ChatDraft;
+    provider: string;
+    library: LibraryMode;
+    directory: string;
+  }>();
+  const createSession = async () => {
     const chosen = workspaces.find(
       (workspace) => workspace.directory === selectedWorkspace,
     );
@@ -634,46 +536,85 @@ export function LiveWorkbench({
     const created = chosen
       ? await api.createChatSession("", provider, undefined, chosen.id)
       : await api.createChatSession("", provider);
+    // Reserve the ID before validation or PATCH can fail. Polling, quick chat
+    // and other drafts must not adopt an unfinished session by its title.
+    composerStore.setState(({ pendingSessions }) => ({
+      pendingSessions: { ...pendingSessions, [draftKey]: created.id },
+    }));
+    notifyChatSessionsChanged();
     if (!chosen && !defaultWorkspace && created.workDirectory) {
       void refreshWorkspaces(AbortSignal.timeout(15_000)).catch(
         (error: unknown) => toast.error(errorMessage(error)),
       );
     }
-    remember(created);
     return created;
   };
-  const fileInput = chatFileInput(draft.files ?? [], files => changeDraft({ ...draft, files }), busy);
-  const send = () => {
-    if (!canSend) return;
-    if (
-      draft.documentIds.some(
-        (id) =>
-          !documents.some(
-            (document) =>
-              document.id === id && libraries.includes(document.library),
-          ),
-      )
-    ) {
-      toast.error(t("所选文档已移动或不可用，请检查本轮范围。"));
-      return;
+  const prepareSession = async (
+    pending: DocumentChatSession | undefined,
+    trustedDirectory?: string,
+    workExtensions = false,
+  ) => {
+    if (current) return current;
+    if (!draftPermission) throw new Error(t("来源会话已不存在。"));
+    const record = pending ?? await createSession();
+    const directory = record.workDirectory || (pending &&
+      (selectedWorkspace || (await api.defaultChatWorkDirectory()).directory));
+    if (!directory) throw new Error(t("工作区已不可用，请选择其他工作区。"));
+    if (draftPermission === "full-access" && directory !== trustedDirectory)
+      throw new Error(t("工作区或权限已变化，请重新确认。"));
+    if (draftPermission === "default" && record.workPermission !== "default" &&
+        record.workPermission !== "full-access")
+      throw new Error(t("工作区或权限已变化，请重新确认。"));
+    if (record.workDirectory && draftPermission === "default" && record.workPermission === "default") {
+      remember(record);
+      return record;
     }
+    const updated = await api.updateChatSession("", record.id, {
+      ...(!record.workDirectory && { workDirectory: directory }),
+      workPermission: draftPermission,
+      ...(trustedDirectory && { trustedDirectory, workExtensions }),
+    });
+    if (updated.id !== record.id || updated.workPermission !== draftPermission ||
+        updated.workDirectory !== directory || !!updated.workExtensions !== workExtensions)
+      throw new Error(t("工作区或权限已变化，请重新确认。"));
+    remember(updated);
+    return updated;
+  };
+  const fileInput = chatFileInput(draft.files ?? [], files => changeDraft({ ...draft, files }), busy);
+  const send = (trustedDirectory?: string, workExtensions = false) => {
+    if (!canSend) return;
     void withPreparation(async () => {
-      const uploads = await prepareChatFiles(draft.files ?? []);
-      const record = await prepareSession();
-      const controller = getChatSession("", record.id);
-      controller.activate();
-      if (!controller.getSnapshot().loaded) await controller.load();
-      if (!controller.getSnapshot().loaded)
-        throw new Error(t("无法读取任务会话，请重试。"));
-      if (controller.getSnapshot().busy) return;
+      const pendingId = pendingSessions[draftKey];
+      const pending = pendingId
+        ? (await refresh()).find((item) => item.id === pendingId)
+        : undefined;
+      // If this read discovered the deletion, only a fresh send may proceed:
+      // a confirmation for a previous session cannot authorize its replacement.
+      if ((pendingId && !pending && (trustedDirectory || composerStore.getState().pendingSessions[draftKey])) ||
+          (pending && (pending.latestRun || pending.automation || pending.title !== "新会话")))
+        throw new Error(t("工作区或权限已变化，请重新确认。"));
+      if (!trustedDirectory && draftPermission === "full-access") {
+        const directory = pending?.workDirectory || selectedWorkspace || defaultWorkspace?.directory ||
+          (await api.defaultChatWorkDirectory()).directory;
+        if (!directory) throw new Error(t("工作区已不可用，请选择其他工作区。"));
+        setTrust({ view, draft, provider, library, directory, pendingId: pending?.id });
+        return;
+      }
+      const turn = await startChatTurn({
+        draft,
+        provider,
+        webSearch: aiConfig?.webSearch,
+        prepareSession: () => prepareSession(pending, trustedDirectory, workExtensions),
+      });
+      if (!turn) return;
+      void turn.done.catch((error: unknown) => toast.error(errorMessage(error)));
       const taskView = view;
       setView((present) =>
-        present === taskView ? { kind: "thread", id: record.id } : present,
+        present === taskView ? { kind: "thread", id: turn.id } : present,
       );
       composerStore.setState((state) => {
-        const clearSent = (value: WorkbenchDraft) => ({
-          ...value,
-          prompt: value.prompt === draft.prompt ? "" : value.prompt,
+        const clearSent = (value: ChatDraft) => ({
+          ...clearSentText(value, draft),
           files: value.files?.filter(item => !draft.files?.includes(item)),
         });
         if (view.kind !== "new") {
@@ -683,53 +624,29 @@ export function LiveWorkbench({
         }
         const { [draftKey]: sent, ...drafts } = state.drafts;
         if (sent && sent !== draft) drafts[draftKey] = clearSent(sent);
-        drafts[record.id] ??= clearSent(draft);
-        return { drafts };
+        drafts[turn.id] ??= clearSent(draft);
+        const { [draftKey]: _prepared, ...pendingSessions } = state.pendingSessions;
+        return { drafts, pendingSessions };
       });
-      void controller
-        .send({
-          provider,
-          prompt: draft.prompt.trim() || t("请分析这些附件。"),
-          context: "",
-          references: [],
-          attachments: uploads,
-          libraries,
-          documentIds: draft.documentIds.length ? draft.documentIds : undefined,
-          webSearch: webSearchEnabled(provider, aiConfig?.webSearch),
-        })
-        .catch((error: unknown) => toast.error(errorMessage(error)));
     });
   };
   const sendInstruction = async () => {
-    if (!session || composerStore.getState().instructionRequests.has(draftKey))
-      return;
-    const text = draft.prompt.trim();
-    if (!text) return;
-    composerStore.setState(({ instructionRequests }) => ({
-      instructionRequests: new Set(instructionRequests).add(draftKey),
-    }));
-    try {
-      await session.sendInstruction(text);
-      composerStore.setState((state) => {
-        const latest = state.drafts[draftKey];
-        return latest?.prompt === draft.prompt
-          ? {
-              drafts: {
-                ...state.drafts,
-                [draftKey]: { ...latest, prompt: "" },
-              },
-            }
-          : state;
-      });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
+    if (!session || composerStore.getState().instructionRequests.has(draftKey)) return;
+    const sent = await sendChatInstruction(session, draft.prompt, (pending) => {
       composerStore.setState(({ instructionRequests }) => {
         const next = new Set(instructionRequests);
-        next.delete(draftKey);
+        if (pending) next.add(draftKey);
+        else next.delete(draftKey);
         return { instructionRequests: next };
       });
-    }
+    });
+    if (!sent) return;
+    composerStore.setState((state) => {
+      const latest = state.drafts[draftKey];
+      return latest?.prompt === draft.prompt
+        ? { drafts: { ...state.drafts, [draftKey]: { ...latest, prompt: "" } } }
+        : state;
+    });
   };
   const saveRename = async () => {
     if (!rename?.title.trim() || saving) return;
@@ -753,6 +670,7 @@ export function LiveWorkbench({
     try {
       if (kind === "delete") {
         await api.deleteChatSession("", id);
+        notifyChatSessionsChanged();
         invalidateCatalog();
         setSessions((items) => items.filter((item) => item.id !== id));
         setView((value) =>
@@ -768,7 +686,9 @@ export function LiveWorkbench({
             ? { kind: "new", workspaceKey: confirmation.key, draftActive: false }
             : value,
         );
-        void refresh().catch((error: unknown) => toast.error(errorMessage(error)));
+        void refresh()
+          .catch((error: unknown) => toast.error(errorMessage(error)))
+          .finally(notifyChatSessionsChanged);
         toast.success(
           deleted
             ? t("已删除 {{count}} 个会话", { count: deleted })
@@ -860,17 +780,29 @@ export function LiveWorkbench({
         {t("当前 ACP 模型只支持单篇阅读。请在下方切换到支持文库工具的问答模型。")}
       </p>
     )}
-    <WorkbenchComposer
+    {provider && aiConfig?.webSearch?.provider === "native" && !supportsNativeSearch(provider) && (
+      <p className="chat-status" role="status">{t("当前 Agent 不支持原生搜索，本轮仅使用已有资料。")}</p>
+    )}
+    <ChatComposer
       modelOutside={home}
       suggestions={home ? suggestions(library) : undefined}
-      libraries={libraries}
+      onNew={() => startNew(selectedWorkspace)}
+      onExit={() => {
+        if (compact) closeQuickChat();
+        else if (onLibrary) onLibrary();
+        else useReaderStore.getState().open(null);
+      }}
+      onRefresh={async () => {
+        await Promise.all([refresh(), refreshWorkspaces(AbortSignal.timeout(15_000))]);
+      }}
       documents={documents}
       draft={draft}
       onChange={changeDraft}
       placeholder={placeholder}
       canSend={canSend}
       busy={busy}
-      onSend={send}
+      draftPermission={draftPermission}
+      onSend={() => send()}
       onSendInstruction={
         !scheduledRun &&
         !instructionPending &&
@@ -884,15 +816,7 @@ export function LiveWorkbench({
           ? () => session.cancel()
           : undefined
       }
-      workSession={current}
-      onPermissionChange={
-        current && !current.automation
-          ? (workPermission, trustedDirectory) =>
-              void withPreparation(() =>
-                saveSession(current, { workPermission, trustedDirectory }),
-              )
-          : undefined
-      }
+      session={current}
       onSettings={onSettings}
     />
     </motion.div>
@@ -938,7 +862,9 @@ export function LiveWorkbench({
   };
   const followTask = useEffectEvent((target: WorkbenchThreadTarget) => {
     activity?.setTarget(undefined);
-    void openThreadTarget(target);
+    if (target.artifactId) openArtifact(target.artifactId);
+    else if (target.automationRun) openAutomationRun(target.automationRun);
+    else void openThreadTarget(target);
   });
   useEffect(() => {
     if (active && !compact && requestedTask) followTask(requestedTask);
@@ -957,6 +883,21 @@ export function LiveWorkbench({
     <div
       className={`workbench live-workbench global-workbench${compact ? " workbench-compact" : ""}`}
     >
+      {active && trust && trust.view === view && trust.draft === draft && trust.library === library &&
+        trust.pendingId === pendingSessions[draftKey] &&
+        trust.provider === provider && draftPermission === "full-access" && (
+          <WorkspaceTrustDialog
+            sending
+            permission="full-access"
+            directory={trust.directory}
+            disabled={!canSend}
+            onCancel={() => setTrust(undefined)}
+            onConfirm={(workExtensions) => {
+              setTrust(undefined);
+              send(trust.directory, workExtensions);
+            }}
+          />
+        )}
       {!compact && <WorkbenchSidebar
         active={active}
         groups={groups}
@@ -973,7 +914,9 @@ export function LiveWorkbench({
         onNew={startNew}
         onOpen={openThread}
         onRenameWorkspace={(group) => openWorkspaceAction("rename", group)}
-        onDeleteWorkspaceSessions={(group) => openWorkspaceAction("deleteSessions", group)}
+        onDeleteWorkspaceSessions={documentFilter
+          ? undefined
+          : (group) => openWorkspaceAction("deleteSessions", group)}
         onRemoveWorkspace={(group) => openWorkspaceAction("remove", group)}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed(!sidebarCollapsed)}
@@ -988,6 +931,16 @@ export function LiveWorkbench({
           />
         }
       >
+        <ChatDocumentPicker documents={documents} title={t("按文档筛选会话")} value={documentFilter}
+          onPick={(id) => setDocumentFilter(id === documentFilter ? undefined : id)}
+          trigger={<Button variant="ghost" className="nav-item paper-nav-item" aria-label={t("按文档筛选会话")} aria-pressed={!!documentFilter}>
+            <Filter aria-hidden="true" />
+            <span className="nav-label truncate">{documentFilter
+              ? documents.find((doc) => doc.id === documentFilter)?.title ?? t("已移除文档")
+              : t("全部文档")}</span>
+          </Button>}>
+          {documentFilter && <Button size="sm" variant="secondary" onClick={() => setDocumentFilter(undefined)}>{t("全部文档")}</Button>}
+        </ChatDocumentPicker>
         {navigation().map(({ kind, label, icon: Icon }) => (
           <Button
             key={kind}
@@ -1029,7 +982,7 @@ export function LiveWorkbench({
           </section>
         ) : view.kind === "new" ? (
           <section className="workbench-island" aria-label={t("新任务")} {...fileInput.drop}>
-            <div className="workbench-new">
+            <div className="workbench-new" ref={homeRef}>
               <header className="workbench-greeting">
                 <WorkbenchLogo className="workbench-greeting-logo" />
                 <h1>{t("今天我们来做点什么？")}</h1>
@@ -1043,6 +996,15 @@ export function LiveWorkbench({
                   onChange={startNew}
                   onAdd={() => void addWorkspace()}
                 />
+                {!compact && selectedWorkspace === defaultWorkspaceKey && (
+                  <OtherDrafts
+                    store={composerStore}
+                    current={draftKey}
+                    onSelect={(id) =>
+                      setView({ ...newTask, draftActive: true, draftId: id })
+                    }
+                  />
+                )}
                 <div className="ml-auto min-w-0">
                   <ModelSelector disabled={busy} onSettings={onSettings} />
                 </div>
@@ -1137,19 +1099,13 @@ export function LiveWorkbench({
             selectedId={view.id}
             onSelect={(id) => setView({ kind: "artifacts", id })}
             defaultWorkspace={defaultWorkspace && { id: defaultWorkspace.id, name: defaultWorkspace.name }}
-            onDeleted={({ id, messageId }) => {
+            onDeleted={({ id }) => {
               artifacts.update((items) => items.filter((item) => item.id !== id));
               setView((current) =>
                 current.kind === "artifacts" && current.id === id
                   ? { kind: "artifacts" }
                   : current,
               );
-              if (!messageId) return;
-              const approval = reportApprovals[messageId];
-              if (approval && "snapshot" in approval && approval.snapshot.id === id) {
-                approvalLocks.current.delete(messageId);
-                setReportApprovals((previous) => ({ ...previous, [messageId]: undefined }));
-              }
             }}
             onOpenThread={(target) => void openThreadTarget(target)}
           />
@@ -1167,16 +1123,6 @@ export function LiveWorkbench({
                   {current.title}
                 </h2>
                 <div className="flex shrink-0 items-center gap-1">
-                  {libraries.map((library) => (
-                    <Badge
-                      key={library}
-                      variant="secondary"
-                      className="hidden gap-1 sm:inline-flex"
-                    >
-                      <LibraryIcon library={library} />
-                      {libraryModes[library].short}
-                    </Badge>
-                  ))}
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -1230,27 +1176,15 @@ export function LiveWorkbench({
                 </div>
               </header>}
               <div className="ai-panel" ref={threadHost} {...fileInput.drop}>
-                <AssistantPanel
+                <ChatView
                   key={session.sessionId}
                   session={session}
-                  empty={null}
-                  libraryResourcesFromTurnOnly
-                  extras={(message) => (
-                    <WorkbenchTurnExtras
-                      message={message}
-                      latestDraft={message.id === latestDraftId}
-                      approval={reportApprovals[message.id]}
-                      folderApproval={folderApprovals[message.id]}
-                      busy={busy}
-                      run={messageRuns.get(message.id)}
-                      artifacts={threadArtifacts}
-                      onApprove={() => void approveReport(message.id)}
-                      onApplyFolderPlan={() => void applyFolderPlan(message.id)}
-                      onOpenArtifact={openArtifact}
-                      onOpenRun={openAutomationRun}
-                    />
-                  )}
-                  references={(message) => <ChatFileList items={message.attachments} />}
+                  chat={chat}
+                  busy={busy}
+                  artifacts={artifacts}
+                  sessionRuns={sessionRuns}
+                  onOpenArtifact={openArtifact}
+                  onOpenRun={openAutomationRun}
                   regenerateDisabled={!provider || busy || aiModelSaving || scheduledRun}
                   onRegenerate={() =>
                     void session
@@ -1266,7 +1200,8 @@ export function LiveWorkbench({
               </div>
             </section>
             {showContext && (
-              <WorkbenchContext
+              <ChatContext
+                sessionId={current.id}
                 key={current.id}
                 chat={chat}
                 artifacts={threadArtifacts}
@@ -1351,7 +1286,7 @@ export function LiveWorkbench({
               {confirmation?.kind === "delete"
                 ? t("“{{title}}”中的所有对话将被删除，且无法恢复。", { title: confirmation.name })
                 : confirmation?.kind === "deleteSessions"
-                  ? t("「{{name}}」中的所有工作台会话将被删除，且无法恢复。目录和文件不受影响。", { name: confirmation.name })
+                  ? t("「{{name}}」中的全部会话将被删除，包括阅读器中的会话，且无法恢复。目录和文件不受影响。", { name: confirmation.name })
                   : confirmation &&
                     t("从列表移除「{{name}}」，不会删除目录或文件。仍有关联会话时，请先将会话移到其他工作区。", { name: confirmation.name })}
             </AlertDialogDescription>
@@ -1371,6 +1306,36 @@ export function LiveWorkbench({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+function OtherDrafts({ store, current, onSelect }: {
+  store: WorkbenchComposerStore;
+  current: string;
+  onSelect: (id?: string) => void;
+}) {
+  const drafts = useStore(store, (state) => state.drafts);
+  const others = Object.entries(drafts).filter(([key, draft]) =>
+    key !== current && (key === "new:" || key.startsWith("draft:")) &&
+    (draft?.prompt || draft?.files?.length || draft?.skill),
+  );
+  if (!others.length) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
+        {t("其他草稿")}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="workbench-action-menu">
+        {others.map(([key, draft]) => (
+          <DropdownMenuItem
+            key={key}
+            onClick={() => onSelect(key === "new:" ? undefined : key)}
+          >
+            <span className="truncate">{draft?.prompt.trim() || t("新会话")}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1420,241 +1385,4 @@ function previousQuestion(messages: Message[]) {
     const message = messages[index];
     if (message?.role === "user") return message;
   }
-}
-
-function sessionDraft(chat: ChatSnapshot): WorkbenchDraft {
-  const message = previousQuestion(chat.messages);
-  return message ? {
-    prompt: "",
-    documentIds: message.documentIds ?? [],
-  } : defaultDraft;
-}
-
-function WorkbenchContext({
-  chat,
-  artifacts,
-  artifactError,
-  retryArtifacts,
-  runs,
-  runsError,
-  retryRuns,
-  onOpenArtifact,
-  onOpenRun,
-}: {
-  chat: ChatSnapshot;
-  artifacts?: WorkbenchArtifact[];
-  artifactError?: string;
-  retryArtifacts: () => void;
-  runs?: WorkbenchAutomationRun[];
-  runsError?: string;
-  retryRuns: () => void;
-  onOpenArtifact: (id: string) => void;
-  onOpenRun: (run: WorkbenchAutomationRun) => void;
-}) {
-  const messages = chat.messages;
-  const pendingTools = chat.pending?.tools;
-  const resources = useMemo(() => {
-    const items = new Map<string, LibraryResourceRef>();
-    const collect = (tools?: ToolActivity[]) => {
-      for (const tool of tools ?? [])
-        for (const resource of tool.resources ?? [])
-          items.set(resource.id, resource);
-    };
-    for (const message of messages) collect(message.tools);
-    collect(pendingTools);
-    return [...items.values()];
-  }, [messages, pendingTools]);
-  return (
-    <aside className="workbench-context" aria-label={t("任务上下文")}>
-      <section>
-        <h3 className="workbench-context-heading">{t("产出")}</h3>
-        {artifactError && (
-          <DeliveryError error={artifactError} retry={retryArtifacts} />
-        )}
-        {artifacts?.length
-          ? artifacts.map((item) => (
-              <ArtifactLink key={item.id} item={item} onOpen={onOpenArtifact} />
-            ))
-          : !artifactError && (
-              <p className="text-muted-foreground">
-                {artifacts ? t("暂无产出") : t("正在加载产出…")}
-              </p>
-            )}
-      </section>
-      {(runsError || !!runs?.length) && (
-        <section>
-          <h3 className="workbench-context-heading">{t("自动化运行")}</h3>
-          {runsError && <DeliveryError error={runsError} retry={retryRuns} />}
-          {runs?.map((run) => (
-            <Button
-              key={run.id}
-              size="sm"
-              variant="ghost"
-              className="w-full justify-start"
-              onClick={() => onOpenRun(run)}
-            >
-              <CalendarClock />
-              {automationRunStatus()[run.status]} ·{" "}
-              {deliveryTime(run.startedAt ?? run.scheduledAt)}
-            </Button>
-          ))}
-        </section>
-      )}
-      <hr className="workbench-context-divider" />
-      <section>
-        <h3 className="workbench-context-heading">{t("参考资料")}</h3>
-        {resources.length ? (
-          <GroupedLibraryResourceLinks resources={resources} />
-        ) : (
-          <p className="text-muted-foreground">{t("暂无参考资料")}</p>
-        )}
-      </section>
-    </aside>
-  );
-}
-
-function WorkbenchTurnExtras({
-  message,
-  latestDraft,
-  approval,
-  folderApproval,
-  busy,
-  run,
-  artifacts,
-  onApprove,
-  onApplyFolderPlan,
-  onOpenArtifact,
-  onOpenRun,
-}: {
-  message: Message;
-  latestDraft: boolean;
-  approval?: ReportApproval;
-  folderApproval?: FolderApproval;
-  busy: boolean;
-  run?: WorkbenchAutomationRun;
-  artifacts?: WorkbenchArtifact[];
-  onApprove: () => void;
-  onApplyFolderPlan: () => void;
-  onOpenArtifact: (id: string) => void;
-  onOpenRun: (run: WorkbenchAutomationRun) => void;
-}) {
-  if (message.role === "user")
-    return (
-      run && (
-        <Button
-          variant="ghost"
-          size="xs"
-          className="mt-1"
-          onClick={() => onOpenRun(run)}
-        >
-          <CalendarClock />
-          {t("自动化运行")} · {automationRunStatus()[run.status]}
-        </Button>
-      )
-    );
-  const items =
-    artifacts?.filter(
-      (item) =>
-        item.messageId === message.id ||
-        (!item.messageId && run?.chatRunId && item.chatRunId === run.chatRunId),
-    ) ?? [];
-  const snapshot =
-    approval && "snapshot" in approval ? approval.snapshot : undefined;
-  if (snapshot && !items.some((item) => item.id === snapshot.id))
-    items.push(snapshot);
-  const draft = message.workbenchReportDraft;
-  const folderPlan =
-    folderApproval && "plan" in folderApproval
-      ? folderApproval.plan
-      : message.workbenchFolderPlan;
-  const saved =
-    (!artifacts && !!draft?.published) || items.some((item) => item.kind === "markdown");
-  if (!draft && !folderPlan && !items.length) return null;
-  return (
-    <>
-      {folderPlan && (
-        <WorkbenchFolderReview
-          plan={folderPlan}
-          busy={busy}
-          pending={!!folderApproval && "pending" in folderApproval}
-          error={
-            folderApproval && "error" in folderApproval
-              ? folderApproval.error
-              : undefined
-          }
-          onApply={onApplyFolderPlan}
-        />
-      )}
-      {draft && (
-        <WorkbenchReportReview
-          draft={draft}
-          saved={saved}
-          latest={latestDraft}
-          busy={busy}
-          approval={approval}
-          onApprove={onApprove}
-        />
-      )}
-      {items.length > 0 && (
-        <div className="mt-2 grid justify-items-start gap-1">
-          {items.map((item) => (
-            <ArtifactLink key={item.id} item={item} onOpen={onOpenArtifact} />
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function WorkbenchReportReview({
-  draft,
-  saved,
-  latest,
-  busy,
-  approval,
-  onApprove,
-}: {
-  draft: NonNullable<Message["workbenchReportDraft"]>;
-  saved: boolean;
-  latest: boolean;
-  busy: boolean;
-  approval?: ReportApproval;
-  onApprove: () => void;
-}) {
-  const titleId = useId();
-  const pending = approval && "pending" in approval;
-  const error = approval && "error" in approval ? approval.error : undefined;
-  return (
-    <section className="workbench-report-review" aria-labelledby={titleId}>
-      <header>
-        <Badge variant="secondary">
-          {saved ? t("已保存报告") : latest ? t("报告草稿") : t("旧版报告草稿")}
-        </Badge>
-        <h3 id={titleId}>{draft.title}</h3>
-      </header>
-      <Suspense
-        fallback={
-          <div className="whitespace-pre-wrap break-words">{draft.content}</div>
-        }
-      >
-        <LibraryResourceScope resources={draft.resources}>
-          <MessageMarkdown content={draft.content} animated={false} />
-        </LibraryResourceScope>
-      </Suspense>
-      {latest && !saved && (
-        <footer>
-          <p>{t("可在下方输入修改意见。")}</p>
-          <Button
-            className="justify-self-start"
-            size="sm"
-            disabled={busy || pending}
-            onClick={onApprove}
-          >
-            {pending ? t("正在保存…") : t("确认保存")}
-          </Button>
-          {error && <DeliveryError error={error} />}
-        </footer>
-      )}
-    </section>
-  );
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,51 +21,81 @@ func configureDocumentAPI(t *testing.T, s *Server, url string) {
 		t.Fatal(err)
 	}
 	config := AIConfig{Primary: "api", API: APIConnection{URL: url}, Models: map[string]string{"api": "test"}, APIModels: []string{"test"}, Capabilities: map[string]Capability{}}
-	passModels(&config, map[string]bool{"test": false})
-	cap := config.Capabilities["api:test"]
-	cap.Tools = "passed"
-	cap.ToolSchemaVersion = documentToolSchemaVersion
-	config.Capabilities["api:test"] = cap
+	passDocumentModel(&config, "test", false)
 	if err := s.writeAIConfig(config); err != nil {
 		t.Fatal(err)
 	}
 }
-func TestDocumentAgentFailureNeverCommitsAnAnswer(t *testing.T) {
-	for _, mode := range []string{"save-failure"} {
-		t.Run(mode, func(t *testing.T) {
-			s, _ := originalDocumentFixture(t)
-			calls := 0
+
+func TestDocumentSessionNeverAnswersWithoutCorpus(t *testing.T) {
+	for _, failure := range []string{"missing-original", "broken-index"} {
+		t.Run(failure, func(t *testing.T) {
+			s, _ := prepareConversationFixture(t)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" {
-					respond(w, 200, map[string]any{"data": []any{map[string]string{"id": "test"}}})
-					return
-				}
-				calls++
-				writeAPIReply(w, "No evidence available")
+				t.Error("contacted provider without a usable corpus")
 			}))
 			defer upstream.Close()
 			configureDocumentAPI(t, s, upstream.URL)
-			if mode == "save-failure" {
-				if _, err := s.Store.DB.Exec(`CREATE TRIGGER fail_agent_answer BEFORE INSERT ON messages WHEN json_extract(NEW.body,'$.role')='assistant' BEGIN SELECT RAISE(ABORT,'save failed'); END`); err != nil {
-					t.Fatal(err)
-				}
+			session := createSessionTest(t, s)
+			doc, err := s.Store.Document("doc")
+			if err != nil {
+				t.Fatal(err)
 			}
-			response := request(t, s, "POST", "/api/documents/doc/chat", strings.NewReader(`{"provider":"api","prompt":"Compare chapters","context":""}`))
-			if strings.Contains(response.Body.String(), "event: done") || !strings.Contains(response.Body.String(), "event: error") {
-				t.Fatalf("false success: %s", response.Body.String())
+			if failure == "missing-original" {
+				err = os.Remove(s.Store.File(doc))
+			} else {
+				err = os.WriteFile(filepath.Join(s.Store.Root, "cache", doc.ID, "manifest.json"), []byte("{"), 0600)
 			}
-			var count int
-			s.Store.DB.QueryRow("SELECT count(*) FROM messages").Scan(&count)
-			if count != 1 {
-				t.Fatalf("partial answer saved: %d", count)
+			if err != nil {
+				t.Fatal(err)
 			}
-			s.Store.DB.QueryRow("SELECT count(*) FROM chat_agent_runs WHERE json_extract(body,'$.status')='complete'").Scan(&count)
-			if count != 0 {
-				t.Fatal("failed run committed as complete")
+			run := awaitRunTest(t, s, startSessionTest(t, s, session, "解释原文"))
+			if run.Status != "failed" || !strings.Contains(run.Error, "无法") || strings.Contains(run.Error, s.Store.Root) {
+				t.Fatalf("status=%s error=%q", run.Status, run.Error)
+			}
+			messages, err := s.Store.chatHistory(doc.ID, session.ID)
+			if err != nil || len(messages) != 1 || messages[0].Role != "user" {
+				t.Fatal("failed run must retain only the question", messages, err)
 			}
 		})
 	}
 }
+
+func TestDocumentAgentFailureNeverCommitsAnAnswer(t *testing.T) {
+	t.Run("save-failure", func(t *testing.T) {
+		s, _ := originalDocumentFixture(t)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" {
+				respond(w, 200, map[string]any{"data": []any{map[string]string{"id": "test"}}})
+				return
+			}
+			writeAPIReply(w, "No evidence available")
+		}))
+		defer upstream.Close()
+		configureDocumentAPI(t, s, upstream.URL)
+		if _, err := s.Store.DB.Exec(`CREATE TRIGGER fail_agent_answer BEFORE INSERT ON messages WHEN json_extract(NEW.body,'$.role')='assistant' BEGIN SELECT RAISE(ABORT,'save failed'); END`); err != nil {
+			t.Fatal(err)
+		}
+		response := request(t, s, "POST", "/api/documents/doc/chat", strings.NewReader(`{"provider":"api","prompt":"Compare chapters","context":""}`))
+		if strings.Contains(response.Body.String(), "event: done") || !strings.Contains(response.Body.String(), "event: error") {
+			t.Fatalf("false success: %s", response.Body.String())
+		}
+		var count int
+		if err := s.Store.DB.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("partial answer saved: %d", count)
+		}
+		if err := s.Store.DB.QueryRow("SELECT count(*) FROM chat_agent_runs WHERE json_extract(body,'$.status')='complete'").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatal("failed run committed as complete")
+		}
+	})
+}
+
 func TestDocumentAgentCancelAndDeleteStopAPI(t *testing.T) {
 	for _, mode := range []string{"cancel", "delete", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
@@ -228,7 +259,7 @@ func TestPiUnreadSourceKeepsAnswerAndAcceptedContinuation(t *testing.T) {
 		t.Fatalf("references=%s", messages[1].References)
 	}
 	var raw string
-	if err := s.Store.DB.QueryRow("SELECT body FROM document_conversations WHERE document_id=? AND provider=?", "doc", conversationProvider(session.ID, "api")).Scan(&raw); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT body FROM chat_session_conversations WHERE session_id=? AND provider='api'", session.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var state documentConversation

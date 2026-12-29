@@ -45,6 +45,9 @@ if ! gh release view "$tag" -R "$repo" --json databaseId >/dev/null 2>&1; then
   gh release create "$tag" -R "$repo" --verify-tag --draft --title "NeoRead $version" --notes-file "$notes"
 fi
 files=("$installers/$dmg" "$installers/$apk" "$installers/$helper" "$installers/$metadata" "$pack/$zip" "$pack/$envelope" "$installers/SHA256SUMS.txt")
+if [[ -f "$installers/neoread-matepad.json" ]]; then
+  files+=("$installers/neoread-matepad.json" "$installers/neoread-matepad.bin")
+fi
 existing=$(gh release view "$tag" -R "$repo" --json assets,isDraft)
 missing=()
 for f in "${files[@]}"; do
@@ -60,4 +63,5 @@ for f in "${files[@]}"; do
   jq -e --arg n "${f##*/}" --arg h "sha256:$sum" '.assets|any(.name==$n and .digest==$h and .state=="uploaded")' <<<"$listing" >/dev/null || { echo "Remote digest mismatch: ${f##*/}" >&2; exit 1; }
 done
 if [[ $(jq -r .isDraft <<<"$existing") == true ]]; then gh release edit "$tag" -R "$repo" --draft=false --latest; fi
+if [[ -f "$installers/neoread-matepad.json" ]]; then bash companion/harmony/publish-update.sh "$tag"; fi
 gh release view "$tag" -R "$repo" --json url --jq .url

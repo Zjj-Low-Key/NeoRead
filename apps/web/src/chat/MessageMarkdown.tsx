@@ -37,7 +37,7 @@ import {
 import "./markdown.css";
 import { remarkLatex } from "./remark-latex";
 import { remarkNoteHtml } from "../note-editor/remark-note-html";
-import { remarkMermaidFence } from "./mermaid-fence";
+import { remarkDiagramFence } from "./mermaid-fence";
 import { useConversationCitations, remarkChatCitations } from "./citations";
 import { isNoteImagePath } from "@neoread/api";
 import { NoteImage } from "../NoteImage";
@@ -46,13 +46,13 @@ import { t } from "../i18n";
 
 const Code = lazy(() => import("./CodeBlock"));
 const MathFormula = lazy(() => import("./MathFormula"));
-const MermaidBlock = lazy(() => import("./MermaidBlock"));
+const DiagramBlock = lazy(() => import("./MermaidBlock"));
 const plugins = [
   remarkCjkFriendly,
   remarkGfm,
   remarkMath,
   remarkLatex,
-  remarkMermaidFence,
+  remarkDiagramFence,
 ];
 // Notes render their whitelisted color tags and `==highlight==`; any other
 // HTML stays visible as text, never raw HTML, and stored Markdown is unchanged.
@@ -289,22 +289,22 @@ const components: Components = {
       (node?.position && node.position.start.line !== node.position.end.line),
     );
     const language = className?.replace("language-", "") || "text";
-    if (
-      block &&
-      language.toLowerCase() === "mermaid" &&
-      node?.properties.dataMermaidClosed
-    )
+    const diagram = language.toLowerCase();
+    if (block && (diagram === "mermaid" || diagram === "svg")) {
+      if (!node?.properties.dataDiagramClosed)
+        return (
+          <pre className="diagram-source">
+            <code>{value}</code>
+          </pre>
+        );
       return (
         <Suspense
-          fallback={
-            <pre>
-              <code>{value}</code>
-            </pre>
-          }
+          fallback={<div className="diagram-pending" aria-busy="true" />}
         >
-          <MermaidBlock content={value} />
+          <DiagramBlock content={value} language={diagram} />
         </Suspense>
       );
+    }
     return block ? (
       <Suspense
         fallback={
@@ -468,7 +468,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     content.length <= 32_768 &&
     !globalDefinitions;
   return (
-    <div className="message-markdown" data-animated={animate}>
+    <div
+      className="message-markdown"
+      data-animated={animate}
+      data-generating={generating}
+    >
       <NoteImages.Provider value={noteImages}>
         <ResizableTables.Provider value={resizableTables}>
           {/* A Markdown failure falls back to the raw text of this message only. */}

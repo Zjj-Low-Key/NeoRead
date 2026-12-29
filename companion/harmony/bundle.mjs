@@ -1,9 +1,15 @@
-import { cp, mkdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { releaseKey } from '../updates/channel.mjs';
 import { build } from 'esbuild';
 import { dictionary } from '../scripts/dictionary.mjs';
 
 const raw = 'entry/src/main/resources/rawfile';
 await mkdir(raw, { recursive: true });
+const { app } = JSON.parse(await readFile('AppScope/app.json5', 'utf8'));
+// Bump shell when the native bridge or packaged dependencies (e.g. PDF worker) change incompatibly.
+await writeFile(`${raw}/reader-version.json`, JSON.stringify({
+  version: app.versionName, build: app.versionCode, shell: 1, publicKey: releaseKey
+}));
 const pdf = 'node_modules/pdfjs-dist/';
 const android = '../build/reader/';
 for (const name of ['licenses', 'fonts', 'katex.css', 'reader.css']) {

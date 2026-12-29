@@ -8,18 +8,61 @@ import (
 	"strings"
 )
 
-type offlineTranslation struct {
-	Status          string                `json:"status"`
-	FormulaMarkdown string                `json:"formulaMarkdown,omitempty"`
-	TableMarkdown   string                `json:"tableMarkdown,omitempty"`
-	Sentences       []TranslationSentence `json:"sentences"`
+// visibleTranslations has already checked the generation and source hashes.
+// A snapshot only needs physical membership and UTF-16 offsets, not the
+// storage keys, duplicated source fragments or provider diagnostics.
+type offlineGroup struct {
+	Members []string `json:"members"`
 }
+type offlinePart struct {
+	BlockID string `json:"blockId"`
+	Page    int    `json:"page"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+}
+type offlineSentence struct {
+	Source         string        `json:"source"`
+	Target         string        `json:"target"`
+	Anchor         string        `json:"anchor,omitempty"`
+	ParagraphStart bool          `json:"paragraphStart,omitempty"`
+	Parts          []offlinePart `json:"parts,omitempty"`
+}
+type offlineTranslation struct {
+	Status          string            `json:"status"`
+	FormulaMarkdown string            `json:"formulaMarkdown,omitempty"`
+	TableMarkdown   string            `json:"tableMarkdown,omitempty"`
+	Group           *offlineGroup     `json:"group,omitempty"`
+	Sentences       []offlineSentence `json:"sentences"`
+}
+
+func readingTranslation(t *TranslationBlock) *offlineTranslation {
+	out := &offlineTranslation{
+		Status: t.Status, FormulaMarkdown: t.FormulaMarkdown, TableMarkdown: t.TableMarkdown,
+		Sentences: make([]offlineSentence, len(t.Sentences)),
+	}
+	if t.Group != nil {
+		out.Group = &offlineGroup{Members: t.Group.Members}
+	}
+	for i, s := range t.Sentences {
+		sentence := offlineSentence{Source: s.Source, Target: s.Target, Anchor: s.Anchor, ParagraphStart: s.ParagraphStart}
+		if len(s.Parts) != 0 {
+			sentence.Parts = make([]offlinePart, len(s.Parts))
+			for j, p := range s.Parts {
+				sentence.Parts[j] = offlinePart{BlockID: p.BlockID, Page: p.Page, Start: p.Start, End: p.End}
+			}
+		}
+		out.Sentences[i] = sentence
+	}
+	return out
+}
+
 type offlineBlock struct {
 	ID          string              `json:"id"`
 	Page        int                 `json:"page"`
 	Label       string              `json:"label"`
 	Bounds      pdfPageBounds       `json:"bounds"`
 	Text        string              `json:"text"`
+	MathText    string              `json:"mathText,omitempty"`
 	Caption     string              `json:"caption,omitempty"`
 	Image       bool                `json:"image"`
 	Translation *offlineTranslation `json:"translation,omitempty"`
@@ -90,9 +133,9 @@ func (s *Server) makeOfflineReading(ctx context.Context, id, pdfHash string, m l
 			if !offlineHasContent(b) {
 				continue
 			}
-			row := offlineBlock{ID: b.ID, Page: b.Page, Label: b.Label, Bounds: b.Bounds, Text: b.Text, Caption: b.Caption, Image: b.Image != ""}
+			row := offlineBlock{ID: b.ID, Page: b.Page, Label: b.Label, Bounds: b.Bounds, Text: b.Text, MathText: b.MathText, Caption: b.Caption, Image: b.Image != ""}
 			if t := tr[b.ID]; t != nil {
-				row.Translation = &offlineTranslation{t.Status, t.FormulaMarkdown, t.TableMarkdown, t.Sentences}
+				row.Translation = readingTranslation(t)
 			}
 			out.Blocks = append(out.Blocks, row)
 			if row.Image {

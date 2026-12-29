@@ -27,7 +27,8 @@ func TestDesktopResearchUsesOnlyChosenVerifiedTextAgent(t *testing.T) {
 		Models: map[string]string{"api": "deepseek-flash"}, TranslationModels: map[string]string{"api": "plain"},
 		ResearchModels: map[string]string{"api": "deepseek-v4-pro"},
 	}
-	passModels(&c, map[string]bool{"deepseek-flash": false, "deepseek-v4-pro": false, "plain": false})
+	passModels(&c, map[string]bool{"deepseek-v4-pro": false, "plain": false})
+	passDocumentModel(&c, "deepseek-flash", false)
 	if err := s.writeAIConfig(c); err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +88,10 @@ require("node:readline").createInterface({input:process.stdin}).once("line", dat
 	t.Setenv("NEOREAD_NODE", node)
 	t.Setenv("NEOREAD_ACP_WORKER", worker)
 	t.Setenv("NEOREAD_ACP_DB", filepath.Join(t.TempDir(), "unused.sqlite"))
-	s := testServer(t)
-	if _, err := s.Store.DB.Exec("INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at) VALUES('doc','pdf','test','',1,?,?)", now(), now()); err != nil {
-		t.Fatal(err)
-	}
+	s, _ := prepareConversationFixture(t)
 	for _, agent := range []string{"antigravity", "omp"} {
 		model := agent + "-model"
-		if err := s.writeAIConfig(AIConfig{Primary: agent, Models: map[string]string{agent: model}, Efforts: map[string]map[string]string{agent: {model: "extra"}}}); err != nil {
+		if err := s.writeAIConfig(AIConfig{Primary: agent, Models: map[string]string{agent: model}, Efforts: map[string]map[string]string{agent: {model: "extra"}}, WebSearch: &WebSearchConfig{Provider: "native"}}); err != nil {
 			t.Fatal(err)
 		}
 		result := request(t, s, "POST", "/api/documents/doc/chat", strings.NewReader(`{"provider":"`+agent+`","prompt":"Explain","context":"selected excerpt"}`))

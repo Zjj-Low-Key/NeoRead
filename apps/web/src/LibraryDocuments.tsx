@@ -24,12 +24,13 @@ import { CoverOverview, useOverviewJobs } from "./DocumentOverview";
 import { CoverProcessing } from "./ProcessingStatus";
 import { toggleDocumentSelection, trashWithUndo } from "./library-actions";
 import { BookCoverImage } from "./book-cover";
+import { BookGrid } from "./BookGrid";
 import { BookMenuItems } from "./BookMenu";
 import { ExportDocumentDialog } from "./ExportDocumentDialog";
 import { DocumentBatchBar } from "./DocumentBatchBar";
 import { CategoryDialog } from "./papers/CategoryDialog";
 import { addTags } from "./papers/actions";
-import { hasTag, paperCategories, paperTags } from "./papers/model";
+import { hasTag, paperCategories, paperTags, statusLabels } from "./papers/model";
 import { useBookUI } from "./papers/state";
 import { useClickIntent } from "./DetailSheet";
 import { useReaderStore } from "./store";
@@ -225,15 +226,19 @@ export function LibraryDocuments({
             onTrash={removeSelected}
           />,
         )}
-      <div
-        className={`book-grid ${libraryView === "list" ? "book-list" : ""}`}
-        data-bilingual-titles={showBilingualTitles || undefined}
+      <BookGrid
+        documents={documents}
+        view={libraryView}
+        bilingual={showBilingualTitles}
       >
-        {documents.map((doc, i) => (
+        {(doc, i, windowed, menuRef) => (
           <ContextMenu key={doc.id}>
             <ContextMenuTrigger
               render={<article />}
               className="book-card"
+              data-book-id={windowed ? doc.id : undefined}
+              aria-posinset={windowed ? i + 1 : undefined}
+              aria-setsize={windowed ? documents.length : undefined}
               data-selected={selecting && selected.has(doc.id)}
               data-active={
                 !selecting &&
@@ -434,15 +439,11 @@ export function LibraryDocuments({
                 />
               </div>
               <p className="book-status">
-                {doc.percentage > 0
-                  ? t("已读 {{percent}}%", {
-                      percent: Math.round(doc.percentage * 100),
-                    })
-                  : t("还未开始阅读")}
+                {statusLabels[doc.readingStatus]} · {Math.round(doc.percentage * 100)}%
                 <span>{(doc.size / 1024 / 1024).toFixed(1)} MB</span>
               </p>
             </ContextMenuTrigger>
-            <ContextMenuContent>
+            <ContextMenuContent ref={menuRef}>
               <BookMenuItems
                 kind="context"
                 doc={doc}
@@ -462,8 +463,8 @@ export function LibraryDocuments({
               )}
             </ContextMenuContent>
           </ContextMenu>
-        ))}
-      </div>
+        )}
+      </BookGrid>
       {exportDocuments && (
         <ExportDocumentDialog
           key={exportDocuments.map((doc) => doc.id).join()}

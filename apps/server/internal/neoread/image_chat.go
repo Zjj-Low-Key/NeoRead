@@ -307,7 +307,7 @@ func imageParagraphs(blocks []PDFBlock, id string) string {
 	return context.String()
 }
 
-func (s *Server) chatWithAttachments(w http.ResponseWriter, r *http.Request, document Document, req chatRequest, skill *chatSkill) {
+func (s *Server) chatWithAttachments(parent context.Context, w http.ResponseWriter, r *http.Request, document Document, req chatRequest, skill *chatSkill) {
 	documentID := document.ID
 	ids, textContext := req.Attachments, *req.Context
 	var blocks []PDFBlock
@@ -388,7 +388,7 @@ func (s *Server) chatWithAttachments(w http.ResponseWriter, r *http.Request, doc
 	user := req.message(documentID, webSearch, skill)
 	user.Context, user.Attachments = textContext, attachments
 	if r.PathValue("session") != "" {
-		s.startSessionChat(w, r, document, config, user, images, textContext+descriptions.String(), skill)
+		s.startSessionChat(parent, w, r, document, config, user, images, textContext+descriptions.String(), skill)
 		return
 	}
 	if !s.aiMu.TryLock() {
@@ -404,7 +404,9 @@ func (s *Server) chatWithAttachments(w http.ResponseWriter, r *http.Request, doc
 		return
 	}
 	defer finish()
-	messages, err := s.Store.chatHistory(documentID)
+	// A managed session may have focused this document without originating
+	// here. Its turns must not become history for a sessionless client.
+	messages, err := s.Store.chatHistory(documentID, "")
 	if err != nil {
 		fail(w, 500, "无法读取聊天历史")
 		return
@@ -416,6 +418,7 @@ func (s *Server) chatWithAttachments(w http.ResponseWriter, r *http.Request, doc
 	}
 	s.logSkillAttachment(ctx, skill)
 	chat := &chatInput{WebAPI: searchAPIConnection(config), WebSearch: webSearch, server: s, DocumentID: documentID, Title: document.Title, Summary: document.Metadata.Abstract, Question: req.Prompt, CurrentText: textContext + descriptions.String(), History: history, ReadingLocation: req.ReadingLocation, Skill: skill}
+	chat.readingKind = document.readingKind()
 	s.streamChat(ctx, cancel, w, documentID, config, AIInput{Prompt: req.Prompt, Images: images, Chat: chat})
 }
 
@@ -454,7 +457,7 @@ func sameChatQuestion(a, b Message) bool {
 	if a.WebSearch != b.WebSearch || a.Skill != b.Skill || !slices.Equal(a.Libraries, b.Libraries) || !slices.Equal(a.DocumentIDs, b.DocumentIDs) {
 		return false
 	}
-	if a.SessionID != b.SessionID || a.Content != b.Content || a.Context != b.Context || !sameChatJSON(a.References, b.References) || !sameChatJSON(a.ReadingLocation, b.ReadingLocation) || len(a.Attachments) != len(b.Attachments) {
+	if a.DocumentID != b.DocumentID || a.SessionID != b.SessionID || a.Content != b.Content || a.Context != b.Context || !sameChatJSON(a.References, b.References) || !sameChatJSON(a.ReadingLocation, b.ReadingLocation) || len(a.Attachments) != len(b.Attachments) {
 		return false
 	}
 	for i := range a.Attachments {

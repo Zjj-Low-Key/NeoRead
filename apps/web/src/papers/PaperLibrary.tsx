@@ -1,6 +1,7 @@
 import { usePaperColumns } from "./PaperColumns";
+import { PaperWindow } from "./PaperWindow";
 import { setPaperDragImage } from "./paper-drag-image";
-import type { TableColumn } from "./columns";
+import { showColumn, tableColumnLabel, type TableColumn } from "./columns";
 import { PaperTagFilterButton } from "./PaperTagFilter";
 import { PaperTagManager, usePaperTagCatalog } from "./PaperTagManager";
 import { Badge } from "@neoread/ui/components/badge";
@@ -8,6 +9,8 @@ import {
   Fragment,
   Suspense,
   lazy,
+  use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -68,6 +71,7 @@ import {
 } from "@neoread/ui/components/select";
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuTrigger,
 } from "@neoread/ui/components/context-menu";
@@ -154,6 +158,7 @@ import { LibraryWorkbenchButton } from "../LibraryWorkbenchButton";
 import { SearchInput } from "../SearchInput";
 import { locale, t } from "../i18n";
 import { useScrollMemoryOn } from "../panel-memory";
+import { RelatedNavigationContext } from "../related-navigation";
 const AttachmentPreview = lazy(() => import("./AttachmentPreview"));
 const PaperGraph = lazy(() => import("./PaperGraph"));
 
@@ -170,6 +175,41 @@ export interface PaperLibraryProps {
 
 const busy = (job?: Processing) =>
   !!job && !["complete", "failed"].includes(job.status);
+
+function PaperTableHeader({
+  order,
+  visible,
+  children,
+}: {
+  order: TableColumn[];
+  visible: TableColumn[];
+  children: React.ReactNode;
+}) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={<TableHeader />}>
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={t("表格显示列")}>
+        {order.map((column) => (
+          <ContextMenuCheckboxItem
+            key={column}
+            className="pr-2 [&>span]:static [&>span]:w-4"
+            checked={visible.includes(column)}
+            closeOnClick={false}
+            onCheckedChange={(checked) =>
+              void savePaperPreferences((prefs) =>
+                showColumn(prefs, column, checked),
+              )
+            }
+          >
+            {tableColumnLabel(column)}
+          </ContextMenuCheckboxItem>
+        ))}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
 
 export function PaperLibrary({
   documents,
@@ -198,6 +238,11 @@ export function PaperLibrary({
     exporting,
   } = ui;
   const listRef = useRef<HTMLDivElement>(null);
+  const [tableRoot, setTableRoot] = useState<HTMLDivElement | null>(null);
+  const setTableRef = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node;
+    setTableRoot(node);
+  }, []);
   const attachmentPicker = useRef<HTMLInputElement>(null);
   const attachmentTarget = useRef<Document | null>(null);
   const expandedAttachments = useAttachments((s) => s.expanded);
@@ -270,7 +315,21 @@ export function PaperLibrary({
   );
   const cardScale = prefs.cardScale || 1;
   const [listPane, setListPane] = useState<HTMLElement | null>(null);
-  useScrollMemoryOn(listPane, `library:papers:${view}:${layout}`);
+  const navigation = use(RelatedNavigationContext);
+  const depth = navigation?.depth ?? 0;
+  // A related-document visit opens the destination's details, while normal
+  // node selection stays in the graph until the reader asks for details.
+  useLayoutEffect(() => {
+    if (graph && (navigation?.back || navigation?.returning))
+      setGraphDetailId(selectedId);
+  }, [navigation?.graphKey]);
+  const memoryKey = `library:papers:${view}:${layout}:${depth}`;
+  const order = JSON.stringify([sort, reverse, query, tagFilter]);
+  useScrollMemoryOn(
+    listPane,
+    memoryKey,
+    graph || view === "duplicates" || view === "trash",
+  );
   useCardZoom(
     listPane,
     !table && !graph && view !== "duplicates" && view !== "trash",
@@ -290,7 +349,26 @@ export function PaperLibrary({
       .map((group) => group.filter((d) => shown.has(d.id)))
       .filter((group) => group.length > 0);
   }, [view, visible, documents, prefs.notDuplicates]);
-  const visibleIds = visible.map((d) => d.id);
+  const visibleIds = useMemo(() => visible.map((d) => d.id), [visible]);
+  // Include offscreen children in the table's logical row order. AttachmentRows
+  // renders a primary row, the loaded items and sometimes a status row.
+  const expanded = useAttachments((s) =>
+    table && !picking && s.expanded.size ? s : null,
+  );
+  const childRows = useMemo(() => {
+    const offsets = new Map<number, number>();
+    let count = 0;
+    if (expanded)
+      visibleIds.forEach((id, index) => {
+        if (!expanded.expanded.has(id)) return;
+        const items = expanded.items[id];
+        const status = !items || expanded.errors[id] || expanded.uploads[id];
+        if (!items?.length && !status) return;
+        count += 1 + (items?.length ?? 0) + (status ? 1 : 0);
+        offsets.set(index, count);
+      });
+    return { count, offsets };
+  }, [expanded, visibleIds]);
   const selected = documents.find((d) => d.id === selectedId);
   const pickedDocs = documents.filter((d) => picked.has(d.id));
   const pickedById = new Map(pickedDocs.map((doc) => [doc.id, doc]));
@@ -401,26 +479,33 @@ export function PaperLibrary({
   >({});
   const [tableSpace, setTableSpace] = useState(0);
   const visibleColumnKey = columnControls.visible.join(",");
+  // A gap dragged out at the last boundary belongs to this layout only.
+  const [manualGap, setManualGap] = useState(false);
   useLayoutEffect(() => {
-    const root = listRef.current;
-    if (loading || !table || !root) return;
+    if (!tableRoot) return;
+    let lastWidth = 0;
     const measure = () => {
-      const measured = columnMinimums(root);
+      const measured = columnMinimums(tableRoot);
       setMinimumWidths((previous) =>
         JSON.stringify(previous) === JSON.stringify(measured)
           ? previous
           : measured,
       );
-      setTableSpace(root.clientWidth);
+      const width = tableRoot.clientWidth;
+      if (width > 0 && width !== lastWidth) {
+        lastWidth = width;
+        setManualGap(false);
+        setTableSpace(width);
+      }
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    root
+    observer.observe(tableRoot);
+    tableRoot
       .querySelectorAll(".paper-column-heading")
       .forEach((heading) => observer.observe(heading));
     return () => observer.disconnect();
-  }, [loading, table, visibleColumnKey]);
+  }, [tableRoot, visibleColumnKey]);
   const savedWidths: Partial<Record<TableColumn, number>> = {
     ...defaultColumnWidths,
     ...prefs.columnWidths,
@@ -439,16 +524,16 @@ export function PaperLibrary({
     columnControls.visible,
     tableSpace - 32 - (picking ? 32 : 0),
     minimumWidths,
+    manualGap,
   );
   // Columns squeezed by fitting are saved at their displayed width alongside a
   // resize, so releasing the drag does not refit the columns that just moved.
   const fittedWidths = Object.fromEntries(
     columnControls.visible
-      .filter((c) => columnWidths[c] !== savedWidths[c])
+      .filter((c) => (columnWidths[c] ?? 0) < (savedWidths[c] ?? 0))
       .map((c) => [c, columnWidths[c]]),
   );
-  // Once the title has an explicit width, spare space belongs to a blank
-  // column so resizing any boundary (including the last) stays under the pointer.
+  // With all widths fixed, a filler catches rounding and manual spare space.
   const fillTableSpace =
     columnWidths.title !== undefined ||
     !columnControls.visible.includes("title");
@@ -497,6 +582,7 @@ export function PaperLibrary({
         spareWidth = result.spareWidth;
         current = { ...current, ...result.widths };
         changedWidths = { ...changedWidths, ...result.widths };
+        if (!right.length) setManualGap(true);
         setDraftWidths({ ...fittedWidths, ...changedWidths });
       },
       () => {
@@ -515,6 +601,7 @@ export function PaperLibrary({
     if (!dx) return;
     e.preventDefault();
     const current = headerWidths(e.currentTarget);
+    if (!right.length) setManualGap(true);
     saveColumnWidths({
       ...fittedWidths,
       ...resizeBoundary(
@@ -680,14 +767,29 @@ export function PaperLibrary({
         )}
     </div>
   );
+  const tableRowIndex = (index: number) => {
+    let row = index + 2;
+    for (const [parent, extra] of childRows.offsets) {
+      if (parent >= index) break;
+      row = index + 2 + extra;
+    }
+    return row;
+  };
   const renderRow = (
     doc: Document,
     tableColumns?: TableColumn[],
     card = false,
+    index?: number,
+    onMenuChange?: (open: boolean) => void,
+    rowIndex?: number,
   ) => (
     <Fragment key={doc.id}>
       <PaperRow
         columns={tableColumns}
+        rowIndex={rowIndex}
+        index={index}
+        count={visible.length}
+        onMenuChange={onMenuChange}
         card={card}
         showAuthors={showAuthors}
         showBilingualTitles={showBilingualTitles}
@@ -708,20 +810,17 @@ export function PaperLibrary({
         onActivate={(e) => {
           if (picking || e.metaKey || e.ctrlKey || e.shiftKey)
             ui.togglePick(doc.id, e.shiftKey, visibleIds);
-          else if (e.detail > 0) {
+          else {
+            // Warm only the activated paper, using the double-click window.
+            if (selectedId !== doc.id) BookCoverImage.preload(doc);
             // A click waits out the double-click window; an open sheet
             // switches to the paper at once, as a double click opens it anyway.
-            if (selectedId && selectedId !== doc.id) {
+            const select = () => {
               useAttachments.setState({ selected: null });
-              ui.select(doc.id);
-            } else
-              clickIntent.defer(doc.id, () => {
-                useAttachments.setState({ selected: null });
-                ui.select(selectedId === doc.id ? null : doc.id);
-              });
-          } else {
-            useAttachments.setState({ selected: null });
-            ui.select(selectedId === doc.id ? null : doc.id);
+              ui.select(selectedId === doc.id ? null : doc.id);
+            };
+            if (!e.detail || (selectedId && selectedId !== doc.id)) select();
+            else clickIntent.defer(doc.id, select);
           }
         }}
         onOpen={() => {
@@ -754,6 +853,8 @@ export function PaperLibrary({
       {!picking && !card && expandedAttachments.has(doc.id) && (
         <AttachmentRows
           doc={doc}
+          parentIndex={rowIndex}
+          onMenuChange={onMenuChange}
           colSpan={
             tableColumns
               ? tableColumns.length + 1 + (fillTableSpace ? 1 : 0)
@@ -912,7 +1013,12 @@ export function PaperLibrary({
           <section
             className="paper-list-pane"
             ref={setListPane}
-            style={{ "--card-scale": cardScale } as React.CSSProperties}
+            style={
+              {
+                "--card-scale": cardScale,
+                overflowAnchor: table || layout === "card" ? "none" : undefined,
+              } as React.CSSProperties
+            }
             aria-label={graph ? t("论文图谱") : t("论文列表")}
             onKeyDown={onListKey}
           >
@@ -927,6 +1033,7 @@ export function PaperLibrary({
                 }
               >
                 <PaperGraph
+                  key={navigation?.graphKey}
                   documents={visible}
                   selectedId={selectedId}
                   showBilingualTitles={showBilingualTitles}
@@ -992,10 +1099,21 @@ export function PaperLibrary({
                   ))}
                 </div>
               ) : table ? (
-                <div className="paper-list paper-table" ref={listRef}>
-                  <Table {...columnControls.target()} style={{ width: "100%" }}>
+                <div className="paper-list paper-table" ref={setTableRef}>
+                  <Table
+                    {...columnControls.target()}
+                    aria-rowcount={
+                      visible.length
+                        ? visible.length + childRows.count + 1
+                        : undefined
+                    }
+                    style={{ width: "100%" }}
+                  >
                     <caption className="sr-only">{t("论文库")}</caption>
-                    <TableHeader>
+                    <PaperTableHeader
+                      order={columnControls.order}
+                      visible={columnControls.visible}
+                    >
                       <TableRow>
                         {picking && <TableHead className="w-8" />}
                         {columnControls.visible.map((c, i, order) => {
@@ -1092,11 +1210,31 @@ export function PaperLibrary({
                         )}
                         <TableHead className="w-8" />
                       </TableRow>
-                    </TableHeader>
+                    </PaperTableHeader>
                     <TableBody>
-                      {visible.map((doc) =>
-                        renderRow(doc, columnControls.visible),
-                      )}
+                      <PaperWindow
+                        documents={visible}
+                        list={listRef}
+                        memoryKey={memoryKey}
+                        order={order}
+                        childRowCount={childRows.count}
+                        visibleColumns={columnControls.visible.join(",")}
+                        showAuthors={showAuthors}
+                        showBilingualTitles={showBilingualTitles}
+                        table
+                        selectedId={selectedId}
+                      >
+                        {(doc, index, menu) =>
+                          renderRow(
+                            doc,
+                            columnControls.visible,
+                            false,
+                            index,
+                            menu,
+                            tableRowIndex(index),
+                          )
+                        }
+                      </PaperWindow>
                       {!visible.length && (
                         <TableRow>
                           <TableCell
@@ -1121,7 +1259,19 @@ export function PaperLibrary({
                   ref={listRef}
                   role="list"
                 >
-                  {visible.map((doc) => renderRow(doc, undefined, true))}
+                  <PaperWindow
+                    documents={visible}
+                    list={listRef}
+                    memoryKey={memoryKey}
+                    order={order}
+                    showAuthors={showAuthors}
+                    showBilingualTitles={showBilingualTitles}
+                    selectedId={selectedId}
+                  >
+                    {(doc, index, menu) =>
+                      renderRow(doc, undefined, true, index, menu)
+                    }
+                  </PaperWindow>
                 </div>
               )
             ) : (
@@ -1134,13 +1284,12 @@ export function PaperLibrary({
               className="paper-batch-bar"
               docs={pickedDocs}
               allChecked={allPicked}
-              onToggleAll={() =>
-                allPicked
-                  ? ui.setPicked(
-                      [...picked].filter((id) => !visibleIds.includes(id)),
-                    )
-                  : ui.setPicked([...picked, ...visibleIds])
-              }
+              onToggleAll={() => {
+                if (!allPicked) return ui.setPicked([...picked, ...visibleIds]);
+                const remaining = new Set(picked);
+                for (const id of visibleIds) remaining.delete(id);
+                ui.setPicked(remaining);
+              }}
               countLabel={t("已选 {{count}} 篇", { count: picked.size })}
               categories={categories}
               tags={tags}
@@ -1446,6 +1595,10 @@ const coverTone = (id: string) =>
 
 function PaperRow({
   doc,
+  index,
+  rowIndex,
+  count,
+  onMenuChange,
   job,
   selected,
   picking,
@@ -1470,6 +1623,10 @@ function PaperRow({
   doc: Document;
   job?: Processing;
   selected: boolean;
+  index?: number;
+  count: number;
+  rowIndex?: number;
+  onMenuChange?: (open: boolean) => void;
   picking: boolean;
   picked: boolean;
   colors: { name: string; color: string }[];
@@ -1612,7 +1769,7 @@ function PaperRow({
   );
   const more = (
     <span data-row-action>
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={onMenuChange}>
         <DropdownMenuTrigger
           render={
             <Button
@@ -1691,9 +1848,13 @@ function PaperRow({
     }
   };
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={onMenuChange}>
       <ContextMenuTrigger
         render={columns ? <tr /> : <article />}
+        data-paper-index={index}
+        aria-rowindex={rowIndex}
+        aria-posinset={card && index !== undefined ? index + 1 : undefined}
+        aria-setsize={card && index !== undefined ? count : undefined}
         role={columns ? undefined : "listitem"}
         className={
           columns ? "paper-table-row" : card ? "paper-card" : "paper-row"
@@ -1876,9 +2037,7 @@ function PaperRow({
               <div style={{ width: `${percent}%` }} />
             </div>
             <p className="book-status">
-              {doc.percentage > 0
-                ? t("已读 {{percent}}%", { percent })
-                : t("还未开始阅读")}
+              {statusLabels[doc.readingStatus]} · {percent}%
               <span>{(doc.size / 1024 / 1024).toFixed(1)} MB</span>
             </p>
           </>

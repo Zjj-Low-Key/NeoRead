@@ -1,6 +1,10 @@
-# NeoRead 伴侣 0.11.3
+# NeoRead 伴侣 0.12.0
 
 Android 可把 Mac 论文库下载到手机，断网时也能阅读已解析的正文、译文和插图。手机不提供整篇原 PDF、笔记或批注的查看入口；已有笔记和批注不受影响。Mac 是书库的主副本；下载与同步本身不解析论文、不调用模型，也不需要购买服务器。
+
+## MatePad 更新
+
+从 1.3.0 开始，在书库顶部点「检查更新」，确认后可通过网络直接更新书库和阅读器，不要求 Mac 在线或已配对。下载失败或签名不通过时保留当前版本；更新后可点「恢复内置」退回安装包自带版本。本机论文与配对不变。旧版首次升级和涉及鸿蒙原生能力的整包升级，仍需用原签名在 Mac 上覆盖安装，不要先卸载。
 
 ## 连接
 
@@ -99,6 +103,8 @@ Mac 的图形登录会话中运行 `bash scripts/smoke-mac-dashboard.sh` 可检�
 本 fork 的修复交付以公开 Release 为准：每修复一个问题，先运行相关测试，再递增版本、同步源码、发布签名安装包，并验证匿名下载及应用内更新清单。不要只推送提交或停在本机安装。
 
 两端在 `Zjj-Low-Key/NeoRead` 的 `feature/reading-workspace` 分支维护。普通 push 不发布更新。发版时递增桌面版本和内部更新序号；如修改伴侣，同步递增 Android、独立 Mac 伴侣和 npm 的版本，并保留原签名。完成构建、测试并提交源码后，在仓库根目录运行 `bash companion/scripts/publish-release.sh <安装包目录> <发布说明.txt>`。目录中应有 `NeoRead-<桌面版本>-mac-arm64.dmg`、`NeoRead-Companion-<伴侣版本>-arm64.dmg` 和 `NeoRead-Companion-<伴侣版本>-test.apk`。设置 `JAVA_HOME`、`APK_BUILD_TOOLS`；桌面 App 默认从 `release/workspace/mac-arm64/NeoRead.app` 取。命令推送当前提交和数字版本标签，生成签名清单和更新 ZIP，核验 GitHub 附件摘要后公开 Release。不要上传用户配置、书库、私钥或工具缓存。
+
+MatePad：递增应用版本和版本号，先构建阅读器及 HAP，再运行 `node companion/harmony/prepare-update.mjs <安装包目录> <数字版本标签或 harmony-v版本>`。把生成的 `neoread-matepad.bin` 和 `neoread-matepad.json` 随该标签发布。确认发布成功后运行 `bash companion/harmony/publish-update.sh <标签>` 更新平板检查入口。不要发布本机设备签名的调试 HAP。原生接口、PDF worker 或字体等随包资源不兼容时，必须同时提高 `bundle.mjs` 中的 `shell` 版本。
 
 发布签名私钥与 Android 密钥库保存在 Mac 的 `~/Library/Application Support/NeoRead Companion Publisher/`，不随源码同步；请做加密备份。不要把这两份密钥传入仓库、CI 日志或安装包。
 

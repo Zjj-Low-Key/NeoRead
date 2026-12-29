@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,17 +15,17 @@ import (
 )
 
 const (
-	chatSessionSchema = `(id TEXT PRIMARY KEY,document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,title TEXT NOT NULL,provider TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`
-	chatMessageSchema = `(id TEXT PRIMARY KEY,document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,body TEXT NOT NULL,created_at TEXT NOT NULL)`
+	chatSessionSchema = `(id TEXT PRIMARY KEY,document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,title TEXT NOT NULL,provider TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`
+	chatMessageSchema = `(id TEXT PRIMARY KEY,document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,body TEXT NOT NULL,created_at TEXT NOT NULL)`
 	chatSessionIndex  = `CREATE INDEX IF NOT EXISTS chat_sessions_document ON chat_sessions(document_id)`
 	chatMessageIndex  = `CREATE INDEX IF NOT EXISTS messages_session ON messages(document_id,json_extract(body,'$.sessionId'))`
 	globalChatSchema  = `
+ CREATE TABLE IF NOT EXISTS document_conversations(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,provider TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(document_id,provider));
  CREATE TABLE IF NOT EXISTS chat_session_conversations(session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,provider TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(session_id,provider));
  CREATE TABLE IF NOT EXISTS chat_session_sidebar(
 	session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,
-	pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
-	archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))
- );`
+	pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))
+ );` + chatSessionDocumentSchema
 
 	chatOwnerSessionColumns = `id,document_id,title,provider,created_at,updated_at`
 	chatOwnerMessageColumns = `id,document_id,body,created_at`
@@ -31,6 +33,39 @@ const (
 
 type chatOwnerTable struct {
 	name, columns, schema, index, copyRows string
+}
+
+// A file copy would miss committed WAL pages. Use the driver's online backup
+// before rebuilding either owner table; do not touch source data on failure.
+func backupChatDatabase(ctx context.Context, conn *sql.Conn) error {
+	var file string
+	if err := conn.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&file); err != nil || file == "" {
+		return err
+	}
+	var populated bool
+	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM chat_sessions) OR EXISTS(SELECT 1 FROM messages)").Scan(&populated); err != nil || !populated {
+		return err
+	}
+	out, err := os.CreateTemp(filepath.Dir(file), "neoread-before-unified-chat-*.sqlite")
+	if err != nil {
+		return err
+	}
+	if err = out.Close(); err == nil {
+		err = conn.Raw(func(driverConn any) error {
+			backup, err := driverConn.(interface {
+				NewBackup(string) (*sqlite.Backup, error)
+			}).NewBackup(out.Name())
+			if err != nil {
+				return err
+			}
+			_, err = backup.Step(-1)
+			return errors.Join(err, backup.Finish())
+		})
+	}
+	if err != nil {
+		_ = os.Remove(out.Name())
+	}
+	return err
 }
 
 func migrateGlobalChatSchema(db *sql.DB) (err error) {
@@ -73,17 +108,36 @@ func migrateGlobalChatSchema(db *sql.DB) (err error) {
 	pending := tables[:0]
 	for _, table := range tables {
 		var required bool
-		if err = conn.QueryRowContext(ctx, `SELECT "notnull" FROM pragma_table_info(?, 'main') WHERE name='document_id'`, table.name).Scan(&required); err != nil {
+		// The first workbench schema already allowed NULL but still cascaded
+		// document deletion into the entire transcript.
+		if err = conn.QueryRowContext(ctx, `SELECT "notnull" OR NOT EXISTS(
+			SELECT 1 FROM pragma_foreign_key_list(?1,'main')
+			WHERE "from"='document_id' AND "table"='documents' AND "to"='id' AND on_delete='SET NULL'
+		) FROM pragma_table_info(?1,'main') WHERE name='document_id'`, table.name).Scan(&required); err != nil {
 			return err
 		}
 		if required {
 			pending = append(pending, table)
 		}
 	}
-	if len(pending) == 0 {
-		phase = "install_tables"
-		_, err = conn.ExecContext(ctx, globalChatSchema)
+	var linked, legacySidebar bool
+	if err = conn.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='chat_session_documents'),
+		EXISTS(SELECT 1 FROM pragma_table_info('chat_session_sidebar','main') WHERE name='archived')`).Scan(&linked, &legacySidebar); err != nil {
 		return err
+	}
+	installTables := func() error {
+		phase = "install_tables"
+		if _, err := conn.ExecContext(ctx, globalChatSchema); err != nil || !legacySidebar {
+			return err
+		}
+		// Drop only the flag, preserving pins even on previously hidden sessions.
+		phase = "migrate_sidebar"
+		_, err := conn.ExecContext(ctx, `ALTER TABLE chat_session_sidebar DROP COLUMN archived`)
+		return err
+	}
+	if len(pending) == 0 && linked {
+		return installTables()
 	}
 
 	upgrading = true
@@ -105,6 +159,10 @@ func migrateGlobalChatSchema(db *sql.DB) (err error) {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
+	phase = "backup"
+	if err = backupChatDatabase(ctx, conn); err != nil {
+		return err
+	}
 	phase = "disable_foreign_keys"
 	if err = setChatSchemaForeignKeys(ctx, conn, false); err != nil {
 		return err
@@ -115,13 +173,26 @@ func migrateGlobalChatSchema(db *sql.DB) (err error) {
 		return err
 	}
 	inTransaction = true
+	// These legacy triggers on chat_runs query chat_sessions. SQLite checks
+	// them during ALTER TABLE, when the replaced table temporarily has no name.
+	phase = "retire_activity_triggers"
+	if _, err = conn.ExecContext(ctx, "DROP TRIGGER IF EXISTS workbench_activity_start; DROP TRIGGER IF EXISTS workbench_activity_change"); err != nil {
+		return err
+	}
 	for _, table := range pending {
 		if phase, err = table.rebuild(ctx, conn); err != nil {
 			return err
 		}
 	}
-	phase = "install_tables"
-	if _, err = conn.ExecContext(ctx, globalChatSchema); err != nil {
+	if err = installTables(); err != nil {
+		return err
+	}
+	phase = "link_documents"
+	if _, err = conn.ExecContext(ctx, backfillChatSessionDocuments); err != nil {
+		return err
+	}
+	phase = "move_conversations"
+	if _, err = conn.ExecContext(ctx, migrateChatSessionConversations); err != nil {
 		return err
 	}
 	phase = "check_foreign_keys"

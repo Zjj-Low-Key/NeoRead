@@ -128,7 +128,14 @@ select { max-width:100%; border:1px solid var(--line); border-radius:12px; backg
 .reflow-block h2, .reflow-block h3 { font-size:1.13em; line-height:1.45; margin:0 0 .32em; }
 .reflow-block[data-label=paragraph_title] { margin-top:1.9em; }
 .reflow-block[data-label=paragraph_title] :is(h2,h3) { color:var(--accent); font-weight:740; letter-spacing:-.01em; }
-.reflow-block[data-label=footnote], .reflow-block[data-label=reference_content] { font-size:.91em; line-height:1.55; }
+.reflow-block:is([data-label=footnote],[data-label=vision_footnote],[data-label=reference_content]) { font-size:.91em; line-height:1.55; }
+.paper-footnote { border-inline-start:2px solid var(--line); padding-inline-start:.85em; }
+.paper-footnote summary { cursor:pointer; font:500 .84rem/2.1 system-ui,sans-serif; color:var(--muted); }
+.reflow-block .footnote-ref { vertical-align:super; min-height:0; font:600 .76em/1.15 system-ui,sans-serif; border:0; border-radius:.25em; padding:.12em .24em; color:var(--accent); background:var(--tint); }
+.continuation { color:var(--muted); font-size:.8em; margin-inline-end:.35em; }
+.inline-math { cursor:copy; border-radius:.2em; }
+.inline-math:is(:hover,:focus-visible) { background:var(--tint); }
+.copy-status { position:fixed; left:50%; bottom:calc(5.5rem + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:10; background:var(--ink); color:var(--paper); border-radius:1em; padding:.4em .9em; font: .9rem/1.5 system-ui,sans-serif; }
 .source { color:var(--muted); line-height:1.68; }
 .reflow-block .source:has(+ .translation) { font-size:.92em; margin-bottom:.42em; }
 .bilingual-pair + .bilingual-pair { margin-top:.8em; padding-top:.8em; border-top:1px dashed var(--line); }
@@ -156,7 +163,6 @@ th,td { border:1px solid var(--line); padding:.32em .56em; }
 .media-image img { max-width:100%; }
 .media-inline:not(.media-wide) { display:inline; }
 .media-inline:not(.media-wide) :is(.media-scroll,.media-object) { display:inline-block; overflow:visible; }
-.media-inline:not(.media-wide) .media-scroll { cursor:zoom-in; }
 .media-inline .media-object { white-space:nowrap; }
 .media-open { display:grid; place-items:center; min-height:44px; width:100%; background:transparent; border:0; padding:0; color:var(--muted); cursor:zoom-in; }
 .media-inline:not(.media-wide) .media-open:not(:focus-visible) { position:absolute; inline-size:1px; block-size:1px; min-height:0; overflow:hidden; clip-path:inset(50%); }

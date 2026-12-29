@@ -1,9 +1,17 @@
-import type { PDFBlock, PDFLocation, ReaderSelection } from "@neoread/core";
-import { selectionContext } from "../readers/selection-context";
+import type {
+  PDFBlock,
+  PDFLocation,
+  ReaderSelection,
+  TranslationBlock,
+} from "@neoread/core";
+import {
+  selectionContext,
+  selectsTranslationPreview,
+} from "../readers/selection-context";
 import { texText } from "../chat/tex-text";
 import { clipRange, textOffset } from "./dom-ranges";
-import { needsSpace, sentenceNodes } from "./reflow";
-import { restoredSelection } from "./reflow-alignment";
+import { compact, needsSpace, sentenceNodes } from "./reflow";
+import { restoredSelection, restoredSpan } from "./reflow-alignment";
 
 /**
  * A selection of reflowed PDF source text. Each touched paragraph becomes a
@@ -13,7 +21,9 @@ export function reflowSourceSelection(
   host: HTMLElement,
   range: Range,
   blocks: PDFBlock[],
+  translations?: ReadonlyMap<string, TranslationBlock>,
 ): ReaderSelection | undefined {
+  if (selectsTranslationPreview(range)) return;
   const anchors: NonNullable<PDFLocation["sourceAnchors"]> = [];
   for (const node of host.querySelectorAll<HTMLElement>(
     "[data-reflow-source]",
@@ -21,6 +31,63 @@ export function reflowSourceSelection(
     if (!range.intersectsNode(node)) continue;
     const block = blocks.find((b) => b.id === node.dataset.reflowSource);
     if (!block) continue;
+    const row = translations?.get(block.id);
+    if (row?.group) {
+      let previous: (typeof anchors)[number] | undefined;
+      for (const sentence of sentenceNodes(node)) {
+        if (!range.intersectsNode(sentence)) continue;
+        if (sentence.closest("[hidden]")) {
+          // The next visible sentence may resume the same physical block.
+          previous = undefined;
+          continue;
+        }
+        const parts =
+          row.sentences[Number(sentence.dataset.sourceSentence)]?.parts;
+        if (!parts) continue;
+        const clipped = clipRange(sentence, range);
+        const start = compact(
+          sentence.textContent.slice(0, textOffset(sentence, clipped)),
+        ).length;
+        const span = sentence.dataset.anchor
+          ? restoredSpan(sentence, range)
+          : { start, end: start + compact(clipped.toString()).length };
+        if (!span || span.end <= span.start) continue;
+        let offset = 0;
+        for (const part of parts) {
+          const from = offset;
+          offset += compact(part.text).length;
+          if (offset <= span.start || from >= span.end) continue;
+          const member = blocks.find((b) => b.id === part.blockId);
+          if (!member) return;
+          const positions = Array.from(
+            part.text.matchAll(/\S/g),
+            (m) => m.index,
+          );
+          const first = positions[Math.max(0, span.start - from)],
+            last = positions[Math.min(offset, span.end) - from - 1];
+          if (first === undefined || last === undefined) return;
+          const a = part.start + first,
+            b = part.start + last + 1;
+          const text = member.text.trim();
+          if (previous?.blockId === member.id && previous.start !== undefined) {
+            previous.end = b;
+            previous.source = text.slice(previous.start, b);
+          } else {
+            previous = {
+              blockId: member.id,
+              page: member.page,
+              bounds: member.bounds,
+              start: a,
+              end: b,
+              text,
+              source: text.slice(a, b),
+            };
+            anchors.push(previous);
+          }
+        }
+      }
+      continue;
+    }
     const source = selectedSource(node, range).trim();
     if (source) {
       const clipped = clipRange(node, range);
@@ -38,7 +105,8 @@ export function reflowSourceSelection(
   }
   // Read text keeps restored formulas as TeX; anchors keep extracted text.
   const text = texText(range).trim();
-  if (!anchors.length || !text) return;
+  const first = anchors[0];
+  if (!first || !text) return;
   const rect = range.getBoundingClientRect();
   return {
     context: selectionContext(range, host),
@@ -50,7 +118,7 @@ export function reflowSourceSelection(
     },
     location: {
       type: "pdf",
-      page: anchors[0].page,
+      page: first.page,
       quote: anchors.map((a) => a.source).join(" "),
       sourceAnchors: anchors,
     },
