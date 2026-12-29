@@ -76,7 +76,6 @@ export class ReaderUpdate {
   }
 
   version(): string { return this.current?.version ?? this.builtin.version; }
-  installed(): boolean { return !!this.current; }
   resource(path: string): ArrayBuffer | undefined { return this.files.get(path); }
 
   private verify(header: ArrayBuffer): Manifest {
@@ -178,11 +177,5 @@ export class ReaderUpdate {
     } catch { throw new Error('无法保存更新，请检查平板的可用空间。'); }
     this.files = files;
     this.current = m;
-  }
-
-  rollback(): void {
-    fs.unlinkSync(this.path);
-    this.files.clear();
-    this.current = undefined;
   }
 }

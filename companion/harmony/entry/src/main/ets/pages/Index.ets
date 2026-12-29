@@ -56,21 +56,18 @@ struct Index {
   private zoomPolicy: ReaderZoom = new ReaderZoom();
   private update: ReaderUpdate = new ReaderUpdate(this.context);
   @State private updating: string = '';
-  @State private patched: boolean = false;
 
-  private async changeReader(restore: boolean): Promise<void> {
+  private async installReader(): Promise<void> {
     if (this.updating || this.syncing || !this.library) return;
-    this.updating = restore ? '恢复中' : '正在更新';
+    this.updating = '正在更新';
     try {
-      if (restore) this.update.rollback();
-      else await this.update.install((percent: number) => {
+      await this.update.install((percent: number) => {
         if (this.updating) this.updating = `更新 ${percent}%`;
       });
-      this.patched = this.update.installed();
       this.browser.refresh();
-      this.getUIContext().getPromptAction().showToast({ message: `已切换至阅读器 ${this.update.version()}` });
+      this.getUIContext().getPromptAction().showToast({ message: `阅读器已更新至 ${this.update.version()}` });
     } catch (error) {
-      this.getUIContext().getPromptAction().showToast({ message: restore ? '无法恢复内置版本' : (error as Error).message });
+      this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
     } finally { this.updating = ''; }
   }
 
@@ -88,7 +85,7 @@ struct Index {
         title: '更新书库与阅读器',
         message: `${this.update.version()} → ${next}\n更新后会重新打开书库。已下载的论文、笔记和配对不变。`,
         primaryButton: { value: '稍后', action: () => {} },
-        secondaryButton: { value: '下载并更新', action: () => { this.changeReader(false); } }
+        secondaryButton: { value: '下载并更新', action: () => { this.installReader(); } }
       });
     } catch (error) {
       this.getUIContext().getPromptAction().showToast({ message: (error as Error).message, duration: 4000 });
@@ -106,7 +103,6 @@ struct Index {
 
   aboutToAppear(): void {
     this.update.restore();
-    this.patched = this.update.installed();
     this.paired = this.peer.paired();
     this.usb = this.peer.usb();
     if (this.paired && !this.usb) this.connect();
@@ -251,16 +247,6 @@ struct Index {
           Text('NeoRead').fontWeight(FontWeight.Bold).fontSize(21).fontColor($r('sys.color.ohos_id_color_text_primary'))
           Blank()
           if (this.busy || (this.preparing && !this.loginUrl)) { LoadingProgress().width(22).height(22) }
-          if (this.patched) {
-            Button('恢复内置').shelfAction(false).enabled(!this.busy).onClick(() => {
-              this.getUIContext().showAlertDialog({
-                title: '恢复内置阅读器？',
-                message: '移除已下载的阅读器更新，本机书库与配对不变。',
-                primaryButton: { value: '取消', action: () => {} },
-                secondaryButton: { value: '恢复', action: () => { this.changeReader(true); } }
-              });
-            })
-          }
           Button(this.updating || '检查更新').shelfAction(false).enabled(!this.busy).onClick(() => this.checkReader())
           Button(this.usb ? '切换到无线' : 'USB 直连').shelfAction(false).onClick(() => this.action('switch'))
             .enabled(!this.busy && (!this.preparing || this.state === 'connecting'))
