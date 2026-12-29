@@ -63,7 +63,9 @@ struct Index {
     this.updating = restore ? '恢复中' : '正在更新';
     try {
       if (restore) this.update.rollback();
-      else await this.update.install();
+      else await this.update.install((percent: number) => {
+        if (this.updating) this.updating = `更新 ${percent}%`;
+      });
       this.patched = this.update.installed();
       this.browser.refresh();
       this.getUIContext().getPromptAction().showToast({ message: `已切换至阅读器 ${this.update.version()}` });

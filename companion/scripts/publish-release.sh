@@ -46,7 +46,7 @@ if ! gh release view "$tag" -R "$repo" --json databaseId >/dev/null 2>&1; then
 fi
 files=("$installers/$dmg" "$installers/$apk" "$installers/$helper" "$installers/$metadata" "$pack/$zip" "$pack/$envelope" "$installers/SHA256SUMS.txt")
 if [[ -f "$installers/neoread-matepad.json" ]]; then
-  files+=("$installers/neoread-matepad.json" "$installers/neoread-matepad.bin")
+  files+=("$installers/neoread-matepad.json" "$installers/neoread-matepad.bin" "$installers/neoread-matepad.zlib")
 fi
 existing=$(gh release view "$tag" -R "$repo" --json assets,isDraft)
 missing=()

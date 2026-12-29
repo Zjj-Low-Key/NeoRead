@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { zlib } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -31,14 +32,28 @@ interface Manifest {
   tag: string;
   sizes: number[];
   sha256: string;
+  compressedSize?: number;
+  compressedHash?: string;
 }
 
-async function download(path: string, limit: number): Promise<ArrayBuffer> {
+function digest(bytes: ArrayBuffer): string {
+  const md = cryptoFramework.createMd('SHA256');
+  md.updateSync({ data: new Uint8Array(bytes) });
+  return Array.from(md.digestSync().data).map(n => n.toString(16).padStart(2, '0')).join('');
+}
+
+async function download(path: string, limit: number, progress?: (percent: number) => void): Promise<ArrayBuffer> {
   const request = http.createHttp();
   try {
+    if (progress) {
+      request.on('dataReceiveProgress', (event: http.DataReceiveProgressInfo) => {
+        progress(Math.min(99, Math.floor(event.receiveSize * 100 / limit)));
+      });
+    }
     const response = await request.request(base + path, {
       usingCache: false, expectDataType: http.HttpDataType.ARRAY_BUFFER,
-      maxLimit: limit, connectTimeout: 10000, readTimeout: 45000
+      usingProtocol: http.HttpProtocol.HTTP1_1,
+      maxLimit: limit, connectTimeout: 15000, readTimeout: progress ? 180000 : 25000
     });
     if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer) ||
         response.result.byteLength > limit) throw new Error('Invalid response');
@@ -78,6 +93,8 @@ export class ReaderUpdate {
           !/^(harmony-)?v\d+\.\d+\.\d+$/.test(m.tag) || !/^[a-f0-9]{64}$/.test(m.sha256) ||
           !Array.isArray(m.sizes) || m.sizes.length !== assets.length ||
           !m.sizes.every((n: number) => Number.isInteger(n) && n > 0) || this.size(m) > maxBytes) throw new Error('format');
+      if (m.compressedSize !== undefined && (!Number.isInteger(m.compressedSize) || m.compressedSize < 1 ||
+          m.compressedSize > maxBytes || !/^[a-f0-9]{64}$/.test(m.compressedHash ?? ''))) throw new Error('compression');
       return m;
     } catch { throw new Error('更新签名或版本信息无效，已停止更新。'); }
   }
@@ -85,10 +102,7 @@ export class ReaderUpdate {
   private size(m: Manifest): number { return m.sizes.reduce((a: number, b: number) => a + b, 0); }
 
   private unpack(m: Manifest, bytes: ArrayBuffer): Map<string, ArrayBuffer> {
-    const md = cryptoFramework.createMd('SHA256');
-    md.updateSync({ data: new Uint8Array(bytes) });
-    const hash = Array.from(md.digestSync().data).map(n => n.toString(16).padStart(2, '0')).join('');
-    if (bytes.byteLength !== this.size(m) || m.sha256 !== hash) throw new Error('更新包不完整，已保留当前版本。');
+    if (bytes.byteLength !== this.size(m) || m.sha256 !== digest(bytes)) throw new Error('更新包不完整，已保留当前版本。');
     const files = new Map<string, ArrayBuffer>();
     let offset = 0;
     for (let i = 0; i < assets.length; ++i) {
@@ -127,15 +141,27 @@ export class ReaderUpdate {
     if (m.build <= (this.current?.build ?? this.builtin.build)) return '';
     if (m.shell !== this.builtin.shell) throw new Error(`版本 ${m.version} 需要更新鸿蒙原生应用，请连接 Mac 安装签名整包。`);
     this.header = header;
-    return `${m.version} · ${(this.size(m) / 1048576).toFixed(1)} MB`;
+    return `${m.version} · ${Math.ceil((m.compressedSize ?? this.size(m)) / 1024)} KB`;
   }
 
-  async install(): Promise<void> {
+  private async payload(m: Manifest, progress: (percent: number) => void): Promise<ArrayBuffer> {
+    if (!m.compressedSize) return download(m.tag + '/neoread-matepad.bin', this.size(m), progress);
+    const compressed = await download(m.tag + '/neoread-matepad.zlib', m.compressedSize, progress);
+    if (compressed.byteLength !== m.compressedSize || digest(compressed) !== m.compressedHash) {
+      throw new Error('下载的压缩包不完整，已保留当前版本。');
+    }
+    const bytes = new ArrayBuffer(this.size(m));
+    const result = await zlib.createZipSync().uncompress(bytes, compressed);
+    if (result.destLen !== bytes.byteLength) throw new Error('无法解压阅读器，已保留当前版本。');
+    return bytes;
+  }
+
+  async install(progress: (percent: number) => void): Promise<void> {
     const header = this.header;
     if (!header) throw new Error('请重新检查更新。');
     this.header = undefined;
     const m = this.verify(header);
-    const bytes = await download(m.tag + '/neoread-matepad.bin', maxBytes);
+    const bytes = await this.payload(m, progress);
     const files = this.unpack(m, bytes);
     const length = new ArrayBuffer(4);
     new DataView(length).setUint32(0, header.byteLength);

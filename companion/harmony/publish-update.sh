@@ -9,7 +9,7 @@ name=neoread-matepad.json
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Require both anonymous downloads to work before moving the stable pointer.
-for file in "$name" neoread-matepad.bin; do
+for file in "$name" neoread-matepad.bin neoread-matepad.zlib; do
   curl --proto '=https' --proto-redir '=https' --max-filesize 8388608 --retry 2 -fsSL "https://github.com/$repo/releases/download/$tag/$file" -o "$tmp/$file"
 done
 if gh release view "$channel" -R "$repo" --json databaseId >/dev/null 2>&1; then
@@ -18,6 +18,7 @@ fi
 node --input-type=module - "$tmp" "$tag" <<'JS'
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { releaseKey } from '../updates/channel.mjs';
 const [, , dir, tag] = process.argv;
 function read(file) {
@@ -32,6 +33,9 @@ function read(file) {
 const m = read('neoread-matepad.json');
 const data = readFileSync(`${dir}/neoread-matepad.bin`);
 if (m.tag !== tag || m.sha256 !== createHash('sha256').update(data).digest('hex')) throw Error('Wrong release or payload');
+const compressed = readFileSync(`${dir}/neoread-matepad.zlib`);
+if (m.compressedSize !== compressed.length || m.compressedHash !== createHash('sha256').update(compressed).digest('hex') ||
+    !inflateSync(compressed, { maxOutputLength: data.length }).equals(data)) throw Error('Wrong compressed payload');
 if (existsSync(`${dir}/previous.json`)) {
   const prev = read('previous.json');
   if (m.build < prev.build || (m.build === prev.build && m.sha256 !== prev.sha256)) throw Error('Increase the MatePad version code');
